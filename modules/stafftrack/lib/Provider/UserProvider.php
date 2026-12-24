@@ -136,6 +136,7 @@ class UserProvider
 	 */
 	protected function getNameFormat(): string
 	{
+		// @phpstan-ignore method.nonObject (the context of a hit has its culture)
 		return (string)Main\Application::getInstance()->getContext()->getCulture()->getNameFormat();
 	}
 

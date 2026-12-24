@@ -121,6 +121,23 @@ class Template extends Base
 		$json = $this->getRequest()->getJsonList();
 		$templateId = (int)$json->get('templateId');
 		$fields = (array)$json->get('fields');
+		if (is_array($fields['PARAMETERS'] ?? null))
+		{
+			foreach ($fields['PARAMETERS'] as &$parameter)
+			{
+				if (($parameter['Type'] ?? null) !== 'select' || !isset($parameter['OptionsSort']))
+				{
+					continue;
+				}
+
+				if (is_array($parameter['OptionsSort']) && is_array($parameter['Options'] ?? null))
+				{
+					$parameter['Options'] = self::restoreOptionsOrder($parameter['Options'], $parameter['OptionsSort']);
+				}
+				unset($parameter['OptionsSort']);
+			}
+			unset($parameter);
+		}
 		$componentName = (string)$json->get('c');
 		$signedParameters = (string)$json->get('signedParameters');
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
@@ -128,7 +145,13 @@ class Template extends Base
 		$templateService = new Api\Service\WorkflowTemplateService();
 
 		$parameters = ParameterSigner::unsignParameters($componentName, $signedParameters);
-		$request = new Api\Request\WorkflowTemplateService\SaveTemplateRequest($templateId, $parameters, $fields, $user);
+		$request = new Api\Request\WorkflowTemplateService\SaveTemplateRequest(
+			$templateId,
+			$parameters,
+			$fields,
+			$user,
+			reportAccessErrors: $this->getCurrentUser()?->isAdmin() === true,
+		);
 
 		$response = $templateService->saveTemplate($request);
 
@@ -142,8 +165,39 @@ class Template extends Base
 		return ['activityErrors' => $response->getActivityErrors()];
 	}
 
+	private static function restoreOptionsOrder(array $options, array $order): array
+	{
+		if (count($order) !== count($options))
+		{
+			return $options;
+		}
+
+		$sorted = [];
+		foreach ($order as $key)
+		{
+			if ((!is_string($key) && !is_int($key)) || !isset($options[$key]) || isset($sorted[$key]))
+			{
+				return $options;
+			}
+
+			$sorted[$key] = $options[$key];
+		}
+
+		return $sorted;
+	}
+
 	public function loadDraftAction(int $draftId): ?array
 	{
+		// Legacy read surface not reached by the new chart editor: close the IDOR with the classic admin
+		// gate (outside the new template ACL), mirroring the other legacy points.
+		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
+		if (!$user->isAdmin())
+		{
+			$this->addError(Api\Enum\ErrorMessage::ACCESS_DENIED->getError());
+
+			return null;
+		}
+
 		$templateService = new Api\Service\WorkflowTemplateService();
 		$request = new Api\Request\WorkflowTemplateService\LoadTemplateDraftRequest($draftId);
 		$response = $templateService->loadTemplateDraft($request);

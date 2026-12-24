@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Config\FieldsFrameworkFeature;
 use Bitrix\Bizproc\Result;
 use Bitrix\Main\Localization\Loc;
 
@@ -22,6 +23,7 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 	public const PROPERTY_WEEK_DAYS = 'WeekDays';
 	public const PROPERTY_MONTH_DAY = 'MonthDay';
 	public const PROPERTY_YEAR_MONTH = 'YearMonth';
+	public const PROPERTY_SPREAD_START = 'SpreadStart';
 	public const RETURN_PROPERTY_SCHEDULED_AT = 'ScheduledAt';
 
 	public function __construct($name)
@@ -36,6 +38,7 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			self::PROPERTY_WEEK_DAYS => [],
 			self::PROPERTY_MONTH_DAY => null,
 			self::PROPERTY_YEAR_MONTH => null,
+			self::PROPERTY_SPREAD_START => 'N',
 			self::RETURN_PROPERTY_SCHEDULED_AT => null,
 		];
 
@@ -72,9 +75,15 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 	{
 		$errors = [];
 		$properties = [];
+		$currentValues = is_array($currentValues) ? $currentValues : [];
 
 		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
-		$map = static::getPropertiesMap($documentType, is_array($currentValues) ? $currentValues : []);
+		$map = static::getPropertiesMap($documentType, $currentValues);
+		$dependentSettingsErrors = [];
+		if (FieldsFrameworkFeature::isEnabled())
+		{
+			$currentValues = static::applyDependentSettings($map, $currentValues, $dependentSettingsErrors);
+		}
 
 		$map[self::PROPERTY_INTERVAL_TEXT] = [
 			'FieldName' => self::PROPERTY_INTERVAL_TEXT,
@@ -93,6 +102,8 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 
 			if (!empty($errors))
 			{
+				array_push($errors, ...$dependentSettingsErrors);
+
 				return false;
 			}
 
@@ -100,7 +111,7 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 		}
 
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
-		$errors = static::validateProperties($properties, $user);
+		$errors = [...static::validateProperties($properties, $user), ...$dependentSettingsErrors];
 		if ($errors)
 		{
 			return false;
@@ -153,7 +164,6 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			self::PROPERTY_INTERVAL => [
 				'Name' => Loc::getMessage('BPSCT_INTERVAL'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => $scheduleInput,
 					'When' => [
 						'Property' => self::PROPERTY_SCHEDULE_TYPE,
@@ -169,7 +179,6 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			self::PROPERTY_WEEK_DAYS => [
 				'Name' => Loc::getMessage('BPSCT_WEEK_DAYS'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => $scheduleInput,
 					'When' => [
 						'Property' => self::PROPERTY_SCHEDULE_TYPE,
@@ -186,7 +195,6 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			self::PROPERTY_YEAR_MONTH => [
 				'Name' => Loc::getMessage('BPSCT_YEAR_MONTH'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => $scheduleInput,
 					'When' => [
 						'Property' => self::PROPERTY_SCHEDULE_TYPE,
@@ -202,7 +210,6 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			self::PROPERTY_MONTH_DAY => [
 				'Name' => Loc::getMessage('BPSCT_MONTH_DAY'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => $scheduleInput,
 					'When' => [
 						'Property' => self::PROPERTY_SCHEDULE_TYPE,
@@ -216,6 +223,13 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 				],
 				'FieldName' => self::PROPERTY_MONTH_DAY,
 				'Type' => FieldType::INT,
+			],
+			self::PROPERTY_SPREAD_START => [
+				'Name' => Loc::getMessage('BPSCT_SPREAD_START'),
+				'Description' => Loc::getMessage('BPSCT_SPREAD_START_HINT'),
+				'FieldName' => self::PROPERTY_SPREAD_START,
+				'Type' => FieldType::BOOL,
+				'Default' => 'N',
 			],
 		];
 	}

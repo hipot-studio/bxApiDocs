@@ -3,11 +3,15 @@
 namespace Bitrix\BIConnector\ExternalSource\Dataset\Connector;
 
 use Bitrix\BIConnector\Access\Rls\RlsCondition;
+use Bitrix\BIConnector\Access\Rls\RlsLinkCondition;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDataResult;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDto;
 use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsFieldSupport;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLinkKeyReader;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLogFilter;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsRowKeyFilter;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsSqlCompiler;
 use Bitrix\BIConnector\ExternalSource\DatasetManager;
@@ -27,6 +31,12 @@ final class Source1C extends Base
 	private const OPERATOR_IN_LIST = 'IN_LIST';
 
 	/**
+	 * Most bytes of the answer of 1C read for a link 1C does not filter itself: such an answer comes without
+	 * the limit, so the transfer is cut here and not by the memory of PHP (the cloud allows 400 MB).
+	 */
+	private const LINK_ANSWER_LENGTH_MAX = 300 * 1024 * 1024;
+
+	/**
 	 * The condition on the rows of the last prepared answer leaves nothing to read, so that answer is printed
 	 * by the service as an empty one instead of being passed through from the source.
 	 */
@@ -39,18 +49,39 @@ final class Source1C extends Base
 	 */
 	private array $loggedRefusals = [];
 
+	private readonly RlsLinkKeyReader $linkKeyReader;
+
+	/**
+	 * Keys of the parent rows of the links of the last prepared answer, by the field of this table that holds them;
+	 * null when no link applies.
+	 *
+	 * @var array<string, array<string, true>>|null
+	 */
+	private ?array $rlsLinkKeys = null;
+
+	/**
+	 * Fields of this table a link of the last prepared answer passes to 1C as a single value: 1C filters
+	 * by a single value and not by a list.
+	 *
+	 * @var array<string, true>
+	 */
+	private array $rlsLinkSingleKeyFields = [];
+
 	/**
 	 * @param \Closure(int): Source\Source1C|null $sourceFactory Source of the connection by its id.
 	 *     Resolved through the factory of the sources when not supplied.
+	 * @param RlsLinkKeyReader|null $linkKeyReader Keys of the parent rows of a link; read on the portal by default.
 	 */
 	public function __construct(
 		string $name,
 		FieldCollection $fields,
 		array $rawInfo,
 		private readonly ?\Closure $sourceFactory = null,
+		?RlsLinkKeyReader $linkKeyReader = null,
 	)
 	{
 		parent::__construct($name, $fields, $rawInfo);
+		$this->linkKeyReader = $linkKeyReader ?? new RlsLinkKeyReader();
 	}
 
 	/**
@@ -108,10 +139,41 @@ final class Source1C extends Base
 			'limit' => $limit,
 		];
 
+		// 1C filters by a single value but answers a list of values unfiltered, so the rows of a link are also kept
+		// on the portal: 1C answers them with the keys of the links, and the portal drops the foreign rows, cuts the
+		// answer to the limit and the key columns that were not asked for. When a link of a field passes 1C a list,
+		// 1C answers unbounded, since a limit there would cut the rows before the keys are checked, and the size of
+		// the answer is capped instead.
+		$linkKeys = $this->rlsLinkKeys;
+		$dropKeyColumns = [];
+		if ($linkKeys !== null)
+		{
+			foreach (array_keys($linkKeys) as $keyField)
+			{
+				$keyField = (string)$keyField;
+				if (!in_array($keyField, $queryFields['select'], true))
+				{
+					$queryFields['select'][] = $keyField;
+					$dropKeyColumns[$keyField] = true;
+				}
+			}
+			if (array_diff_key($linkKeys, $this->rlsLinkSingleKeyFields) !== [])
+			{
+				unset($queryFields['limit']);
+				$queryFields['bodyLengthMax'] = self::LINK_ANSWER_LENGTH_MAX;
+			}
+		}
+
 		try
 		{
 			$source->initDatasetFields($dataset->getName());
-			yield $source->getData($dataset->getExternalCode(), $queryFields);
+			$body = $source->getData($dataset->getExternalCode(), $queryFields);
+			if ($linkKeys !== null)
+			{
+				$body = self::keepLinkedRows($body, $linkKeys, $dropKeyColumns, $limit > 0 ? $limit : null);
+			}
+
+			yield $body;
 		}
 		catch (\Exception $e)
 		{
@@ -134,6 +196,8 @@ final class Source1C extends Base
 		$result = new ConnectorDataResult();
 		$this->rlsFilter = null;
 		$this->rlsEmpty = false;
+		$this->rlsLinkKeys = null;
+		$this->rlsLinkSingleKeyFields = [];
 
 		// Read before anything else: a table the rules cannot be applied to is not read at all.
 		$scope = RlsScope::forTable($this->getName());
@@ -221,7 +285,12 @@ final class Source1C extends Base
 			$filters,
 			true,
 			[],
-			rlsLogFilter: $predicate === null ? null : RlsLogFilter::forOneCFilter($predicate),
+			rlsLogFilter: match (true)
+			{
+				$predicate === null => null,
+				$this->rlsEmpty => [['LOGIC' => 'OR']],
+				default => RlsLogFilter::forOneCFilter($predicate),
+			},
 			rlsFilter: $this->rlsFilter,
 			rlsEmpty: $this->rlsEmpty,
 		);
@@ -402,6 +471,7 @@ final class Source1C extends Base
 	/**
 	 * The condition on the rows as entries of the filter of 1C, joined by AND with each other and with the
 	 * filters of the client: 1C has no OR, so only a single conjunction of plain value lists is expressible.
+	 * A link of a role becomes the list of the keys of the parent rows, read on the portal.
 	 *
 	 * @throws RlsApplyException
 	 */
@@ -424,6 +494,21 @@ final class Source1C extends Base
 		$isFalse = $conjunctions === [];
 		foreach ($conjunctions[0] ?? [] as $atom)
 		{
+			if ($atom instanceof RlsLinkCondition)
+			{
+				$entry = $this->buildOneCLinkEntry($atom, $fields);
+				if ($entry === null)
+				{
+					$isFalse = true;
+				}
+				else
+				{
+					$entries[] = $entry;
+				}
+
+				continue;
+			}
+
 			if ($atom->op !== RlsCondition::OP_IN)
 			{
 				throw new RlsApplyException(RlsScope::REASON_ONE_C_UNEXPRESSIBLE);
@@ -437,18 +522,23 @@ final class Source1C extends Base
 				continue;
 			}
 
-			if ($atom->compareMode !== RlsCondition::MODE_VALUE)
+			// 1C answers a list of values unfiltered; a rule of more values may be kept from before the single value
+			// was enforced on saving.
+			if ($atom->compareMode !== RlsCondition::MODE_VALUE || count($atom->values) > 1)
 			{
 				throw new RlsApplyException(RlsScope::REASON_ONE_C_UNEXPRESSIBLE);
 			}
 
-			$values = self::formatOneCRlsValues($atom);
-			$isSingle = count($values) === 1;
-			$entries[] = [
-				'COLUMN' => $atom->getApplyFieldCode(),
-				'OPERATOR' => $isSingle ? self::OPERATOR_EQUALS : self::OPERATOR_IN_LIST,
-				'VALUE' => $isSingle ? $values[0] : $values,
-			];
+			$entries[] = self::buildOneCEntry(
+				$atom->getApplyFieldCode(),
+				self::formatOneCRlsValues($atom->fieldType, $atom->values),
+			);
+		}
+
+		// Links of two roles on the same field leave only the keys common to both.
+		if (in_array([], $this->rlsLinkKeys ?? [], true))
+		{
+			$isFalse = true;
 		}
 
 		if ($isFalse || $entries === [])
@@ -462,15 +552,99 @@ final class Source1C extends Base
 	}
 
 	/**
+	 * The entry of the keys of the parent rows a link lets through, null when no parent row passes.
+	 *
+	 * @throws RlsApplyException
+	 */
+	private function buildOneCLinkEntry(RlsLinkCondition $link, array $fields): ?array
+	{
+		$field = $fields[$link->fieldCode] ?? null;
+		if (!is_array($field) || !RlsFieldSupport::isLinkKey($field, $this->rawInfo['GROUP'] ?? []))
+		{
+			throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
+		}
+
+		if ($link->parent->isFalse())
+		{
+			return null;
+		}
+
+		$this->linkKeyReader->setQueryLimits($this->sqlTimeLimitSeconds, $this->abortCheck);
+		$keys = $this->linkKeyReader->read($link);
+		$keySet = array_fill_keys($keys, true);
+		if (isset($this->rlsLinkKeys[$link->fieldCode]))
+		{
+			$keySet = array_intersect_key($this->rlsLinkKeys[$link->fieldCode], $keySet);
+		}
+		$this->rlsLinkKeys[$link->fieldCode] = $keySet;
+		if ($keys === [])
+		{
+			return null;
+		}
+
+		if (count($keys) === 1)
+		{
+			$this->rlsLinkSingleKeyFields[$link->fieldCode] = true;
+		}
+
+		return self::buildOneCEntry(
+			$link->fieldCode,
+			self::formatOneCRlsValues(RlsFieldSupport::getType($field), $keys),
+		);
+	}
+
+	/**
+	 * Keeps the rows of the answer of 1C whose keys of every link are among the keys of the parent rows.
+	 *
+	 * @param array<string, array<string, true>> $linkKeys Keys of the parent rows by the field of this table.
+	 * @param array<string, true> $dropKeyColumns Key columns not asked for, cut out of the answer.
+	 *
+	 * @throws RlsApplyException When the answer is not an array with a header holding the key columns.
+	 */
+	private static function keepLinkedRows(string $body, array $linkKeys, array $dropKeyColumns, ?int $limit): string
+	{
+		$keyFields = array_map('strval', array_keys($linkKeys));
+		$lastField = end($keyFields);
+		foreach ($keyFields as $keyField)
+		{
+			$body = RlsRowKeyFilter::filter(
+				$body,
+				[$keyField],
+				$linkKeys[$keyField],
+				$keyField === $lastField ? $limit : null,
+				isset($dropKeyColumns[$keyField]),
+			);
+		}
+
+		return $body;
+	}
+
+	/**
+	 * @param non-empty-list<string> $values
+	 */
+	private static function buildOneCEntry(string $column, array $values): array
+	{
+		$isSingle = count($values) === 1;
+
+		return [
+			'COLUMN' => $column,
+			'OPERATOR' => $isSingle ? self::OPERATOR_EQUALS : self::OPERATOR_IN_LIST,
+			'VALUE' => $isSingle ? $values[0] : $values,
+		];
+	}
+
+	/**
 	 * Dates go to 1C in the format of the date filters of the connector, the rest as canonical values.
+	 *
+	 * @param list<string> $canonValues
 	 *
 	 * @return list<string>
 	 *
 	 * @throws RlsApplyException
 	 */
-	private static function formatOneCRlsValues(RlsCondition $atom): array
+	private static function formatOneCRlsValues(string $fieldType, array $canonValues): array
 	{
-		$canonFormat = match ($atom->fieldType)
+		$canonFormat = match ($fieldType)
 		{
 			'date' => 'Y-m-d',
 			'datetime' => 'Y-m-d H:i:s',
@@ -478,11 +652,11 @@ final class Source1C extends Base
 		};
 		if ($canonFormat === null)
 		{
-			return $atom->values;
+			return $canonValues;
 		}
 
 		$values = [];
-		foreach ($atom->values as $value)
+		foreach ($canonValues as $value)
 		{
 			$date = \DateTimeImmutable::createFromFormat('!' . $canonFormat, $value);
 			if ($date === false || $date->format($canonFormat) !== $value)
@@ -508,6 +682,8 @@ final class Source1C extends Base
 	{
 		$this->rlsFilter = null;
 		$this->rlsEmpty = false;
+		$this->rlsLinkKeys = null;
+		$this->rlsLinkSingleKeyFields = [];
 
 		$logKey = md5(serialize([$parameters, $dateFormats, $reason]));
 		if (!isset($this->loggedRefusals[$logKey]))

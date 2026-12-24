@@ -41,6 +41,12 @@ final class OutboundFeature
 		{
 			return 'ai.crm.analyze_communication';
 		}
+		if ($mode?->isCompany() && $module === 'bizproc' && $contextId === 'ai_activity' && $feature === '')
+		{
+			// The billing classifier already recognizes the legacy label for this activity.
+			return FeatureTag::fromContext(Context::getFake())->value;
+		}
+
 		if ($module === 'landing' && $feature === 'image_site'
 			&& preg_match('/^image_site_settings_([1-9][0-9]*)$/D', $contextId, $matches) === 1)
 		{
@@ -55,6 +61,7 @@ final class OutboundFeature
 		{
 			$pattern = match ($module . '.' . $feature) {
 				'crm.uf_richtext' => '/^uf-[A-Za-z0-9_-]+$/D',
+				'tasks.comments_task' => '/^comments_[0-9]+$/D',
 				default => null,
 			};
 		}

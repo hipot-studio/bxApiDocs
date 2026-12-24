@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler;
 
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\BaseObject;
+use Bitrix\Disk\Controller\ShortLink;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Document\DocumentResolveContext;
 use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
@@ -21,6 +22,8 @@ use Bitrix\Disk\Version;
 
 class ExternalLinkHandler implements HtmlRenderableHandler, AutomaticEditModeCapable
 {
+	protected ?UnifiedLinkAccessLevel $shortLinkRequestedAccessLevel = null;
+
 	/**
 	 * @param BaseObject $baseObject
 	 * @param bool $shortLinkViewOnly The page of a short opening is only viewed, whatever the link and the
@@ -46,6 +49,12 @@ class ExternalLinkHandler implements HtmlRenderableHandler, AutomaticEditModeCap
 	public function getShortLinkOpening(): ?ShortLinkOpening
 	{
 		return $this->shortLinkOpening;
+	}
+
+	public function setShortLinkRequestedAccessLevel(?UnifiedLinkAccessLevel $accessLevel): void
+	{
+		// Preserve the checked entry mode through a password page; this is not an access grant.
+		$this->shortLinkRequestedAccessLevel = $accessLevel;
 	}
 
 	public function isShortLinkViewOnly(): bool
@@ -112,6 +121,8 @@ class ExternalLinkHandler implements HtmlRenderableHandler, AutomaticEditModeCap
 	 */
 	protected function getComponentParameters(UnifiedLinkAccessLevel $accessLevel): array
 	{
+		$requestedAccessLevel = $this->shortLinkRequestedAccessLevel ?? $accessLevel;
+
 		return [
 			'action' => $accessLevel === UnifiedLinkAccessLevel::Edit && !$this->isShortLinkViewOnly()
 				? 'goToEdit'
@@ -123,6 +134,10 @@ class ExternalLinkHandler implements HtmlRenderableHandler, AutomaticEditModeCap
 			'ATTACHED_OBJECT' => $this->attachedObject,
 			'VERSION' => $this->version,
 			'SHORT_LINK_OPENING' => $this->shortLinkOpening,
+			'SHORT_LINK_MODE' => $requestedAccessLevel === UnifiedLinkAccessLevel::Edit && !$this->isShortLinkViewOnly()
+				? ShortLink::MODE_EDIT
+				: ShortLink::MODE_VIEW
+			,
 			'SHORT_LINK_VIEW_ONLY' => $this->isShortLinkViewOnly(),
 		];
 	}

@@ -17,6 +17,8 @@ final class AuditTarget implements JsonSerializable
 	public const TYPE_TRASHCAN = 'trashcan';
 	public const TYPE_AUDIT_SETTINGS = 'audit_settings';
 	public const TYPE_AUDIT_LOG = 'audit_log';
+	public const TYPE_BULK_OPERATION = 'bulk_operation';
+	public const TYPE_UPLOAD_QUEUE = 'upload_queue';
 
 	private const KNOWN_TYPES = [
 		self::TYPE_FILE => true,
@@ -27,6 +29,8 @@ final class AuditTarget implements JsonSerializable
 		self::TYPE_TRASHCAN => true,
 		self::TYPE_AUDIT_SETTINGS => true,
 		self::TYPE_AUDIT_LOG => true,
+		self::TYPE_BULK_OPERATION => true,
+		self::TYPE_UPLOAD_QUEUE => true,
 	];
 
 	public function __construct(

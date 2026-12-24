@@ -14,7 +14,14 @@ enum AuditEventCode: string
 	case ObjectMarkedDeleted = 'disk.audit.object.marked_deleted';
 	case ObjectRestored = 'disk.audit.object.restored';
 	case ObjectPermanentlyDeleted = 'disk.audit.object.permanently_deleted';
+	case GroupCopyStarted = 'disk.audit.group_copy.started';
 	case TrashcanEmptied = 'disk.audit.trashcan.emptied';
+
+	case BulkCopied = 'disk.audit.bulk.copied';
+	case BulkMoved = 'disk.audit.bulk.moved';
+	case BulkMarkedDeleted = 'disk.audit.bulk.marked_deleted';
+	case BulkRestored = 'disk.audit.bulk.restored';
+	case BulkPermanentlyDeleted = 'disk.audit.bulk.permanently_deleted';
 
 	case RightsSubjectAdded = 'disk.audit.rights.subject.added';
 	case RightsSubjectChanged = 'disk.audit.rights.subject.changed';
@@ -32,6 +39,8 @@ enum AuditEventCode: string
 	case UnifiedLinkAccessChanged = 'disk.audit.unified_link.access.changed';
 
 	case AuditLogOpened = 'disk.audit.log.opened';
+	case UploadQueued = 'disk.audit.upload.queued';
+	case UploadFinished = 'disk.audit.upload.finished';
 
 	/**
 	 * @return string[]

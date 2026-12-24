@@ -73,6 +73,16 @@ abstract class BaseComplexActivity extends FlowDirectedActivity implements
 		]);
 	}
 
+	/**
+	 * Answers the host document scope only, without granting authoring permission.
+	 * Overrides must be deterministic and side-effect-free within the request.
+	 * Null keeps the caller's fixed document type admission rules; a boolean owns the decision.
+	 */
+	public static function isDocumentTypeAllowedForNodeAction(array $documentType): ?bool
+	{
+		return null;
+	}
+
 	public function executeWithPayload(ExecutionPayload $payload): int
 	{
 		$this->clearNodeErrorMessage();

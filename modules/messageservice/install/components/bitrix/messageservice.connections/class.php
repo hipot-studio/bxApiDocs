@@ -32,13 +32,31 @@ class MessageServiceConnectionsComponent extends \CBitrixComponent
 		
 		$this->arResult['SLIDER'] = $slider;
 
-		$firstPage = $slider->getPages()[0] ?? null;
-		$this->arResult['CURRENT_PAGE_ID'] = $firstPage?->getId();
+		$this->arResult['CURRENT_PAGE_ID'] = self::selectInitialPageId(
+			$slider->getPages(),
+			$this->arParams['tab'] ?? null,
+		);
 
 		$this->arResult['CONTACT_CENTER_URL'] = ImOpenLines::getContactCenterUrl();
 
 		$this->arResult['ANALYTICS'] = [
 			'c_section' => $this->arParams['analytics']['c_section'] ?? null,
 		];
+	}
+
+	private static function selectInitialPageId(array $pages, mixed $requestedTab): ?string
+	{
+		if (is_string($requestedTab))
+		{
+			foreach ($pages as $page)
+			{
+				if ($page->getId() === $requestedTab)
+				{
+					return $requestedTab;
+				}
+			}
+		}
+
+		return ($pages[0] ?? null)?->getId();
 	}
 }

@@ -23,6 +23,7 @@ final class UndoSendProjectionPolicy
 		'BIND',
 		'ATTACHMENTS',
 		'LABEL_ID',
+		'IS_FAVORITE',
 	];
 
 	/**

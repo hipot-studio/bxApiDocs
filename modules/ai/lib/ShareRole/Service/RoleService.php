@@ -212,8 +212,11 @@ class RoleService
 
 	public function getAvatarIdByRoleId(int $roleId, string $imageSize): ?int
 	{
-		$roleData = $this->roleRepository->getAvatarByRoleId($roleId);
+		return $this->resolveAvatarFileId($this->roleRepository->getAvatarByRoleId($roleId), $imageSize);
+	}
 
+	private function resolveAvatarFileId(array|bool $roleData, string $imageSize): ?int
+	{
 		if (isset($roleData['AVATAR']['fileIds']))
 		{
 			return $roleData['AVATAR']['fileIds'][$imageSize];
@@ -235,9 +238,13 @@ class RoleService
 		return null;
 	}
 
-	public function getAvatarByRoleId(int $roleId, string $avatarSize): BFile
+	public function getAvatarByRoleId(int $roleId, string $avatarSize, string $hash): BFile
 	{
-		if ($fileId = $this->getAvatarIdByRoleId($roleId, $avatarSize))
+		$roleData = $this->roleRepository->getAvatarByRoleId($roleId);
+		$roleHash = (string)($roleData['HASH'] ?? '');
+		$isHashValid = $hash !== '' && $roleHash !== '' && hash_equals($roleHash, $hash);
+
+		if ($isHashValid && ($fileId = $this->resolveAvatarFileId($roleData, $avatarSize)))
 		{
 			return BFile::createByFileId($fileId)->showInline(true);
 		}

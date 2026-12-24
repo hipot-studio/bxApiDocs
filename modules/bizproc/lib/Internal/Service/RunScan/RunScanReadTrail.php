@@ -27,10 +27,36 @@ final class RunScanReadTrail
 		return ++$this->read;
 	}
 
+	/** The number of the read going on: 0 - none yet. */
+	public function getRead(): int
+	{
+		return $this->read;
+	}
+
 	/** The decided prefix of the reads ends before the candidate at this place. */
 	public function stopAt(int $read, int $index): void
 	{
 		$this->stop ??= [$read, $index];
+	}
+
+	/**
+	 * The decided prefix of the reads goes on past where it stopped: the subscriptions that held it lag behind, and the
+	 * rest of the read is decided for the others.
+	 */
+	public function goOn(): void
+	{
+		$this->stop = null;
+	}
+
+	/**
+	 * Whether the reading goes on from before the candidate at this place ({@see self::getRestart()}).
+	 */
+	public function restartsBefore(int $read, int $index): bool
+	{
+		return
+			$this->getRestart() !== null
+			&& self::precedes($this->undelivered['read'], $this->undelivered['index'], $read, $index)
+		;
 	}
 
 	/**

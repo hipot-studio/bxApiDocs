@@ -6,5 +6,5 @@ namespace Bitrix\Rest\Internal\Service\Admission;
 
 interface AdmissionGateInterface
 {
-	public function ensureAdmitted(): void;
+	public function ensureAdmitted(): AdmissionOutcomeDto;
 }

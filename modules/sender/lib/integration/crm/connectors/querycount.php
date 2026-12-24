@@ -26,6 +26,12 @@ class QueryCount
 	private const LIVE_UNIQUE_COLUMNS = ['ID'];
 
 	/**
+	 * Only a client row is a contact or a company recipient, as the posting builder takes it:
+	 * a lead row carries the IDs of the contact and the company it is bound to.
+	 */
+	private const CLIENT_ENTITIES = ['CONTACT', 'COMPANY'];
+
+	/**
 	 * Get unionized count.
 	 *
 	 * @param Entity\Query[] $queries Queries.
@@ -253,7 +259,8 @@ class QueryCount
 			Recipient\Type::IM => ['DATA_COLUMN' => 'IMOL', 'HAS' => 'HAS_IMOL'],
 			Recipient\Type::CRM_CONTACT_ID => [
 				'DATA_COLUMN' => 'CONTACT_ID',
-				'HAS' => null
+				'HAS' => null,
+				'ENTITIES' => self::CLIENT_ENTITIES,
 			],
 			Recipient\Type::CRM_DEAL_PRODUCT_CONTACT_ID => [
 				'DATA_COLUMN' => 'SGT_DEAL.ID',
@@ -270,7 +277,8 @@ class QueryCount
 			],
 			Recipient\Type::CRM_COMPANY_ID => [
 				'DATA_COLUMN' => 'COMPANY_ID',
-				'HAS' => null
+				'HAS' => null,
+				'ENTITIES' => self::CLIENT_ENTITIES,
 			],
 			Recipient\Type::CRM_DEAL_PRODUCT_COMPANY_ID => [
 				'DATA_COLUMN' => 'SGT_DEAL.ID',

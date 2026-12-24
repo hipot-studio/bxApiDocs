@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Timeman\V2\Internal\Integration\Intranet;
 
 use Bitrix\Intranet\Entity\User;
+use Bitrix\Intranet\Util;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UserTable;
 
@@ -12,12 +13,17 @@ class UserChecker
 {
 	public function isIntranet(int $userId): bool
 	{
-		if (!$this->isModuleInstalled())
+		if ($userId <= 0 || !$this->isModuleInstalled())
 		{
 			return false;
 		}
 
-		return $this->createEmpty($userId)->isIntranet();
+		return Util::isIntranetUser($userId);
+	}
+
+	public function isExtranetGroupMember(int $userId): bool
+	{
+		return $userId > 0 && $this->isModuleInstalled() && Util::isExtranetUser($userId);
 	}
 
 	public function isExtranet(int $userId): bool

@@ -7,7 +7,6 @@ namespace Bitrix\Rest\Internal\Entity\Application;
 use Bitrix\Main\Entity\EntityInterface;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
-use Bitrix\Main;
 use Bitrix\Rest\Public\Contract\Application\RestApplicationInterface;
 
 class App implements EntityInterface, RestApplicationInterface
@@ -485,8 +484,10 @@ class App implements EntityInterface, RestApplicationInterface
 	 */
 	public function setLangs(array $langs): self
 	{
-		throw new Main\NotImplementedException('Implement the setLangs() method');
+		$this->langs = new AppLangCollection(...array_values($langs));
+		$this->langLoader = null;
 
+		return $this;
 	}
 
 	public function getLang(string $languageId): ?AppLang

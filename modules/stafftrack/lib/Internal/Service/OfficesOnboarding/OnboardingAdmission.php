@@ -9,13 +9,12 @@ use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeStanding;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
-use Bitrix\StaffTrack\Public\Provider\CheckInTargetPortalProvider;
 
 class OnboardingAdmission
 {
 	public function isPortalAdmitted(): bool
 	{
-		return $this->areOfficesAvailable() && $this->isTargetPortal();
+		return $this->areOfficesAvailable();
 	}
 
 	public function isUserAdmitted(int $userId): bool
@@ -55,11 +54,6 @@ class OnboardingAdmission
 	protected function areOfficesAvailable(): bool
 	{
 		return (new OfficesAvailability())->isAvailable();
-	}
-
-	protected function isTargetPortal(): bool
-	{
-		return (new CheckInTargetPortalProvider())->isTargetPortal();
 	}
 
 	protected function getStanding(int $userId): EmployeeStanding

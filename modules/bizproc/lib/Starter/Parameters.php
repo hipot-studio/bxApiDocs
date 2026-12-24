@@ -4,6 +4,7 @@ namespace Bitrix\Bizproc\Starter;
 
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
 use Bitrix\Bizproc\Result;
 
 final class Parameters
@@ -63,7 +64,12 @@ final class Parameters
 		$this->values[$templateId] = $parameters;
 	}
 
-	public function getValidatedValues(int $templateId, array $templateParameters, array $complexDocumentType): Result
+	public function getValidatedValues(
+		int $templateId,
+		array $templateParameters,
+		array $complexDocumentType,
+		bool $excludeSystemParameters = false,
+	): Result
 	{
 		$result = new Result();
 
@@ -93,7 +99,7 @@ final class Parameters
 		$errors = [];
 		$result->setData([
 			'values' => \CBPWorkflowTemplateLoader::checkWorkflowParameters(
-				$templateParameters,
+				$excludeSystemParameters ? SystemParameters::withoutSystem($templateParameters) : $templateParameters,
 				$values,
 				$complexDocumentType,
 				$errors

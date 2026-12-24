@@ -161,6 +161,10 @@ class DebugTrace extends Controller
 		return new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
 	}
 
+	/**
+	 * The same rule in {@see \Bitrix\Bizproc\Internal\Service\RunDiagnostics\SessionRunResolver::resolve()}:
+	 * change both.
+	 */
 	private function canReadSources(
 		DebugSession $session,
 		DebugSessionAccessService $access,
@@ -173,7 +177,11 @@ class DebugTrace extends Controller
 			|| $access->canReadSession($session, $user->getId(), $checkedDocuments);
 	}
 
-	/** A session without a template has no publish right to check, so it stays with the administrator. */
+	/**
+	 * A session without a template has no publish right to check, so it stays with the administrator.
+	 * The same rule in {@see \Bitrix\Bizproc\Internal\Service\RunDiagnostics\SessionRunResolver::resolve()}:
+	 * change both.
+	 */
 	private function canAccess(DebugSession $debugSession, bool $checkSources = true): bool
 	{
 		$user = $this->getUser();

@@ -13,7 +13,9 @@ use Bitrix\Bizproc\Internal\Service\TemplateBlock\TransitionGuard;
 use Bitrix\Bizproc\Internal\Service\TemplateBlock\WriteBoundary;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
 use Bitrix\Bizproc\Public\Service\Template\ExpressionReferenceScanner;
+use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 
 final class TemplateBlockWriteService
@@ -68,7 +70,8 @@ final class TemplateBlockWriteService
 			if ($pilotPromotion)
 			{
 				$pilot = (new \Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository())
-					->getExecutableFields($templateId);
+					->getExecutableFields($templateId)
+				;
 				if ($structuralDraft || !is_array($pilot['TEMPLATE'] ?? null) || $candidate !== $pilot['TEMPLATE'])
 				{
 					throw new \Bitrix\Main\ArgumentException('Pilot publication snapshot changed', 'TemplateBlocks');
@@ -76,7 +79,13 @@ final class TemplateBlockWriteService
 				$old = $pilot['TEMPLATE'];
 			}
 			$candidate = (new \Bitrix\Bizproc\Internal\Service\TemplateBlock\TemplateBlockCarryOver())
-				->carryOver($candidate, $old, $structuralDraft ? 'structuralDraft' : 'publication');
+				->carryOver($candidate, $old, $structuralDraft ? 'structuralDraft' : 'publication')
+			;
+			$shape = $this->validateUsageValues($candidate);
+			if (!$shape->isSuccess())
+			{
+				return $shape;
+			}
 			$transition = (new TransitionGuard())->checkTransition($old, $candidate, $restoring);
 			if (!$transition->isSuccess())
 			{
@@ -86,7 +95,28 @@ final class TemplateBlockWriteService
 			$definitions = TemplateBlockDefinitionCollection::fromTemplate(
 				$candidate, $structuralDraft ? 'structuralDraft' : 'publication',
 			);
+			$outputAvailability = TemplateBlockOutputService::validateAvailability($candidate);
+			foreach ($outputAvailability->getErrors() as $error)
+			{
+				$issue = $error->getCustomData();
+				$contract = $definitions->get($issue['definitionId'])?->getContract() ?? [];
+				$explicit = array_filter($contract['ControlOutputs'] ?? [],
+					static fn(array $port): bool => array_key_exists('Outputs', $port)) !== [];
+				if ($explicit && (!$structuralDraft || $issue['reason'] === 'UNKNOWN_FIELD'))
+				{
+					$result->addError($error);
+				}
+			}
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
 			$candidate = $this->refresh($candidate, $definitions, $old);
+			$shape = $this->validateUsageValues($candidate, $definitions);
+			if (!$shape->isSuccess())
+			{
+				return $shape;
+			}
 			$hasUsages = array_filter(
 				ActivityUsageAnalyzer::collectTemplateActivities($candidate),
 				static fn(array $activity): bool => ($activity['Type'] ?? '') === 'NodeSubWorkflowActivity',
@@ -100,6 +130,52 @@ final class TemplateBlockWriteService
 				}
 
 				return $result->setData(['template' => $candidate, 'warnings' => $warnings]);
+			}
+			// A structural draft reads the template context only to check an explicit output source.
+			$valueContext = $structuralDraft ? null : $this->valueContext($templateId, $candidate, $context);
+			$valueServices = [];
+			foreach ($definitions as $definition)
+			{
+				$service = null;
+				$draftLookup = null;
+				if (!$structuralDraft)
+				{
+					$service = $this->buildValueService($valueContext, $definition->toArray());
+					$valueServices[$definition->getId()] = $service;
+				}
+				foreach ($definition->getContract()['ControlOutputs'] as $port)
+				{
+					foreach (TemplateBlockOutputService::forPort($definition->getContract(), $port['Id']) as $id => $descriptor)
+					{
+						if ($structuralDraft && (!array_key_exists('Outputs', $port) || ($descriptor['Source'] ?? '') === ''))
+						{
+							continue;
+						}
+						if ($structuralDraft)
+						{
+							$valueContext ??= $this->valueContext($templateId, $candidate, $context);
+							$draftLookup ??= $this->buildSourceLookup($valueContext, $definition->toArray(), true);
+						}
+						$resolved = $structuralDraft
+							? $this->validateDraftOutputSource($descriptor['Source'], $id, $draftLookup)
+							: $service->resolve($descriptor, [$id => $descriptor['Source']], $id);
+						foreach ($resolved->getErrors() as $error)
+						{
+							$parameter = array_key_exists('Outputs', $port)
+								? 'ControlOutputs.' . $port['Id'] . '.Outputs.' . $id . '.Source'
+								: 'Outputs.' . $id . '.Source';
+							$data = array_replace((array)$error->getCustomData(), [
+								'definitionId' => $definition->getId(), 'portId' => $port['Id'],
+								'fieldId' => $id, 'parameter' => $parameter,
+							]);
+							$result->addError(new Error($error->getMessage(), $error->getCode(), $data));
+						}
+					}
+				}
+			}
+			if (!$result->isSuccess())
+			{
+				return $result;
 			}
 			$outerScope = $candidate;
 			unset($outerScope[0]['Properties']['TemplateBlocks']);
@@ -130,11 +206,10 @@ final class TemplateBlockWriteService
 			{
 				return $scopeResult;
 			}
-			$valueContext = !$structuralDraft ? $this->valueContext($templateId, $candidate, $context) : [];
 			if (!$structuralDraft)
 			{
 				$service = $this->buildValueService($valueContext);
-				$valueServices = ['' => $service];
+				$valueServices[''] = $service;
 				foreach (ActivityUsageAnalyzer::collectTemplateActivities($candidate) as $usage)
 				{
 					if (($usage['Type'] ?? '') !== 'NodeSubWorkflowActivity')
@@ -143,18 +218,20 @@ final class TemplateBlockWriteService
 					}
 					foreach ($usage['Properties']['ConnectedInputPorts'] as $portId)
 					{
+						$values = TemplateBlockUsageValueService::forPort($usage['Properties'], $portId);
 						$descriptors = TemplateBlockInputService::forMaterializedPort(
 							$usage['Properties']['InputTypes'], $usage['Properties']['InputRules'], $portId,
 						);
 						foreach ($descriptors as $id => $descriptor)
 						{
-							$resolved = $service->resolve($descriptor, $usage['Properties']['InputValues'] ?? [], $id);
+							$resolved = $service->resolve($descriptor, $values, $id);
 							foreach ($resolved->getErrors() as $error)
 							{
 								$data = array_replace((array)$error->getCustomData(), [
 									'usageId' => $usage['Name'], 'activityName' => $usage['Name'],
 									'definitionId' => $usage['Properties']['DefinitionId'],
-									'portId' => $portId, 'fieldId' => $id, 'parameter' => 'InputValues.' . $id,
+									'portId' => $portId, 'fieldId' => $id,
+									'parameter' => TemplateBlockUsageValueService::parameter($usage['Properties'], $portId, $id),
 								]);
 								$result->addError(new Error($error->getMessage(), $error->getCode(), $data));
 							}
@@ -164,21 +241,6 @@ final class TemplateBlockWriteService
 			}
 			if (!$structuralDraft && count($definitions) > 0)
 			{
-				foreach ($definitions as $definition)
-				{
-					$service = $this->buildValueService($valueContext, $definition->toArray());
-					$valueServices[$definition->getId()] = $service;
-					foreach ($definition->getContract()['Outputs'] as $id => $descriptor)
-					{
-						$resolved = $service->resolve($descriptor, [$id => $descriptor['Source']], $id);
-						foreach ($resolved->getErrors() as $error)
-						{
-							$data = (array)$error->getCustomData() + ['definitionId' => $definition->getId(),
-								'fieldId' => $id, 'parameter' => 'Outputs.' . $id . '.Source'];
-							$result->addError(new Error($error->getMessage(), $error->getCode(), $data));
-						}
-					}
-				}
 				$result->addErrors($this->validateConsumers($candidate, $valueContext, $valueServices)->getErrors());
 			}
 
@@ -225,6 +287,11 @@ final class TemplateBlockWriteService
 			if (($activity['Type'] ?? '') === 'NodeSubWorkflowActivity')
 			{
 				unset($activity['Properties']['InputRules']);
+				if (isset($activity['Properties']['OutputRules'])
+					&& !in_array(null, $activity['Properties']['OutputRules'], true))
+				{
+					unset($activity['Properties']['Outputs']);
+				}
 			}
 		}
 		unset($activity);
@@ -438,6 +505,14 @@ final class TemplateBlockWriteService
 
 	private function buildValueService(array $valueContext, ?array $definition = null): TemplateBlockValueService
 	{
+		return new TemplateBlockValueService($this->buildSourceLookup($valueContext, $definition),
+			$valueContext['documentType']);
+	}
+
+	private function buildSourceLookup(
+		array $valueContext, ?array $definition = null, bool $includeActivityProperties = false,
+	): \Closure
+	{
 		$context = $valueContext['context'];
 		$documentType = $valueContext['documentType'];
 		$allActivities = $valueContext['universe'];
@@ -446,8 +521,10 @@ final class TemplateBlockWriteService
 				$definition['Children']), null, 'Name');
 
 		$documentFields = null;
+		$activityProperties = [];
 		$lookup = static function (array $source) use (
-			$context, $documentType, $activities, $allActivities, $definition, &$documentFields,
+			$context, $documentType, $activities, $allActivities, $definition, $includeActivityProperties,
+			&$documentFields, &$activityProperties,
 		): array|false|null {
 			$kind = $source[0];
 			$maps = ['Variable' => 'VARIABLES', 'Constant' => 'CONSTANTS', 'Parameter' => 'PARAMETERS'];
@@ -489,6 +566,21 @@ final class TemplateBlockWriteService
 				$fields = ($activity['Type'] ?? '') === 'NodeSubWorkflowActivity'
 					? $activity['Properties']['Outputs'] : \CBPRuntime::getRuntime()->getActivityReturnProperties($activity);
 
+				// A returned property wins over a declared one, so the declarations are built only when it is absent.
+				if ($includeActivityProperties && !isset($fields[$source[2]]))
+				{
+					if (!isset($activityProperties[$source[1]]))
+					{
+						$map = \CBPActivity::createConfigurator($activity['Type'], $activity['Properties'] ?? [], $documentType)
+							->getPropertiesMap();
+						// Read constructor declarations before any client properties can introduce arbitrary keys.
+						$native = \CBPActivity::createInstance($activity['Type'], $activity['Name'], $activity);
+						$activityProperties[$source[1]] = $map + ($native?->getPropertiesTypes() ?? [])
+							+ array_fill_keys($native?->getRawPropertyNames() ?? [], []);
+					}
+					$fields += $activityProperties[$source[1]];
+				}
+
 				return $fields[$source[2]] ?? false;
 			}
 			if ($kind === 'System')
@@ -501,7 +593,7 @@ final class TemplateBlockWriteService
 		};
 		$descriptors = [];
 
-		return new TemplateBlockValueService(static function (array $source) use ($lookup, &$descriptors): array|false|null {
+		return static function (array $source) use ($lookup, &$descriptors): array|false|null {
 			$key = serialize($source);
 			if (!array_key_exists($key, $descriptors))
 			{
@@ -509,7 +601,46 @@ final class TemplateBlockWriteService
 			}
 
 			return $descriptors[$key];
-		}, $documentType);
+		};
+	}
+
+	private function validateDraftOutputSource(string $value, string $id, \Closure $lookup): Result
+	{
+		$expression = \CBPActivity::parseExpression($value);
+		$source = SourceType::getObjectSourceType($expression['object'], $expression['field']);
+		try
+		{
+			$descriptor = $lookup($source);
+			if (!is_array($descriptor) && $source[0] === SourceType::Activity && str_contains($source[2], '.'))
+			{
+				[$base, $field] = explode('.', $source[2], 2);
+				$descriptor = $lookup([$source[0], $source[1], $base]);
+				if (is_array($descriptor) && ($descriptor['Type'] ?? '') === FieldType::DOCUMENT
+					&& !\CBPHelper::getBool($descriptor['Multiple'] ?? false))
+				{
+					$documentType = is_array($descriptor['Default'] ?? null)
+						? \CBPHelper::normalizeComplexDocumentId($descriptor['Default']) : null;
+					$fields = $documentType === null ? [] : \CBPRuntime::getRuntime()->getService('DocumentService')
+						->getDocumentFields($documentType);
+					if (is_array($fields) && $fields !== [])
+					{
+						$descriptor = $fields[$field] ?? false;
+					}
+				}
+			}
+		}
+		catch (\Throwable)
+		{
+			$descriptor = false;
+		}
+		$result = new Result();
+		if (!is_array($descriptor))
+		{
+			$result->addError(new Error(Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_VALUE_BINDING', ['#INPUT#' => $id]),
+				'TemplateBlockType', ['source' => 'present']));
+		}
+
+		return $result;
 	}
 
 	private function valueContext(int $templateId, array $template, array $context): array
@@ -587,6 +718,44 @@ final class TemplateBlockWriteService
 		return is_string($value) && \CBPActivity::findExpressions($value) !== [] ? [$value] : [];
 	}
 
+	private function validateUsageValues(
+		array $template,
+		?TemplateBlockDefinitionCollection $definitions = null,
+	): Result
+	{
+		$result = new Result();
+		$scopes = [$template];
+		foreach ($template[0]['Properties']['TemplateBlocks'] ?? [] as $definition)
+		{
+			$scopes[] = $definition['Children'] ?? [];
+		}
+		foreach ($scopes as $activities)
+		{
+			foreach ($this->collectScopeActivities($activities) as $usage)
+			{
+				if (($usage['Type'] ?? '') !== 'NodeSubWorkflowActivity')
+				{
+					continue;
+				}
+				$properties = $usage['Properties'] ?? [];
+				$id = $properties['DefinitionId'] ?? '';
+				// A usage of a missing definition keeps its values for MaterializationError; no catalog to check them.
+				$contract = $definitions?->get($id)?->getContract();
+				$validation = $contract === null
+					? TemplateBlockUsageValueService::validateShape($properties)
+					: TemplateBlockUsageValueService::validate($properties, $contract);
+				foreach ($validation->getErrors() as $error)
+				{
+					$result->addError(new Error($error->getMessage(), $error->getCode(), [
+						'usageId' => $usage['Name'], 'activityName' => $usage['Name'], 'definitionId' => $id,
+					] + $error->getCustomData()));
+				}
+			}
+		}
+
+		return $result;
+	}
+
 	private function refresh(
 		array $activities,
 		TemplateBlockDefinitionCollection $definitions,
@@ -600,11 +769,22 @@ final class TemplateBlockWriteService
 			{
 				$id = $activity['Properties']['DefinitionId'] ?? '';
 				$definition = $definitions->get($id);
-				$deleted = array_diff(array_keys($old[0]['Properties']['TemplateBlocks'][$id]['Contract']['Inputs'] ?? []),
+				$oldContract = $old[0]['Properties']['TemplateBlocks'][$id]['Contract'] ?? [];
+				$deleted = array_diff(array_keys($oldContract['Inputs'] ?? []),
 					array_keys($definition?->getContract()['Inputs'] ?? []));
 				foreach ($deleted as $field)
 				{
 					unset($activity['Properties']['InputValues'][$field]);
+					foreach ($activity['Properties']['InputValuesByPort'] ?? [] as $portId => $values)
+					{
+						unset($activity['Properties']['InputValuesByPort'][$portId][$field]);
+					}
+				}
+				$deletedPorts = array_diff(array_column($oldContract['ControlInputs'] ?? [], 'Id'),
+					array_column($definition?->getContract()['ControlInputs'] ?? [], 'Id'));
+				foreach ($deletedPorts as $portId)
+				{
+					unset($activity['Properties']['InputValuesByPort'][$portId]);
 				}
 				$connectedPorts = $ownerLinks === null
 					? array_column($definition?->getContract()['ControlInputs'] ?? [], 'Id')

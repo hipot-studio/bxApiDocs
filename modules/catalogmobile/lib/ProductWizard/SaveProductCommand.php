@@ -21,13 +21,58 @@ final class SaveProductCommand extends Command
 	private ?int $variationId;
 	private ProductSelector $controller;
 	private int $productIblockId;
+	private ?array $oldProductFields = null;
 
 	public function __construct(array $fields, ?int $variationId = null)
 	{
-		$this->fields = $fields;
+		$this->fields = self::withoutRecordFields($fields);
 		$this->variationId = $variationId;
-		$this->productIblockId = (int)$fields['IBLOCK_ID'];
+		$this->productIblockId = (int)$this->fields['IBLOCK_ID'];
 		$this->controller = new ProductSelector();
+	}
+
+	/**
+	 * The fields describe a product; they do not name the record it is written into. An `ID` among them
+	 * names one: the entity of the catalog reads its own id out of the fields, so a creation carrying the
+	 * id of another element is saved as a change of that element - past the rights asked for the element
+	 * the caller did name, and past the information block it belongs to. Authorship goes for the same
+	 * reason: it belongs to whoever saves rather than to whoever asks.
+	 */
+	private static function withoutRecordFields(array $fields): array
+	{
+		unset($fields['ID'], $fields['CREATED_BY'], $fields['MODIFIED_BY']);
+
+		return $fields;
+	}
+
+	/**
+	 * Whether the preparation leaves anything for the catalog to write.
+	 *
+	 * A change of nothing is turned down by the catalog without a word, so a caller that lets one through
+	 * reads the refusal as a save that failed. The rules are the ones the preparation itself goes by, and
+	 * they are asked about here rather than guessed at from the fields the caller sent.
+	 */
+	public function hasFieldsToSave(): bool
+	{
+		if (!$this->variationId)
+		{
+			return $this->fields !== [];
+		}
+
+		$oldFields = $this->getOldProductFields($this->variationId);
+
+		return $this->prepareNewProductFields($this->fields, $oldFields) !== [];
+	}
+
+	/**
+	 * The fields of the offer as it stands now, read once.
+	 *
+	 * Both the question of whether anything is left to save and the save itself ask for them, and both come
+	 * before anything is written, so the answer cannot have gone stale between the two.
+	 */
+	private function getOldProductFields(int $variationId): array
+	{
+		return $this->oldProductFields ??= $this->prepareOldProductFields($variationId);
 	}
 
 	public function execute(): Result
@@ -53,7 +98,7 @@ final class SaveProductCommand extends Command
 		if ($this->variationId)
 		{
 			$productId = $this->getParentProductId($this->variationId);
-			$oldFields = $this->prepareOldProductFields($this->variationId);
+			$oldFields = $this->getOldProductFields($this->variationId);
 			$fields = $this->prepareNewProductFields($this->fields, $oldFields);
 
 			$response = $this->controller->updateSkuAction(
@@ -156,7 +201,7 @@ final class SaveProductCommand extends Command
 			return $result;
 		}
 
-		$name = $this->fields['NAME'];
+		$name = $this->fields['NAME'] ?? null;
 		if (isset($name) && $parentProduct->getField('NAME') !== $name)
 		{
 			$parentProduct->setField('NAME', $name);

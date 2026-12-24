@@ -19,6 +19,7 @@ use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Security\ParameterSigner;
 use Bitrix\Disk\Public\Service\UnifiedLink\UrlGenerator;
 use Bitrix\Disk\View\Video;
+use Bitrix\Extranet;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentNullException;
@@ -37,6 +38,8 @@ use CBitrix24;
 class UrlManager implements IErrorable
 {
 	public const ERROR_ACCESS_DENIED = 'ACCESS_DENIED';
+	public const CARD_DOWNLOAD_PARAMETER = 'downloadMode';
+	public const CARD_DOWNLOAD_VALUE = 'card';
 
 	/** The address of the copy carries the signed mark of the link where vibeoffice is on. */
 	public const PUBLIC_LINK_CONSUMER_SIGNED_COPY = 'signed-copy';
@@ -1044,6 +1047,16 @@ class UrlManager implements IErrorable
 		return $this->getUrlDownloadController('downloadFile', array('fileId' => $file->getId(), 'filename' => $file->getName()), $absolute);
 	}
 
+	public function getUrlForCardDownload(string $downloadUrl, File $file): string
+	{
+		if ($file->isDeleted() || !VibeofficeHandler::isEditable($file->getExtension()))
+		{
+			return $downloadUrl;
+		}
+
+		return (new Uri($downloadUrl))->addParams([self::CARD_DOWNLOAD_PARAMETER => self::CARD_DOWNLOAD_VALUE])->getUri();
+	}
+
 	/**
 	 * Gets url to show file.
 	 * @param File  $file Target file.
@@ -1892,9 +1905,12 @@ class UrlManager implements IErrorable
 	public function resolveFolderPath(string $entityType, string $entityId, string $path, ?CurrentUser $currentUser = null)
 	{
 		$result = new Result();
+		$currentUser ??= CurrentUser::get();
 
 		$storage = $this->getStorageByType($entityType, $entityId);
-		$rootObject = $storage?->getRootObject();
+		$rootObject = $storage && !$this->isCompanyFolderPathDenied($storage, $currentUser)
+			? $storage->getRootObject()
+			: null;
 		if (!$rootObject)
 		{
 			$result->addError(new Error(self::RESOLVE_FOLDER_PATH_DENIED, self::ERROR_ACCESS_DENIED));
@@ -1902,7 +1918,7 @@ class UrlManager implements IErrorable
 			return $result;
 		}
 
-		$securityContext = $storage->getSecurityContext($currentUser ?? CurrentUser::get());
+		$securityContext = $storage->getSecurityContext($currentUser);
 
 		if ($path === '/')
 		{
@@ -1957,6 +1973,33 @@ class UrlManager implements IErrorable
 		]);
 
 		return $result;
+	}
+
+	private function isCompanyFolderPathDenied(Storage $storage, CurrentUser $currentUser): bool
+	{
+		$siteId = (string)$storage->getSiteId();
+		$userId = (int)$currentUser->getId();
+		if (
+			$storage->getEntityType() !== ProxyType\Common::class
+			|| $siteId === ''
+			|| $storage->getEntityId() !== 'shared_files_' . $siteId
+			|| $userId <= 0
+			|| !Loader::includeModule('extranet')
+			|| User::loadById($userId)?->isIntranetUser()
+		)
+		{
+			return false;
+		}
+
+		$role = Extranet\Service\ServiceContainer::getInstance()
+			->getExtranetUserRepository()
+			->getByUserId($userId)
+			?->getRole()
+		;
+
+		return $role === null
+			? (new Extranet\User($userId))->isExtranet()
+			: $role === Extranet\Enum\User\ExtranetRole::Extranet;
 	}
 
 	private function getStorageByType(string $entityType, $entityId): ?Storage

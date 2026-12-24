@@ -134,6 +134,9 @@ final class VersionTable extends DataManager
 			'UPLOAD_INTENT_TOKEN' => array(
 				'data_type' => 'string',
 			),
+			'ENCRYPTION_STATE' => array(
+				'data_type' => 'integer',
+			),
 		);
 	}
 

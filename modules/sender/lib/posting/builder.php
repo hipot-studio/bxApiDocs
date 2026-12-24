@@ -649,16 +649,56 @@ class Builder
 	 */
 	public function isCorrectData(array $data, ?string $typeCode): bool
 	{
-		return (!isset($data[$typeCode]) || !$data[$typeCode])
-			&& !(
-				isset($data['FIELDS'])
-				&& (
-					(int)$data['FIELDS']['CRM_ENTITY_TYPE_ID'] === \CCrmOwnerType::Lead
-					|| ($data['FIELDS']['CRM_ENTITY_TYPE'] === \CCrmOwnerType::LeadName)
+		return (
+				(!isset($data[$typeCode]) || !$data[$typeCode])
+				&& !(
+					isset($data['FIELDS'])
+					&& (
+						(int)$data['FIELDS']['CRM_ENTITY_TYPE_ID'] === \CCrmOwnerType::Lead
+						|| ($data['FIELDS']['CRM_ENTITY_TYPE'] === \CCrmOwnerType::LeadName)
+					)
+					&& !empty($data['FIELDS']['CRM_ENTITY_ID'])
+					&& ((int)$this->typeId === \Bitrix\Sender\Recipient\Type::CRM_LEAD_ID)
 				)
-				&& !empty($data['FIELDS']['CRM_ENTITY_ID'])
-				&& ((int)$this->typeId === \Bitrix\Sender\Recipient\Type::CRM_LEAD_ID)
-			);
+			)
+			|| $this->isBindingOfAnotherCrmEntity($data);
+	}
+
+	/**
+	 * A company or a contact is a recipient only when the segment row is that entity itself:
+	 * a lead row also carries the IDs of the company and the contact it is bound to.
+	 */
+	private function isBindingOfAnotherCrmEntity(array $data): bool
+	{
+		if (empty($data['FIELDS']))
+		{
+			return false;
+		}
+
+		$recipientEntityType = match ((int)$this->typeId)
+		{
+			Recipient\Type::CRM_COMPANY_ID => \CCrmOwnerType::CompanyName,
+			Recipient\Type::CRM_CONTACT_ID => \CCrmOwnerType::ContactName,
+			default => null,
+		};
+		if ($recipientEntityType === null)
+		{
+			return false;
+		}
+
+		$rowEntityType = (string)($data['FIELDS']['CRM_ENTITY_TYPE'] ?? '');
+		if ($rowEntityType === '')
+		{
+			$rowEntityTypeId = (int)($data['FIELDS']['CRM_ENTITY_TYPE_ID'] ?? 0);
+			if ($rowEntityTypeId <= 0)
+			{
+				return false;
+			}
+
+			$rowEntityType = \CCrmOwnerType::ResolveName($rowEntityTypeId);
+		}
+
+		return $rowEntityType !== $recipientEntityType;
 	}
 
 	protected function getCampaignGroups($campaignId)

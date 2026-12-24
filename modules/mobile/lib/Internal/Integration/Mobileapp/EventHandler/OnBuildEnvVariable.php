@@ -21,7 +21,9 @@ final class OnBuildEnvVariable
 		{
 			$copilotNameService = new CopilotNameService();
 			$values['aiName'] = $copilotNameService->getCopilotName();
-			$values['aiAgentName'] = $copilotNameService->getCopilotAgentName();
+			$values['aiAgentName'] = $copilotNameService->getAgentName();
+			$values['isAiAgentRenamed'] = self::isAgentRenamed($copilotNameService);
+			$values['aiAgentShortName'] = self::getAgentShortName($copilotNameService);
 		}
 
 		return new EventResult(
@@ -29,6 +31,22 @@ final class OnBuildEnvVariable
 			$values,
 			'mobile',
 		);
+	}
+
+	/** An older ui has no agent renaming: the agent then keeps the brand name. */
+	private static function isAgentRenamed(CopilotNameService $copilotNameService): bool
+	{
+		// @phpstan-ignore function.alreadyNarrowedType (an older ui has no renaming method)
+		return method_exists($copilotNameService, 'isAgentRenamed') && $copilotNameService->isAgentRenamed();
+	}
+
+	private static function getAgentShortName(CopilotNameService $copilotNameService): string
+	{
+		// @phpstan-ignore function.alreadyNarrowedType (an older ui has no short agent name)
+		return method_exists($copilotNameService, 'getAgentShortName')
+			? $copilotNameService->getAgentShortName()
+			: $copilotNameService->getCopilotName()
+		;
 	}
 
 	private static function isGuest(): bool

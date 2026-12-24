@@ -6,6 +6,9 @@ use Bitrix\Main\Web\Uri;
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Bitrix\Main\Web\HttpClient;
+use Bitrix\Socialservices\OAuth\StateService;
+use Bitrix\Socialservices\UserTable;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -64,11 +67,11 @@ class CSocServLiveIDOAuth extends CSocServAuth
 	{
 		$stateFields = [
 			'site_id' => SITE_ID,
-			'check_key' => \CSocServAuthManager::getUniqueKey(),
+			'check_key' => CSocServAuthManager::getUniqueKey(),
 			'redirect_url' => $this->getRedirectUrl($arParams),
 			'mode' => $location,
 		];
-		$state = \Bitrix\Socialservices\OAuth\StateService::getInstance()->createState($stateFields);
+		$state = StateService::getInstance()->createState($stateFields);
 
 		if ($this->userId == null)
 		{
@@ -103,7 +106,7 @@ class CSocServLiveIDOAuth extends CSocServAuth
 		$userId = intval($this->userId);
 		if($userId > 0)
 		{
-			$dbSocservUser = \Bitrix\Socialservices\UserTable::getList([
+			$dbSocservUser = UserTable::getList([
 				'filter' => ['=USER_ID' => $userId, "=EXTERNAL_AUTH_ID" => "LiveIDOAuth"],
 				'select' => ["OATOKEN", "REFRESH_TOKEN", "OATOKEN_EXPIRES"]
 			]);
@@ -111,7 +114,7 @@ class CSocServLiveIDOAuth extends CSocServAuth
 			{
 				$accessToken = $arOauth["OATOKEN"];
 
-				if(empty($accessToken) || ((intval($arOauth["OATOKEN_EXPIRES"]) > 0) && (intval($arOauth["OATOKEN_EXPIRES"] < intval(time())))))
+				if(empty($accessToken) || ((intval($arOauth["OATOKEN_EXPIRES"]) > 0) && (intval($arOauth["OATOKEN_EXPIRES"] < time()))))
 				{
 					if(isset($arOauth['REFRESH_TOKEN']))
 						$this->entityOAuth->getNewAccessToken($arOauth['REFRESH_TOKEN'], $userId, true);
@@ -386,6 +389,7 @@ class CLiveIDOAuthInterface
 			"&redirect_uri=".urlencode($redirect_uri).
 			"&scope=".$this->getScopeEncode().
 			"&response_type=code".
+			"&prompt=login".
 			($state <> ''? '&state='.urlencode($state):'');
 	}
 
@@ -425,13 +429,17 @@ class CLiveIDOAuthInterface
 			return false;
 		}
 
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, array(
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->post(self::TOKEN_URL, array(
 			"code"=>$this->code,
 			"client_id"=>$this->appID,
 			"client_secret"=>$this->appSecret,
 			"redirect_uri"=>$redirect_uri,
 			"grant_type"=>"authorization_code",
-		), array(), $this->httpTimeout);
+		));
 
 		$arResult = CUtil::JsObjectToPhp($result);
 
@@ -465,7 +473,11 @@ class CLiveIDOAuthInterface
 			return false;
 		}
 
-		$result = CHTTP::sGetHeader(self::CONTACTS_URL."?access_token=".urlencode($this->access_token), array(), $this->httpTimeout);
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->get(self::CONTACTS_URL."?access_token=".urlencode($this->access_token));
 
 		$result = CUtil::JsObjectToPhp($result);
 
@@ -497,7 +509,11 @@ class CLiveIDOAuthInterface
 			$url .= '&limit='.intval($limit)."&offset=".intval($offset);
 		}
 
-		$result = CHTTP::sGetHeader($url, array(), $this->httpTimeout);
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->get($url);
 
 		$result = CUtil::JsObjectToPhp($result);
 
@@ -516,7 +532,7 @@ class CLiveIDOAuthInterface
 
 		if(is_object($USER))
 		{
-			$dbSocservUser = \Bitrix\Socialservices\UserTable::getList([
+			$dbSocservUser = UserTable::getList([
 				'filter' => ['=USER_ID' => $USER->GetID(), "=EXTERNAL_AUTH_ID" => CSocServLiveIDOAuth::ID],
 				'select' => ["USER_ID", "OATOKEN", "OATOKEN_EXPIRES", "REFRESH_TOKEN"]
 			]);
@@ -533,15 +549,19 @@ class CLiveIDOAuthInterface
 
 	public function getNewAccessToken($refreshToken, $userId = 0, $save = false)
 	{
-		if($this->appID == false || $this->appSecret == false)
+		if(!$this->appID || !$this->appSecret)
 			return false;
 
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, array(
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->post(self::TOKEN_URL, array(
 			"refresh_token"=>$refreshToken,
 			"client_id"=>$this->appID,
 			"client_secret"=>$this->appSecret,
 			"grant_type"=>"refresh_token",
-		), array(), $this->httpTimeout);
+		));
 
 		try
 		{
@@ -558,7 +578,7 @@ class CLiveIDOAuthInterface
 			$this->accessTokenExpires = $arResult["expires_in"];
 			if($save && intval($userId) > 0)
 			{
-				$dbSocservUser = \Bitrix\Socialservices\UserTable::getList([
+				$dbSocservUser = UserTable::getList([
 					'filter' => [
 						'=USER_ID' => intval($userId),
 						"=EXTERNAL_AUTH_ID" => 'LiveIDOAuth'
@@ -566,7 +586,7 @@ class CLiveIDOAuthInterface
 					'select' => ["ID"]
 				]);
 				if($arOauth = $dbSocservUser->fetch())
-					\Bitrix\Socialservices\UserTable::update($arOauth["ID"], array("OATOKEN" => $this->access_token, "OATOKEN_EXPIRES" => time() + $this->accessTokenExpires));
+					UserTable::update($arOauth["ID"], array("OATOKEN" => $this->access_token, "OATOKEN_EXPIRES" => time() + $this->accessTokenExpires));
 			}
 			return true;
 		}
@@ -579,7 +599,7 @@ class CLiveIDOAuthInterface
 
 		if(is_object($USER) && $USER->IsAuthorized())
 		{
-			$dbSocservUser = \Bitrix\Socialservices\UserTable::getList(array(
+			$dbSocservUser = UserTable::getList(array(
 				'filter' => array(
 					'=USER_ID' => $USER->GetID(),
 					"=EXTERNAL_AUTH_ID" => static::SERVICE_ID
@@ -589,7 +609,7 @@ class CLiveIDOAuthInterface
 
 			while($accessToken = $dbSocservUser->fetch())
 			{
-				\Bitrix\Socialservices\UserTable::delete($accessToken['ID']);
+				UserTable::delete($accessToken['ID']);
 			}
 		}
 	}

@@ -1006,7 +1006,11 @@ class NodeMemberRepository implements Contract\Repository\NodeMemberRepository
 		}
 
 		$nodeMemberCollection = new Item\Collection\NodeMemberCollection();
-		$this->calculateCount($nodeMemberQuery, $nodeMemberCollection);
+		$this->calculateCount(
+			$nodeMemberQuery,
+			$nodeMemberCollection,
+			$this->getUsersCountCacheKey($nodeId, $entityType, $withAllChildNodes, $onlyActive),
+		);
 
 		$nodeMemberEntities = $nodeMemberQuery->fetchCollection();
 		foreach ($nodeMemberEntities as $nodeMember)
@@ -1017,14 +1021,31 @@ class NodeMemberRepository implements Contract\Repository\NodeMemberRepository
 		return $nodeMemberCollection;
 	}
 
+	private function getUsersCountCacheKey(
+		int $nodeId,
+		MemberEntityType $entityType,
+		bool $withAllChildNodes,
+		bool $onlyActive,
+	): string
+	{
+		return sprintf(
+			'usersCount:%d:%s:%s:%s',
+			$nodeId,
+			$entityType->name,
+			$withAllChildNodes ? 'Y' : 'N',
+			$onlyActive ? 'Y' : 'N',
+		);
+	}
+
 	private function calculateCount(
 		Query $nodeMemberQuery,
 		Item\Collection\NodeMemberCollection $nodeMemberCollection,
+		string $cacheKey,
 	): void
 	{
-		if (isset(self::$queryTotalCount['usersCount']))
+		if (isset(self::$queryTotalCount[$cacheKey]))
 		{
-			$nodeMemberCollection->setTotalCount(self::$queryTotalCount['usersCount']);
+			$nodeMemberCollection->setTotalCount(self::$queryTotalCount[$cacheKey]);
 
 			return;
 		}
@@ -1040,14 +1061,14 @@ class NodeMemberRepository implements Contract\Repository\NodeMemberRepository
 				->exec()
 				->fetch()['CNT']
 			;
-			self::$queryTotalCount['usersCount'] = (int)$count;
+			self::$queryTotalCount[$cacheKey] = (int)$count;
 		}
 		catch (\Exception)
 		{
-			self::$queryTotalCount['usersCount'] = 0;
+			self::$queryTotalCount[$cacheKey] = 0;
 		}
 
-		$nodeMemberCollection->setTotalCount(self::$queryTotalCount['usersCount']);
+		$nodeMemberCollection->setTotalCount(self::$queryTotalCount[$cacheKey]);
 	}
 
 	/**

@@ -3,6 +3,7 @@
 namespace Bitrix\StaffTrack\Public\Command;
 
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Internal\Entity\CheckInType;
 use Bitrix\StaffTrack\Internals\AbstractDto;
 use Bitrix\StaffTrack\Internals\Attribute\Enum;
@@ -12,26 +13,35 @@ use Bitrix\StaffTrack\Internals\Attribute\NotEmpty;
 use Bitrix\StaffTrack\Internals\Attribute\Nullable;
 use Bitrix\StaffTrack\Internals\Attribute\Primary;
 use Bitrix\StaffTrack\Internals\Attribute\Range;
+use Bitrix\StaffTrack\Internals\Attribute\Skip;
 
 /**
  * @method self setId(int $id)
  * @method self setUserId(int $userId)
- * @method self setDateCreate(DateTime $dateCreate)
+ * @method self setDateCreate(?DateTime $dateCreate)
  * @method self setEntityType(int $entityType)
- * @method self setDescription(string $description)
- * @method self setMessageIds(int $messageId)
+ * @method self setDescription(?string $description)
+ * @method self setMessageIds(array $messageIds)
  * @method self setLatitude(float $latitude)
  * @method self setLongitude(float $longitude)
- * @method self setUserTimezone(int $userTimezone)
- * @method self setAddress(string $address)
+ * @method self setUserTimezone(?int $userTimezone)
+ * @method self setAddress(?string $address)
  * @method self setFileIds(array $fileIds)
  * @method self setSkipWorkDayStart(bool $skipWorkDayStart)
  * @method self setSkipDialogSelectionSave(bool $skipDialogSelectionSave)
+ * @method self setSource(int $source)
+ * @method self setDivergent(bool $divergent)
+ * @method self setOfficeId(?int $officeId)
  */
 final class CheckInDto extends AbstractDto
 {
 	protected function setValue(\ReflectionProperty $property, mixed $value): void
 	{
+		if (in_array($property->getName(), ['source', 'divergent', 'officeId'], true))
+		{
+			return;
+		}
+
 		if ($property->getName() === 'dateCreate' && is_numeric($value) && $value > 0)
 		{
 			$property->setValue($this, DateTime::createFromTimestamp((int)$value));
@@ -104,4 +114,15 @@ final class CheckInDto extends AbstractDto
 	public bool $skipWorkDayStart = false;
 
 	public bool $skipDialogSelectionSave = false;
+
+	#[Skip]
+	#[Enum(CheckInSource::class)]
+	public int $source = CheckInSource::MOBILE->value;
+
+	#[Skip]
+	public bool $divergent = false;
+
+	#[Skip]
+	#[Nullable]
+	public ?int $officeId = null;
 }

@@ -882,7 +882,7 @@ class ApacheSupersetDashboardEditComponent
 	): bool
 	{
 		$editableGroups = $this->getEditableGroupIds();
-		$groups = array_values(array_intersect($saveData->groups, $editableGroups));
+		$groups = DashboardGroupService::getDashboardCreateGroupIds($saveData->groups, $editableGroups);
 
 		if ($preserveNotEditableGroups)
 		{

@@ -101,6 +101,7 @@ class Activity extends JsonController
 		int $templateId = 0,
 		int $draftId = 0,
 		array $authoringDocumentType = [],
+		string $contextKey = '',
 	): ?array
 	{
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
@@ -123,7 +124,12 @@ class Activity extends JsonController
 		}
 
 		return $this->buildNodeFilterMetadata(
-			$activityType, $documentType, $onlyDynamicEntities, $includeRelatedEntityTypes, $contextActivityType,
+			$activityType,
+			$documentType,
+			$onlyDynamicEntities,
+			$includeRelatedEntityTypes,
+			$contextActivityType,
+			$contextKey,
 		);
 	}
 
@@ -134,6 +140,7 @@ class Activity extends JsonController
 		bool $onlyDynamicEntities,
 		bool $includeRelatedEntityTypes,
 		?string $contextActivityType,
+		string $contextKey = '',
 	): ?array
 	{
 		$metadata = (new NodeFilterMetadataReader())->read(
@@ -142,6 +149,7 @@ class Activity extends JsonController
 			$onlyDynamicEntities,
 			$includeRelatedEntityTypes,
 			$contextActivityType,
+			$contextKey,
 		);
 		if ($metadata === null)
 		{

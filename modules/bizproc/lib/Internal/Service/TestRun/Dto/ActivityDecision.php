@@ -29,9 +29,10 @@ final class ActivityDecision
 		return new self($path, self::ACTION_EXECUTE);
 	}
 
-	public static function skip(array $path, string $reason, array $targets = []): self
+	/** @param array<string, array> $outputTypes the outputs the skipped node leaves empty */
+	public static function skip(array $path, string $reason, array $targets = [], array $outputTypes = []): self
 	{
-		return new self($path, self::ACTION_SKIP, $reason, $targets);
+		return new self($path, self::ACTION_SKIP, $reason, $targets, outputTypes: $outputTypes);
 	}
 
 	public function pathKey(): string

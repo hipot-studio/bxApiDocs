@@ -9,6 +9,7 @@ use Bitrix\Mail\Helper;
 use Bitrix\Mail\Integration\AI;
 use Bitrix\Mail\Integration\Crm;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
+use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\Mail\Message;
 use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
@@ -358,12 +359,36 @@ class ComposeFormDataProvider
 				$updateFromAddressBook,
 			),
 		);
+		$identities = $this->resolveCrmIdentities($message, $scenario);
 
 		return [
-			'to' => $this->takeItemsOf($recipients['to'], $items),
-			'cc' => $this->takeItemsOf($recipients['cc'], $items),
+			'to' => $this->replyRecipientResolver->applyCrmIdentities(
+				$this->takeItemsOf($recipients['to'], $items),
+				$identities,
+			),
+			'cc' => $this->replyRecipientResolver->applyCrmIdentities(
+				$this->takeItemsOf($recipients['cc'], $items),
+				$identities,
+			),
 			'bcc' => $this->toDialogItems($recipients['bcc'], $updateFromAddressBook),
 		];
+	}
+
+	/**
+	 * CRM entities of the answered letter by their address: an answer keeps the CRM mark of its correspondent.
+	 *
+	 * @return array<string, array{entityType: string, entityId: int}>
+	 */
+	private function resolveCrmIdentities(array $message, string $scenario): array
+	{
+		$parentMessageId = $this->resolveParentMessageId($message);
+		$mailboxId = (int)($message['MAILBOX_ID'] ?? 0);
+		if (!self::isReplyScenario($scenario) || $parentMessageId === null || $mailboxId <= 0)
+		{
+			return [];
+		}
+
+		return $this->loadCrmIdentities($mailboxId, $parentMessageId);
 	}
 
 	private function toDialogItems(array $recipients, bool $updateFromAddressBook): array
@@ -698,6 +723,71 @@ class ComposeFormDataProvider
 	protected function loadPreselectedRecipients(array $recipients, bool $updateFromAddressBook): array
 	{
 		return Message::getSelectedRecipientsForDialog($recipients, $updateFromAddressBook, true)->toArray();
+	}
+
+	/**
+	 * Communications of the CRM activities the letter is bound to, the ones the current user may read.
+	 *
+	 * @return array<string, array{entityType: string, entityId: int}> Lowercase address => CRM entity.
+	 */
+	protected function loadCrmIdentities(int $mailboxId, int $messageId): array
+	{
+		if (!Loader::includeModule('crm'))
+		{
+			return [];
+		}
+
+		$activityIds = array_column(
+			MessageAccessTable::getList([
+				'select' => ['ENTITY_ID'],
+				'filter' => [
+					'=MAILBOX_ID' => $mailboxId,
+					'=MESSAGE_ID' => $messageId,
+					'=ENTITY_TYPE' => MessageAccessTable::ENTITY_TYPE_CRM_ACTIVITY,
+				],
+			])->fetchAll(),
+			'ENTITY_ID',
+		);
+
+		$userPermissions = \CCrmPerms::GetUserPermissions($this->getCurrentUserId());
+		$identities = [];
+
+		foreach (array_unique(array_map('intval', $activityIds)) as $activityId)
+		{
+			$communications = \CCrmActivity::GetCommunications($activityId, 0, ['ENABLE_SETTINGS' => false]);
+
+			foreach (is_array($communications) ? $communications : [] as $communication)
+			{
+				$email = mb_strtolower(trim((string)($communication['VALUE'] ?? '')));
+				$entityTypeId = (int)($communication['ENTITY_TYPE_ID'] ?? 0);
+				$entityId = (int)($communication['ENTITY_ID'] ?? 0);
+				$entityType = match ($entityTypeId)
+				{
+					\CCrmOwnerType::Contact => 'contact',
+					\CCrmOwnerType::Company => 'company',
+					\CCrmOwnerType::Lead => 'lead',
+					default => null,
+				};
+
+				if (
+					($communication['TYPE'] ?? null) !== 'EMAIL'
+					|| $email === ''
+					|| $entityType === null
+					|| $entityId <= 0
+					|| isset($identities[$email])
+					// The send of a CRM recipient requires the right to update the item: a mark the sender may only
+					// read would refuse the reply.
+					|| !\CCrmActivity::CheckUpdatePermission($entityTypeId, $entityId, $userPermissions)
+				)
+				{
+					continue;
+				}
+
+				$identities[$email] = ['entityType' => $entityType, 'entityId' => $entityId];
+			}
+		}
+
+		return $identities;
 	}
 
 	protected function getCurrentUserId(): int

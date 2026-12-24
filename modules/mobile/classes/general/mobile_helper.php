@@ -599,29 +599,29 @@ class CMobileHelper
 	{
 		if(CFile::isImage($name))
 		{
-			return 'img.png';
+			return 'img.webp';
 		}
 		$icons = [
-			'pdf' => 'pdf.png',
-			'jpg' => 'img.png',
-			'doc' => 'doc.png',
-			'docx' => 'doc.png',
-			'ppt' => 'ppt.png',
-			'pptx' => 'ppt.png',
-			'rar' => 'rar.png',
-			'xls' => 'xls.png',
-			'csv' => 'xls.png',
-			'xlsx' => 'xls.png',
-			'zip' => 'zip.png',
-			'txt' => 'txt.png',
-			'avi' => 'movie.png',
-			'mov' => 'movie.png',
-			'mpeg' => 'movie.png',
-			'mp4' => 'movie.png',
+			'pdf' => 'pdf.webp',
+			'jpg' => 'img.webp',
+			'doc' => 'doc.webp',
+			'docx' => 'doc.webp',
+			'ppt' => 'ppt.webp',
+			'pptx' => 'ppt.webp',
+			'rar' => 'rar.webp',
+			'xls' => 'xls.webp',
+			'csv' => 'xls.webp',
+			'xlsx' => 'xls.webp',
+			'zip' => 'zip.webp',
+			'txt' => 'txt.webp',
+			'avi' => 'movie.webp',
+			'mov' => 'movie.webp',
+			'mpeg' => 'movie.webp',
+			'mp4' => 'movie.webp',
 		];
 		$ext = mb_strtolower(getFileExtension($name));
 
-		return isset($icons[mb_strtolower($ext)]) ? $icons[$ext] : 'blank.png';
+		return isset($icons[mb_strtolower($ext)]) ? $icons[$ext] : 'blank.webp';
 	}
 
 	public static function getDeviceResizeWidth()

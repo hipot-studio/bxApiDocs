@@ -6,7 +6,7 @@ use Bitrix\Main\Localization\Loc;
 
 final class CompanyPreparer extends ListPreparer
 {
-	protected function getClient(array $item, array $params = []): ?array
+	protected function getClient(array $item, array $params = []): array
 	{
 		$data = $this->getSelfContactInfo($item, \CCrmOwnerType::CompanyName);
 		if (empty($data))

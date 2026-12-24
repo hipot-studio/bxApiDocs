@@ -9,7 +9,6 @@ use Bitrix\Main\Engine\JsonController;
 use Bitrix\Main\Loader;
 use Bitrix\Im\V2\Controller\Copilot\Chat;
 use Bitrix\Mobile\Config\Feature as MobileFeature;
-use Bitrix\Mobile\Feature\FeedbackRouterFeature;
 use Bitrix\Mobile\Feature\SecuritySettingsFeature;
 use Bitrix\Mobile\Feature\SelfDeleteV2Feature;
 use Bitrix\Mobile\Feature\SettingsV2Feature;
@@ -25,7 +24,6 @@ use Bitrix\Mobile\Public\Features\ManagedTabPresetsFeature;
 use Bitrix\Mobile\Public\Features\DeviceStorageInfoFeature;
 use Bitrix\Mobile\Public\Features\TextEditorFeature;
 use Bitrix\Mobile\Public\Features\UploadIdleWatchdogFeature;
-use Bitrix\TasksMobile\Feature\ChecklistOnCompleteFeature;
 use Bitrix\TasksMobile\Public\Features\TaskEmailFeature;
 use Bitrix\TimemanMobile\Public\Features\WorkReportsFeature;
 use Bitrix\TimemanMobile\Public\Features\WorkReportsWithAiFeature;
@@ -50,14 +48,11 @@ final class FeatureFlag extends JsonController
 	{
 		return [
 			'BitrixGptVoiceFeature' => Feature::isEnabled(BitrixGptVoiceFeature::class),
-			'ChecklistOnCompleteFeature' => Loader::includeModule('tasksmobile')
-				&& MobileFeature::isEnabled(ChecklistOnCompleteFeature::class),
 			'ProjectsV2Feature' => Option::get('socialnetwork', 'new_projects', 'N') === 'Y',
 			'SettingsV2Feature' => (new SettingsV2Feature())->isEnabled(),
 			'SelfDeleteV2Feature' => (new SelfDeleteV2Feature())->isEnabled(),
 			'SecuritySettingsFeature' => (new SecuritySettingsFeature())->isEnabled(),
 			'SupportFeature' => (new SupportFeature())->isEnabled(),
-			'FeedbackRouterFeature' => (new FeedbackRouterFeature())->isEnabled(),
 			'WhatsNewFeature' => (new WhatsNewFeature())->isEnabled(),
 			'DeveloperMenuEnabled' => Option::get('mobile', 'developers_menu_section', 'N') === 'Y',
 			'WorkReportsFeature' => Loader::includeModule('timeman')

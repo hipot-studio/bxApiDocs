@@ -15,4 +15,10 @@ final class UnserializeAllowedClasses
 		\DateTime::class,
 		\DateTimeZone::class,
 	];
+
+	/** Every implementation of IterableValue and IterableValueCursor kept in the saved instance of a process. */
+	public const ITERABLE_VALUES = [
+		UserIterator::class,
+		UserIteratorCursor::class,
+	];
 }

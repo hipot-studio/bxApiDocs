@@ -8,6 +8,8 @@ use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
 use Bitrix\Vibecodeconnector\Internal\Dto\Embed\SignedFormPayload;
+use Bitrix\Vibecodeconnector\Internal\Service\Embed\CoworkConnectGate;
+use Bitrix\Vibecodeconnector\Internal\Service\Embed\CoworkConnectState;
 use Bitrix\Vibecodeconnector\Internal\Service\Embed\EmbedCoworkAdminSettings;
 use Bitrix\Vibecodeconnector\Internal\Service\Embed\EmbedCreateGuard;
 use Bitrix\Vibecodeconnector\Internal\Service\Embed\EmbedCreateSettings;
@@ -32,6 +34,7 @@ final class EmbedOpenLayoutService
 		private readonly EmbedOpenPayloadBuilder $payloadBuilder = new EmbedOpenPayloadBuilder(),
 		private readonly SignedFormRenderer $renderer = new SignedFormRenderer(self::SURFACE),
 		EmbedCoworkAdminSettings $coworkAdminSettings = new EmbedCoworkAdminSettings(),
+		private readonly CoworkConnectGate $connectGate = new CoworkConnectGate(),
 	) {
 		$this->viewSwitch = new EmbedViewSwitch($settings, $coworkAdminSettings);
 	}
@@ -131,11 +134,28 @@ final class EmbedOpenLayoutService
 			return $this->errorResult($error, $view);
 		}
 
-		$payload = $this->buildPayload(EmbedView::from($view), $userId, $initialPrompt);
+		$embedView = EmbedView::from($view);
+		$connectCard = $this->renderConnectCard($embedView);
+		if ($connectCard !== null)
+		{
+			return ['html' => $connectCard, 'origin' => ''];
+		}
+
+		$payload = $this->buildPayload($embedView, $userId, $initialPrompt);
 
 		return $payload === null
 			? $this->errorResult(self::ERROR_BUILD_FAILED, $view)
 			: ['html' => $this->renderer->renderForm($payload), 'origin' => $payload->origin()];
+	}
+
+	private function renderConnectCard(EmbedView $view): ?string
+	{
+		$state = $this->connectGate->state($view);
+
+		return $state === CoworkConnectState::Frame
+			? null
+			: (new CoworkConnectCardRenderer())->render($state, $this->connectGate->baseUrl())
+		;
 	}
 
 	private function errorResult(string $code, string $view): array

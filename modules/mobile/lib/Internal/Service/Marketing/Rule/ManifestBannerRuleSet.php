@@ -36,15 +36,21 @@ final class ManifestBannerRuleSet implements ChannelRuleSet
 	{
 		$catalog = $this->catalog ?? ManifestCatalog::fromConfiguration();
 
-		return array_map(
-			static fn(BannerDefinition $banner): RuleDefinition => new RuleDefinition(
-				$banner->code,
-				self::CHANNEL,
-				$banner->placements,
-				$banner->audience,
-				$banner->steps,
-			),
-			$catalog->getBanners(),
+		return array_map(self::ruleOf(...), $catalog->getBanners());
+	}
+
+	/**
+	 * The rule of the banner channel a banner is: its code, its places, its audience as the conditions and its
+	 * steps as the choice. Reads no catalog.
+	 */
+	public static function ruleOf(BannerDefinition $banner): RuleDefinition
+	{
+		return new RuleDefinition(
+			$banner->code,
+			self::CHANNEL,
+			$banner->placements,
+			$banner->audience,
+			$banner->steps,
 		);
 	}
 }

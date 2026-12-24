@@ -218,8 +218,7 @@ class MailUserSignatureEditComponent extends CBitrixComponent
 
 	protected function canShowSharedSignatureCard(): bool
 	{
-		return SharedSignatureService::isSharedInterfaceEnabled()
-			&& SharedSignatureService::canManageSharedScope();
+		return SharedSignatureService::canManageSharedScope();
 	}
 
 	protected function resolveSignatureTemplate(string $template, int $signatureId, int $userId): string

@@ -26,4 +26,6 @@ class Actions
 	public const METHOD_AI_SEARCH_ITEMS = 'ai_search_items';
 
 	public const METHOD_AI_SEARCH_EVENT = 'ai_search_event';
+
+	public const METHOD_AI_SEARCH_SIMILAR = 'ai_search_similar';
 }

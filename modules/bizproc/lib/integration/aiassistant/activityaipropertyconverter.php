@@ -89,7 +89,28 @@ class ActivityAiPropertyConverter
 			return $this->makeMapSetting($name, $field, $documentType);
 		}
 
+		if (($field[static::PROPERTY_FIELD_TYPE] ?? null) === static::SETTING_TYPE_MAP)
+		{
+			return $this->makeUnlistedMapSetting($name, $field);
+		}
+
 		return $this->makeFieldSetting($name, $field, $documentType);
+	}
+
+	private function makeUnlistedMapSetting(string $name, array $field): Setting
+	{
+		$description = $field[static::PROPERTY_FIELD_AI_DESCRIPTION] ?? null;
+		if (!is_string($description) || $description === '')
+		{
+			$description = static::DEFAULT_MAP_DESCRIPTION;
+		}
+
+		return new Setting(
+			name: $name,
+			description: $description,
+			type: static::SETTING_TYPE_MAP,
+			required: \CBPHelper::getBool($field['Required'] ?? false),
+		);
 	}
 
 	private function makeFieldSetting(string $name, array $field, array $documentType): ?Setting

@@ -85,11 +85,13 @@ final class FilterCheckService
 		}
 
 		$filterSettings = $this->settingsBuilder->build($activityData, $constructionId, $previousFilterId);
+		$contextKey = $activityData['Properties']['DynamicContextKey'] ?? null;
 		$objectDocumentType = $filterSettings === null ? null : $this->resolveObjectDocumentType(
 			(string)$activityData['Type'],
 			(string)($node['Type'] ?? ''),
 			$templateDocumentType,
 			$filterSettings,
+			is_string($contextKey) ? trim($contextKey) : '',
 		);
 		if ($objectDocumentType === null)
 		{
@@ -253,6 +255,7 @@ final class FilterCheckService
 		string $nodeType,
 		array $templateDocumentType,
 		array $filterSettings,
+		string $contextKey,
 	): ?array
 	{
 		$nodeDocumentType = Container::instance()->getComplexActivityService()->getFixedDocumentTypeForNodeAction(
@@ -264,6 +267,7 @@ final class FilterCheckService
 			$nodeDocumentType ?? $templateDocumentType,
 			$nodeType,
 			$filterSettings,
+			$contextKey,
 		);
 	}
 }

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Rest\Internal\Repository\Application;
 
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Entity\EntityInterface;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Join;
@@ -54,6 +56,14 @@ class AppRepository implements RepositoryInterface
 			->where('ACTIVE', AppTable::ACTIVE)
 			->setOrder(['ID' => 'ASC'])
 		;
+		$query->whereExists(
+			AppLangTable::query()
+				->registerRuntimeField('', new ExpressionField('ONE', '1'))
+				->setSelect(['ONE'])
+				->where('APP_ID', new SqlExpression('?#.?#', $query->getInitAlias(), 'ID'))
+				->whereNotNull('MENU_NAME')
+				->whereNot('MENU_NAME', '')
+		);
 		if ($mobile)
 		{
 			$query->where('MOBILE', AppTable::ACTIVE);

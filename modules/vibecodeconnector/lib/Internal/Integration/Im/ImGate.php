@@ -58,7 +58,7 @@ class ImGate
 			return false;
 		}
 
-		$attach = new \CIMMessageParamAttach(null, $preview->color);
+		$attach = new \CIMMessageParamAttach('vibecode-catalog', $preview->color);
 		$attach->SetDescription(\CIMMessageParamAttach::SKIP_MESSAGE);
 		$attach->AddLink($this->buildLinkBlock($preview));
 

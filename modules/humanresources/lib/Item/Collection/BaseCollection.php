@@ -15,9 +15,17 @@ use Bitrix\HumanResources\Exception\WrongStructureItemException;
  */
 abstract class BaseCollection implements ItemCollection
 {
+	/**
+	 * Item class of the collection. Takes precedence over the "@extends BaseCollection<...>" docblock,
+	 * which is unavailable when doc comments are stripped (opcache.save_comments=0).
+	 *
+	 * @var class-string<Item>|null
+	 */
+	protected const ITEM_CLASS = null;
+
 	/** @var array<int|string, V> */
 	protected array $itemMap = [];
-	/** @var array<class-string<self>, class-string<Item>> */
+	/** @var array<class-string<self>, class-string<Item>|null> */
 	private static array $reflectionMap = [];
 	protected int $totalCount = 0;
 
@@ -83,7 +91,7 @@ abstract class BaseCollection implements ItemCollection
 	{
 		$itemClass = $this->getItemClass();
 
-		if (!($item instanceof $itemClass))
+		if ($itemClass === null || !($item instanceof $itemClass))
 		{
 			return false;
 		}
@@ -230,19 +238,96 @@ abstract class BaseCollection implements ItemCollection
 
 	private function getItemClass(): ?string
 	{
-		if (isset(self::$reflectionMap[static::class]))
+		if (array_key_exists(static::class, self::$reflectionMap))
 		{
 			return self::$reflectionMap[static::class];
 		}
 
-		$reflectionClass = new \ReflectionClass(static::class);
-		$docComment = $reflectionClass->getDocComment();
-
-		preg_match('/@extends BaseCollection<(.*)>/', $docComment, $matches);
-
-		self::$reflectionMap[static::class] = '\\Bitrix\\HumanResources\\' . $matches[1];
+		self::$reflectionMap[static::class] = $this->resolveItemClass();
 
 		return self::$reflectionMap[static::class];
+	}
+
+	/**
+	 * @return class-string<Item>|null
+	 */
+	private function resolveItemClass(): ?string
+	{
+		if (is_string(static::ITEM_CLASS) && $this->isItemClass(static::ITEM_CLASS))
+		{
+			return static::ITEM_CLASS;
+		}
+
+		$reflectionClass = new \ReflectionClass(static::class);
+		while ($reflectionClass && $reflectionClass->getName() !== self::class)
+		{
+			$itemClass =
+				$this->getItemClassFromDocComment($reflectionClass)
+				?? $this->getItemClassByNamingConvention($reflectionClass)
+			;
+			if ($itemClass !== null)
+			{
+				return $itemClass;
+			}
+
+			$reflectionClass = $reflectionClass->getParentClass();
+		}
+
+		return null;
+	}
+
+	private function getItemClassFromDocComment(\ReflectionClass $reflectionClass): ?string
+	{
+		$docComment = $this->getDocComment($reflectionClass);
+		if (
+			!is_string($docComment)
+			|| !preg_match('/@extends\s+BaseCollection<\s*([\w\\\\]+)\s*>/', $docComment, $matches)
+		)
+		{
+			return null;
+		}
+
+		$itemClass = '\\Bitrix\\HumanResources\\' . ltrim($matches[1], '\\');
+
+		return $this->isItemClass($itemClass) ? $itemClass : null;
+	}
+
+	/**
+	 * Item\Collection\[Sub\]FooCollection -> Item\[Sub\]Foo
+	 */
+	private function getItemClassByNamingConvention(\ReflectionClass $reflectionClass): ?string
+	{
+		if ($reflectionClass->isAnonymous())
+		{
+			return null;
+		}
+
+		$itemClass = preg_replace(
+			'/^(.+\\\\Item)\\\\Collection\\\\(.+)Collection$/',
+			'$1\\\\$2',
+			$reflectionClass->getName(),
+			-1,
+			$count,
+		);
+		if ($count !== 1 || !is_string($itemClass))
+		{
+			return null;
+		}
+
+		return $this->isItemClass($itemClass) ? $itemClass : null;
+	}
+
+	/**
+	 * Separate method so tests can emulate stripped doc comments.
+	 */
+	protected function getDocComment(\ReflectionClass $reflectionClass): string|false
+	{
+		return $reflectionClass->getDocComment();
+	}
+
+	private function isItemClass(string $className): bool
+	{
+		return class_exists($className) && is_subclass_of($className, Item::class);
 	}
 
 	/**
@@ -280,7 +365,7 @@ abstract class BaseCollection implements ItemCollection
 			$property = lcfirst(substr($name, 10));
 			$itemClass = $this->getItemClass();
 
-			if (property_exists($itemClass, $property))
+			if ($itemClass !== null && property_exists($itemClass, $property))
 			{
 				return $this->getFirstByProperty($property, $arguments[0]);
 			}

@@ -21,6 +21,7 @@ use Bitrix\Disk\Internal\Enum\DocumentHeaderElement;
 use Bitrix\Disk\Internal\Integration\AiAssistant\FileChatAvailability;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\EditPolicy;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\UrlManager;
 use Bitrix\Disk\User;
 use Bitrix\Intranet\Util;
@@ -281,6 +282,11 @@ class HeaderCompositionService
 				// revision keeps serving it after the object was renamed to another type.
 				DocumentHeaderElement::ContentWarning => $servesContentItself
 					&& HtmlViewerPolicy::isViewableExtension($openingContext->contentExtension()),
+
+				// Asked about the content served, and only with the flag on: the answer may cost a read of the
+				// revision of a session. A guest of a public link is told as well.
+				DocumentHeaderElement::PasswordProtected => Config\Feature::isEnabled(PasswordProtectedBadgeFlag::class)
+					&& $openingContext->isContentPasswordProtected(),
 
 				// The rename asks for the right on the object itself (API-03), which a guest of a link
 				// never has; a version is a frozen state and carries no name to change

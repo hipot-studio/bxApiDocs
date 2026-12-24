@@ -11,7 +11,7 @@ use Bitrix\StaffTrack\Feature;
 
 final class CheckInToolEnabledFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (!Feature::isCheckInEnabledBySettings())
 		{
@@ -19,5 +19,7 @@ final class CheckInToolEnabledFilter extends Base
 
 			return new EventResult(EventResult::ERROR, null, null, $this);
 		}
+
+		return null;
 	}
 }

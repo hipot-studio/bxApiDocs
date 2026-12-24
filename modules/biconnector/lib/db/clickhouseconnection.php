@@ -50,6 +50,15 @@ class ClickhouseConnection extends Main\DB\Connection implements BiTimeLimitInte
 	 */
 	protected const READONLY_LEVEL = 2;
 
+	/**
+	 * Default max_query_size of the server: it does not parse a longer query.
+	 */
+	protected const DEFAULT_MAX_QUERY_SIZE = 262144;
+
+	private const MAX_QUERY_SIZE_STEP = 1048576;
+
+	private bool $isQuerySizeRaised = false;
+
 	private const READ_ONLY_MESSAGE = 'Clickhouse BI connection is read-only.';
 	private const ERROR_MESSAGE_MAX_LENGTH = 4096;
 
@@ -436,7 +445,7 @@ class ClickhouseConnection extends Main\DB\Connection implements BiTimeLimitInte
 
 		$httpClient = $this->createHttpClient();
 
-		$queried = $httpClient->query(HttpClient::HTTP_POST, $this->getEndpointUrl(), $sql);
+		$queried = $httpClient->query(HttpClient::HTTP_POST, $this->getQueryUrl($sql), $sql);
 		$status = $httpClient->getStatus();
 
 		// The client has already spooled the decoded body into its own php://temp stream; that stream
@@ -487,6 +496,37 @@ class ClickhouseConnection extends Main\DB\Connection implements BiTimeLimitInte
 		}
 
 		return new ClickhouseQueryResult($names, $types, $stream);
+	}
+
+	/**
+	 * Lets a statement longer than the default max_query_size of the server pass with a larger one, for the statements
+	 * that carry a list of the keys of a parent table. The other statements keep the setting of the server: its
+	 * profile may constrain the setting and refuse any request that passes a larger one.
+	 */
+	public function setQuerySizeRaised(bool $isRaised): void
+	{
+		$this->isQuerySizeRaised = $isRaised;
+	}
+
+	/**
+	 * The address of the request of a statement.
+	 *
+	 * Once raised, a statement longer than the default max_query_size carries a larger one, rounded up to a whole MiB.
+	 * Only such a statement does: a server whose profile constrains the setting would refuse every request that
+	 * passes it. SETTINGS inside the statement come too late, the bound applies while the statement is parsed.
+	 */
+	private function getQueryUrl(string $sql): string
+	{
+		$url = $this->getEndpointUrl();
+		$length = strlen($sql);
+		if (!$this->isQuerySizeRaised || $length <= static::DEFAULT_MAX_QUERY_SIZE)
+		{
+			return $url;
+		}
+
+		$maxQuerySize = (int)ceil($length / self::MAX_QUERY_SIZE_STEP) * self::MAX_QUERY_SIZE_STEP;
+
+		return $url . '&' . http_build_query(['max_query_size' => $maxQuerySize]);
 	}
 
 	/**

@@ -39,7 +39,6 @@ abstract class AbstractMicroserviceClient extends BaseSender
 	protected function buildHttpClient(): HttpClient
 	{
 		$httpClient = $this->httpClient ?? parent::buildHttpClient();
-		$httpClient->setPrivateIp(false);
 		$httpClient->setRedirect(false);
 		$httpClient->setBodyLengthMax(self::MAX_RESPONSE_BODY_LENGTH);
 
@@ -48,12 +47,7 @@ abstract class AbstractMicroserviceClient extends BaseSender
 
 	public function getHttpClientParameters(): array
 	{
-		return array_replace(parent::getHttpClientParameters(), [
-			'disableSslVerification' => false,
-			'privateIp' => false,
-			'redirect' => false,
-			'bodyLengthMax' => self::MAX_RESPONSE_BODY_LENGTH,
-		]);
+		return array_diff_key(parent::getHttpClientParameters(), ['disableSslVerification' => true]);
 	}
 
 	protected function buildResult(HttpClient $httpClient, bool $requestResult): Result

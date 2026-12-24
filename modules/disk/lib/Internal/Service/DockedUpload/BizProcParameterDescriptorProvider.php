@@ -60,15 +60,10 @@ class BizProcParameterDescriptorProvider
 			? \CBPDocumentEventType::Create
 			: \CBPDocumentEventType::Edit;
 
-		$documentTypes = [
-			self::DOCUMENT_MODULE_DISK => BizProcDocument::generateDocumentComplexType($storageId),
-			self::DOCUMENT_MODULE_WEBDAV => BizProcDocumentCompatible::generateDocumentComplexType($storageId),
-		];
-
 		$required = [];
 		$templates = [];
 
-		foreach ($documentTypes as $documentModule => $documentType)
+		foreach ($this->getDocumentTypes($storageId) as $documentModule => $documentType)
 		{
 			foreach ($this->loadTemplates($documentType, $autoExecuteType) as $template)
 			{
@@ -125,6 +120,46 @@ class BizProcParameterDescriptorProvider
 			'required' => $required,
 			'templates' => $templates,
 		]);
+	}
+
+	public function requiresCreateParameters(int $storageId, bool $isBizProcEnabled): ?bool
+	{
+		if (!$isBizProcEnabled)
+		{
+			return false;
+		}
+		if (!$this->isBizProcAvailable())
+		{
+			return null;
+		}
+
+		foreach ($this->getDocumentTypes($storageId) as $documentType)
+		{
+			foreach ($this->loadTemplates($documentType, \CBPDocumentEventType::Create) as $template)
+			{
+				if (!is_array($template['PARAMETERS'] ?? null))
+				{
+					continue;
+				}
+				foreach ($template['PARAMETERS'] as $property)
+				{
+					if (\Bitrix\Bizproc\FieldType::normalizeProperty($property)['Required'])
+					{
+						return true;
+					}
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private function getDocumentTypes(int $storageId): array
+	{
+		return [
+			self::DOCUMENT_MODULE_DISK => BizProcDocument::generateDocumentComplexType($storageId),
+			self::DOCUMENT_MODULE_WEBDAV => BizProcDocumentCompatible::generateDocumentComplexType($storageId),
+		];
 	}
 
 	/**

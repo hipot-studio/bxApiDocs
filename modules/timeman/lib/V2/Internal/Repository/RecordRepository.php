@@ -7,6 +7,10 @@ namespace Bitrix\Timeman\V2\Internal\Repository;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
 use Bitrix\Timeman\Model\Schedule\ScheduleTable;
 use Bitrix\Timeman\Model\Schedule\Shift\ShiftTable;
@@ -16,6 +20,7 @@ use Bitrix\Timeman\Repository\Worktime\WorktimeRepository;
 use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\V2\Internal\Entity\Record\Record;
 use Bitrix\Timeman\V2\Internal\Entity\Record\RecordCollection;
+use Bitrix\Timeman\V2\Internal\Model\RecordStartTable;
 use Bitrix\Timeman\V2\Internal\Repository\Mapper\RecordMapper;
 use Bitrix\Timeman\V2\Internal\Service\RecordActionsResolver;
 
@@ -68,6 +73,44 @@ class RecordRepository
 			->setLimit(1)
 			->exec()
 			->fetch();
+	}
+
+	/**
+	 * The owner and the forum topic of every existing record of the list, by the record ID; a record that does not
+	 * exist is absent. The topic is null while nobody has commented the day.
+	 *
+	 * @param int[] $recordIds
+	 * @return array<int, array{userId: int, forumTopicId: ?int}>
+	 */
+	public function getOwnersAndTopics(array $recordIds): array
+	{
+		$recordIds = array_values(array_unique(array_filter(
+			array_map(static fn (mixed $id): int => is_numeric($id) ? (int)$id : 0, $recordIds),
+			static fn (int $id): bool => $id > 0,
+		)));
+		if ($recordIds === [])
+		{
+			return [];
+		}
+
+		// Built by the class name: query() of the table returns a generated class unknown to static analysis
+		$rows = (new Query(WorktimeRecordTable::class))
+			->setSelect(['ID', 'USER_ID', 'FORUM_TOPIC_ID'])
+			->whereIn('ID', $recordIds)
+			->exec()
+			->fetchAll()
+		;
+
+		$result = [];
+		foreach ($rows as $row)
+		{
+			$result[(int)$row['ID']] = [
+				'userId' => (int)($row['USER_ID'] ?? 0),
+				'forumTopicId' => isset($row['FORUM_TOPIC_ID']) ? (int)$row['FORUM_TOPIC_ID'] : null,
+			];
+		}
+
+		return $result;
 	}
 
 	/**
@@ -125,27 +168,50 @@ class RecordRepository
 
 	/**
 	 * Closed records of the user within the given UTC range, only the columns needed to take the local starts
-	 * of the day: RECORDED_START_TIMESTAMP (unix UTC) and START_OFFSET (user utc offset).
+	 * of the day: RECORDED_START_TIMESTAMP (unix UTC) and START_OFFSET (user utc offset). With $excludeAutoStarts
+	 * the records started by the auto start (IS_AUTO_START = 'Y' in their start data) are left out.
 	 *
 	 * @return array<int, array{RECORDED_START_TIMESTAMP: int, START_OFFSET: int}>
 	 */
-	public function getClosedStartTimestampsByUserAndRange(int $userId, int $fromTs, int $toTs): array
+	public function getClosedStartTimestampsByUserAndRange(
+		int $userId,
+		int $fromTs,
+		int $toTs,
+		bool $excludeAutoStarts = false,
+	): array
 	{
 		if ($userId <= 0 || $fromTs <= 0 || $toTs <= 0)
 		{
 			return [];
 		}
 
-		$rows = WorktimeRecordTable::query()
+		$query = WorktimeRecordTable::query()
 			->addSelect('RECORDED_START_TIMESTAMP')
 			->addSelect('START_OFFSET')
 			->where('USER_ID', $userId)
 			->where('CURRENT_STATUS', WorktimeRecordTable::STATUS_CLOSED)
 			->where('RECORDED_START_TIMESTAMP', '>=', $fromTs)
 			->where('RECORDED_START_TIMESTAMP', '<=', $toTs)
-			->addOrder('RECORDED_START_TIMESTAMP', 'ASC')
-			->exec()
-			->fetchAll();
+			->addOrder('RECORDED_START_TIMESTAMP', 'ASC');
+
+		if ($excludeAutoStarts)
+		{
+			$notAutoStarted = Query::filter()
+				->whereNull('START_DATA.IS_AUTO_START')
+				->where('START_DATA.IS_AUTO_START', '!=', 'Y')
+			;
+			$notAutoStarted->logic(ConditionTree::LOGIC_OR);
+
+			// The join keeps the rows: a record has one start data row at most (unique RECORD_ID), often none.
+			$query
+				->registerRuntimeField(
+					(new Reference('START_DATA', RecordStartTable::class, Join::on('this.ID', 'ref.RECORD_ID')))
+						->configureJoinType(Join::TYPE_LEFT)
+				)
+				->where($notAutoStarted);
+		}
+
+		$rows = $query->exec()->fetchAll();
 
 		$result = [];
 		foreach ($rows as $row)
@@ -352,6 +418,7 @@ class RecordRepository
 		bool $includeShift = false,
 		int $offset = 0,
 		int $limit = 50,
+		?ConditionTree $filterGroup = null,
 	): RecordCollection
 	{
 		$userIds = array_values(array_unique(array_map('intval', $userIds)));
@@ -373,6 +440,11 @@ class RecordRepository
 		if ($dateTo !== null)
 		{
 			$query->where('RECORDED_START_TIMESTAMP', '<=', $dateTo);
+		}
+
+		if ($filterGroup !== null)
+		{
+			$query->where($filterGroup);
 		}
 
 			$query->setOrder($sort ?: ['RECORDED_START_TIMESTAMP' => 'DESC']);

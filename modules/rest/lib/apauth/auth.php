@@ -26,6 +26,7 @@ use Throwable;
 class Auth
 {
 	const AUTH_TYPE = 'apauth';
+	private const ACTIVITY_UPDATE_INTERVAL = 600;
 
 	protected static $authQueryParams = array(
 		'UID' => 'aplogin', 'PASSWORD' => 'ap',
@@ -87,18 +88,22 @@ class Auth
 		}
 
 		$tokenInfo = static::check($auth, $scope);
+		$dateLogin = $tokenInfo['date_login'] ?? null;
+		$lastIp = $tokenInfo['last_ip'] ?? null;
+		unset($tokenInfo['date_login'], $tokenInfo['last_ip']);
 
 		if (is_array($tokenInfo))
 		{
 			$error = array_key_exists('error', $tokenInfo);
 
+			$admission = null;
 			if (!$error)
 			{
 				$passwordId = (int)$tokenInfo['password_id'];
 
 				try
 				{
-					Access::ensureIsAvailableAPAuthByPasswordId($passwordId);
+					$admission = Access::admitAPAuthByPasswordId($passwordId);
 					$accessException = null;
 				}
 				catch(Throwable $e)
@@ -155,17 +160,25 @@ class Auth
 						$error = true;
 					}
 				}
-				elseif (!\CRestUtil::makeAuth($tokenInfo, self::AUTH_TYPE, $tokenInfo['password_id'] ?? 0))
+				elseif (!\CRestUtil::makeAuth($tokenInfo, self::AUTH_TYPE, $tokenInfo['password_id'] ?? 0, $admission))
 				{
 					$tokenInfo = array('error' => 'authorization_error', 'error_description' => 'Unable to authorize user');
 					$error = true;
 				}
 				else
 				{
-					PasswordTable::update($tokenInfo['password_id'], array(
-						'DATE_LOGIN' => new DateTime(),
-						'LAST_IP' => Context::getCurrent()->getRequest()->getRemoteAddress(),
-					));
+					$ip = Context::getCurrent()->getRequest()->getRemoteAddress();
+					if (
+						!($dateLogin instanceof DateTime)
+						|| $lastIp !== $ip
+						|| time() - $dateLogin->getTimestamp() >= self::ACTIVITY_UPDATE_INTERVAL
+					)
+					{
+						PasswordTable::update($tokenInfo['password_id'], array(
+							'DATE_LOGIN' => new DateTime(),
+							'LAST_IP' => $ip,
+						));
+					}
 
 				unset($tokenInfo['application_id']);
 				}
@@ -218,8 +231,7 @@ class Auth
 					'=PASSWORD' => $auth[static::$authQueryParams['PASSWORD']],
 					'=ACTIVE' => PasswordTable::ACTIVE,
 				],
-				'select' => ['ID', 'DATE_EXPIRE'],
-				'cache' => ['ttl' => 86400],
+				'select' => ['ID', 'DATE_EXPIRE', 'DATE_LOGIN', 'LAST_IP'],
 			])->fetch();
 			if (!$passwordInfo)
 			{
@@ -252,6 +264,8 @@ class Auth
 					$result = [
 						'user_id' => $userInfo['ID'],
 						'password_id' => $passwordInfo['ID'],
+						'date_login' => $passwordInfo['DATE_LOGIN'] ?? null,
+						'last_ip' => $passwordInfo['LAST_IP'] ?? null,
 					];
 				}
 				else

@@ -6,7 +6,7 @@ final class IdNormalizer
 {
 	/**
 	 * @param int[] $ids
-	 * @return int[]
+	 * @return list<int>
 	 */
 	public static function normalize(array $ids): array
 	{

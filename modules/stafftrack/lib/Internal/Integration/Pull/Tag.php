@@ -8,4 +8,9 @@ class Tag
 	{
 		return "stafftrack-user-$userId";
 	}
+
+	public static function getDeliveriesRunsTag(): string
+	{
+		return 'stafftrack-deliveries-runs';
+	}
 }

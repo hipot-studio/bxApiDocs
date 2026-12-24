@@ -87,7 +87,9 @@ final class SavedNotificationSkip
 			&& $delivery['STATUS'] === DeliveryTable::STATUS_DONE
 			&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_APPLIED
 			&& (int)$delivery['NOTIFIED'] === 0
-			&& in_array($delivery['REASON'], [null, '', DeliveryTable::REASON_FORGOTTEN_REPLAY], true)
+			&& in_array($delivery['REASON'], [
+				null, '', DeliveryTable::REASON_FORGOTTEN_REPLAY, DeliveryTable::REASON_STALE_SESSION_COPY,
+			], true)
 			&& (int)$delivery['SNAPSHOT_SEQ'] > 0
 			&& (int)$delivery['RESULT_OBJECT_ID'] > 0
 			&& (int)$delivery['RESULT_VERSION_ID'] > 0;

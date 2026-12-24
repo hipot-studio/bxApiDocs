@@ -23,15 +23,21 @@ final class AuditCaptureService
 	 */
 	public function capture(Entity\Audit\AuditMessage $message, array $allowedDetailKeys = []): Result
 	{
-		return self::runFailOpen(function () use ($message, $allowedDetailKeys): Result {
-			$validationResult = $this->getValidator()->validate($message, $allowedDetailKeys);
-			if (!$validationResult->isSuccess())
-			{
-				return $validationResult;
-			}
+		return self::runFailOpen(fn(): Result => $this->validateAndEnqueue($message, $allowedDetailKeys));
+	}
 
-			return $this->getOutboxService()->enqueue($message);
-		});
+	/**
+	 * @param string[] $allowedDetailKeys
+	 */
+	public function validateAndEnqueue(Entity\Audit\AuditMessage $message, array $allowedDetailKeys = []): Result
+	{
+		$validationResult = $this->getValidator()->validate($message, $allowedDetailKeys);
+		if (!$validationResult->isSuccess())
+		{
+			return $validationResult;
+		}
+
+		return $this->getOutboxService()->enqueue($message);
 	}
 
 	public static function runFailOpen(callable $callback): Result

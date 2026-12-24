@@ -18,10 +18,12 @@ use Bitrix\Crm\Engine\ActionFilter\CheckReadPermission;
 use Bitrix\Crm\Engine\ActionFilter\CheckWritePermission;
 use Bitrix\Crm\Entity\PaymentDocumentsRepository;
 use Bitrix\Crm\Exclusion\Manager;
+use Bitrix\Crm\Field;
 use Bitrix\Crm\Field\Collection;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Integration\Im;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Item\Company;
 use Bitrix\Crm\Item\Contact;
 use Bitrix\Crm\Kanban\EntityActivityCounter;
@@ -29,6 +31,8 @@ use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\Service\ParentFieldManager;
+use Bitrix\Crm\Service\PersonPhotoUploadToken;
 use Bitrix\Crm\Settings\HistorySettings;
 use Bitrix\Crm\Timeline\TimelineEntry;
 use Bitrix\Crm\UI\EntitySelector;
@@ -37,10 +41,15 @@ use Bitrix\CrmMobile\AhaMoments\GoToChat;
 use Bitrix\CrmMobile\AhaMoments\Yoochecks;
 use Bitrix\CrmMobile\Command\SaveEntityCommand;
 use Bitrix\CrmMobile\Controller\Filter\CheckRestrictions;
+use Bitrix\CrmMobile\Entity\ClientBindingAccess;
 use Bitrix\CrmMobile\Entity\ClientCreation;
 use Bitrix\CrmMobile\Entity\FactoryProvider;
+use Bitrix\CrmMobile\Entity\MultipleFieldAppender;
+use Bitrix\CrmMobile\Integration\Crm\PersonPhoto;
 use Bitrix\CrmMobile\ProductGrid\ProductGridQuery;
 use Bitrix\CrmMobile\Query\EntityEditor;
+use Bitrix\CrmMobile\SystemField\UnavailableFieldFilter;
+use Bitrix\CrmMobile\UI\EntityEditor\ConversionSourceFiles;
 use Bitrix\ImOpenlines\Security\Permissions;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
@@ -49,6 +58,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
+use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Type\Dictionary;
 use Bitrix\Main\UI\EntitySelector\EntityUsageTable;
@@ -72,7 +82,7 @@ class EntityDetails extends Controller
 	use PrimaryAutoWiredEntity;
 	use PublicErrorsTrait;
 
-	/** @var Factory */
+	/** @var Factory|null */
 	private $factory;
 
 	/** @var Configurator */
@@ -265,7 +275,7 @@ class EntityDetails extends Controller
 	 * @param Factory $factory
 	 * @param Item $entity
 	 * @param CurrentUser $currentUser
-	 * @return array|null
+	 * @return array
 	 */
 	public function loadMainAction(Factory $factory, Item $entity, CurrentUser $currentUser): array
 	{
@@ -277,10 +287,17 @@ class EntityDetails extends Controller
 
 		$this->registerEntityViewedEvent($factory, $entity);
 
-		$entityEditorQuery = new EntityEditor($factory, $entity, $this->getEditorParams($entity), $sourceClient);
-		$result = [
-			'editor' => $entityEditorQuery->execute(),
-		];
+		$entityEditorQuery = new EntityEditor(
+			$factory,
+			$entity,
+			$this->getEditorParams($entity),
+			$sourceClient,
+			$this->getConversionSourceFiles($factory, $entity),
+		);
+		$editor = $entityEditorQuery->execute();
+		$personPhotoUpload = $this->preparePersonPhotoUpload($factory, $entity, $editor);
+		$result = ['editor' => $editor];
+		$photoParams = $personPhotoUpload === null ? [] : ['personPhotoUpload' => $personPhotoUpload];
 
 		if ($entity->isNew())
 		{
@@ -289,6 +306,7 @@ class EntityDetails extends Controller
 				[
 					'params' => [
 						'permissions' => $this->getPermissions($entity),
+						...$photoParams,
 					],
 				]
 			);
@@ -301,6 +319,7 @@ class EntityDetails extends Controller
 			[
 				'header' => $this->getEntityHeader($entity),
 				'params' => [
+					...$photoParams,
 					'permissions' => $permissions,
 					'restrictions' => [
 						'conversion' => RestrictionManager::isConversionPermitted(),
@@ -326,6 +345,81 @@ class EntityDetails extends Controller
 		);
 	}
 
+	private function preparePersonPhotoUpload(Factory $factory, Item $entity, array &$editor): ?array
+	{
+		if (!PersonPhoto::isSupported())
+		{
+			return null;
+		}
+		$field = $factory->getFieldsCollection()->getField('PHOTO');
+		if (!$factory instanceof Factory\Dynamic || !$factory->isPersonEnabled()
+			|| $field === null || !PersonPhoto::isDiskManaged($field))
+		{
+			return null;
+		}
+		$params = $this->getEditorParams($entity);
+		$target = [
+			'userId' => (int)CurrentUser::get()->getId(),
+			'fieldName' => 'PHOTO',
+			'entityTypeId' => $entity->getEntityTypeId(),
+			'entityId' => $entity->isNew() || $this->isCopyMode() ? 0 : $entity->getId(),
+			'categoryId' => $entity->isNew() || $this->isCopyMode()
+				? (int)($params['CATEGORY_ID'] ?? $entity->getCategoryId())
+				: (int)$entity->getCategoryId(),
+		];
+		$result = (new PersonPhotoUploadToken())->issue($target);
+		$envelope = $result->isSuccess() ? $result->getData() : null;
+		if ($envelope !== null)
+		{
+			$envelope['context'] = ['cid' => $envelope['controlId'], 'draftKey' => $envelope['context']['draftKey']];
+		}
+		foreach (['ENTITY_FIELDS', 'ENTITY_SCHEME', 'ENTITY_AVAILABLE_FIELDS', 'ENTITY_AVAILABLE_FIELDS_INFO'] as $key)
+		{
+			if (isset($editor[$key]) && is_array($editor[$key]))
+			{
+				$this->preparePersonPhotoUploadFields($editor[$key], $envelope);
+			}
+		}
+
+		return $envelope;
+	}
+
+	private function preparePersonPhotoUploadFields(array &$fields, ?array $envelope): void
+	{
+		foreach ($fields as &$field)
+		{
+			if (!is_array($field))
+			{
+				continue;
+			}
+			if (($field['name'] ?? null) === 'PHOTO' && ($field['data']['DYNAMIC_PERSON_PHOTO'] ?? false) === true)
+			{
+				$field['data']['uploadController'] = [
+					'endpoint' => 'crm.service.personPhotoTemporaryUploaderController',
+					'options' => $envelope === null ? [] : [
+						'uploadToken' => $envelope['uploadToken'],
+						'context' => $envelope['context'],
+					],
+				];
+				if ($envelope === null)
+				{
+					$field['editable'] = false;
+				}
+			}
+			if (isset($field['elements']) && is_array($field['elements']))
+			{
+				$this->preparePersonPhotoUploadFields($field['elements'], $envelope);
+			}
+		}
+	}
+
+	private function getConversionSourceFiles(Factory $factory, Item $entity): ?ConversionSourceFiles
+	{
+		$conversionWizard = $entity->isNew() ? $this->getConversionWizard() : null;
+
+		return $conversionWizard ? ConversionSourceFiles::fromWizard($factory, $conversionWizard) : null;
+	}
+
 	private function getEditorParams(Item $entity): array
 	{
 		$params = [
@@ -340,9 +434,9 @@ class EntityDetails extends Controller
 		}
 
 		$categoryId = $this->findInSourceParametersList('categoryId');
-		if ($this->findInSourceParametersList('categoryId'))
+		if ($categoryId !== null)
 		{
-			$params['CATEGORY_ID'] = (int)($categoryId ?? 0);
+			$params['CATEGORY_ID'] = (int)$categoryId;
 		}
 
 		if ($this->isCopyMode())
@@ -478,7 +572,7 @@ class EntityDetails extends Controller
 		);
 	}
 
-	private function prepareEditorConversionParams(&$params, $entityTypeId)
+	private function prepareEditorConversionParams(array &$params, int $entityTypeId): void
 	{
 		$conversionWizard = $this->getConversionWizard();
 		if ($conversionWizard !== null)
@@ -530,17 +624,17 @@ class EntityDetails extends Controller
 			'user' => \CCrmViewHelper::getUserInfo(),
 			'isFinalStage' => (
 				$factory->isStagesSupported()
-				&& $factory->getStageSemantics($entity->getStageId()) !== PhaseSemantics::PROCESS
+				&& $factory->getStageSemantics((string)$entity->getStageId()) !== PhaseSemantics::PROCESS
 			),
 		];
 	}
 
-	private function getIsAutomationAvailable($entityTypeId): bool
+	private function getIsAutomationAvailable(int $entityTypeId): bool
 	{
 		return \Bitrix\Crm\Automation\Factory::isAutomationAvailable($entityTypeId);
 	}
 
-	private function getIsBizProcAvailable($entityTypeId): bool
+	private function getIsBizProcAvailable(int $entityTypeId): bool
 	{
 		return (
 			Loader::includeModule('bizproc')
@@ -751,7 +845,7 @@ class EntityDetails extends Controller
 		$conversionWizard = $this->getConversionWizard();
 		if ($conversionWizard !== null)
 		{
-			$conversionWizard->converter->fillDestinationItemWithDataFromSourceItem(
+			$conversionWizard->converter?->fillDestinationItemWithDataFromSourceItem(
 				$entity,
 				[Item::FIELD_NAME_PRODUCTS]
 			);
@@ -775,7 +869,7 @@ class EntityDetails extends Controller
 
 	/**
 	 * @param Factory $factory
-	 * @param Item|null $entity
+	 * @param Item $entity
 	 * @param array $fieldCodes
 	 * @return array
 	 */
@@ -787,7 +881,13 @@ class EntityDetails extends Controller
 			return [];
 		}
 
-		$entityEditorQuery = new EntityEditor($factory, $entity, $this->getEditorParams($entity), $sourceClient);
+		$entityEditorQuery = new EntityEditor(
+			$factory,
+			$entity,
+			$this->getEditorParams($entity),
+			$sourceClient,
+			$this->getConversionSourceFiles($factory, $entity),
+		);
 
 		return $entityEditorQuery->execute($fieldCodes);
 	}
@@ -827,6 +927,7 @@ class EntityDetails extends Controller
 		bool $isCreationFromSelector = false,
 		?array $client = [],
 		?array $analyticsData = null,
+		?array $personPhotoUpload = null,
 	): ?int
 	{
 		$validationCategoryId = $categoryId;
@@ -853,6 +954,7 @@ class EntityDetails extends Controller
 		if ($conversionWizard !== null)
 		{
 			$isNeedAttachConversionItem = $this->prepareConversionData($conversionWizard, $entityTypeName, $data);
+			$this->prepareConversionFileFields($factory, $conversionWizard, $data);
 
 			if (!isset($data[Item::FIELD_NAME_PRODUCTS]) || !is_array($data[Item::FIELD_NAME_PRODUCTS]))
 			{
@@ -865,13 +967,22 @@ class EntityDetails extends Controller
 			$data['COMPANY_IDS'] = $client['company'];
 		}
 
+		$photoCopyFrom = null;
 		if ($this->isCopyMode())
 		{
-			$this->prepareCopyData($factory, $entity, $data);
+			$photoCopyFrom = $this->prepareCopyData($factory, $entity, $data);
+			if ($this->getErrors())
+			{
+				return null;
+			}
 		}
 
-		$command = new SaveEntityCommand($factory, $entity, $data);
-		$result = $command->execute();
+		$command = new SaveEntityCommand($factory, $entity, $data, null, $personPhotoUpload);
+		if ($photoCopyFrom !== null)
+		{
+			$command->setPhotoCopyFrom($photoCopyFrom);
+		}
+		$result = $this->executeSaveEntityCommand($command);
 
 		if (!$result->isSuccess())
 		{
@@ -901,7 +1012,7 @@ class EntityDetails extends Controller
 		return $entityId;
 	}
 
-	private function clearConversionParams()
+	private function clearConversionParams(): void
 	{
 		$conversionQueryParams = Conversion\EntityConversionWizard::getQueryParamSource();
 		$conversionParamList = [...self::STATIC_CONVERSION_QUERY_PARAMS, $conversionQueryParams['ENTITY_ID']];
@@ -969,7 +1080,7 @@ class EntityDetails extends Controller
 		{
 			return [
 				'ENTITY_TYPE_ID' => (int)($entityTypeId ?? 0),
-				'ENTITY_ID' => $entityId ?? 0,
+				'ENTITY_ID' => $entityId,
 			];
 		}
 
@@ -987,7 +1098,11 @@ class EntityDetails extends Controller
 		return null;
 	}
 
-	private function prepareConversionData($conversionWizard, $entityTypeName, &$data): bool
+	private function prepareConversionData(
+		Conversion\EntityConversionWizard $conversionWizard,
+		string $entityTypeName,
+		array &$data,
+	): bool
 	{
 		$conversionContext = $conversionWizard->prepareEditorContextParams($entityTypeName);
 		$isConversionLead = $conversionContext['CONVERSION_SOURCE']['entityTypeId'] === \CCrmOwnerType::Lead;
@@ -1001,12 +1116,44 @@ class EntityDetails extends Controller
 		return true;
 	}
 
-	private function prepareCopyData(Factory $factory, Item $entity, array &$data): void
+	/**
+	 * The form of a converted item shows the files of the source by their ids, which do not belong to the new item
+	 * and would be dropped on save: the new item gets copies of them, as on the web.
+	 */
+	private function prepareConversionFileFields(
+		Factory $factory,
+		Conversion\EntityConversionWizard $conversionWizard,
+		array &$data,
+	): void
 	{
-		$sourceFields = $this->getSourceEntityFields($factory, $entity);
+		$sourceFiles = ConversionSourceFiles::fromWizard($factory, $conversionWizard);
+		if ($sourceFiles)
+		{
+			$this->prepareCopyFileFields($factory->getFieldsCollection(), $data, $sourceFiles->getValues());
+		}
+	}
+
+	private function prepareCopyData(Factory $factory, Item $entity, array &$data): ?ItemIdentifier
+	{
+		$photoField = $factory->getFieldsCollection()->getField('PHOTO');
+		$isManagedPhoto = PersonPhoto::isSupported()
+			&& $factory instanceof Factory\Dynamic && $factory->isPersonEnabled()
+			&& $photoField !== null && PersonPhoto::isDiskManaged($photoField);
+		$sourceEntity = $this->getSourceEntity($factory, $entity);
+		if (!$sourceEntity)
+		{
+			if ($isManagedPhoto)
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+			}
+
+			return null;
+		}
+
+		$sourceFields = $sourceEntity->getCompatibleData();
 		if (empty($sourceFields))
 		{
-			return;
+			return null;
 		}
 
 		if ($factory->isLinkWithProductsEnabled())
@@ -1014,15 +1161,21 @@ class EntityDetails extends Controller
 			$this->prepareCopyProductRows($data, $sourceFields, $entity);
 		}
 
+		$this->prepareCopyUnavailableFields($factory, $entity, $sourceEntity, $sourceFields, $data);
 		$this->prepareCopyFileFields($factory->getFieldsCollection(), $data, $sourceFields);
+
+		return $isManagedPhoto && (int)$sourceEntity->get('PHOTO') > 0
+			? ItemIdentifier::createByItem($sourceEntity)
+			: null
+		;
 	}
 
-	private function getSourceEntityFields(Factory $factory, Item $entity): array
+	private function getSourceEntity(Factory $factory, Item $entity): ?Item
 	{
 		$sourceEntityId = (int)$this->findInSourceParametersList('sourceEntityId');
 		if (!$sourceEntityId)
 		{
-			return [];
+			return null;
 		}
 
 		$userPermissions = Container::getInstance()->getUserPermissions();
@@ -1032,16 +1185,156 @@ class EntityDetails extends Controller
 		);
 		if (!$hasReadPermission)
 		{
-			return [];
+			return null;
 		}
 
-		$sourceEntity = $factory->getItem($sourceEntityId);
-		if (!$sourceEntity)
+		return $factory->getItem($sourceEntityId);
+	}
+
+	/**
+	 * The form of a copy carries only the fields the reader sees, so a value closed to them is taken from
+	 * the source item, in the shape the form would send it. A value the form did send is kept.
+	 *
+	 * Only a field closed both in the pipeline of the source and in the pipeline of the copy is taken: a field
+	 * open in the pipeline of the copy would show the reader a value the source does not show them. A client
+	 * hidden in the pipeline of the copy takes its visible parts out of the form too, and such a part is taken
+	 * from the source as well - unless the pipeline of the source or of the copy closes it, the way the web card
+	 * does ({@see \Bitrix\Crm\Component\EntityDetails\FactoryBased::completeCopyFromSource()}).
+	 */
+	private function prepareCopyUnavailableFields(
+		Factory $factory,
+		Item $entity,
+		Item $sourceEntity,
+		array $sourceFields,
+		array &$data,
+	): void
+	{
+		$readerId = Container::getInstance()->getContext()->getUserId();
+		$isCategoriesSupported = $sourceEntity->isCategoriesSupported();
+		$closedInTheSource = (new UnavailableFieldFilter(
+			$factory->getEntityTypeId(),
+			$readerId,
+			$isCategoriesSupported ? $sourceEntity->getCategoryId() : null,
+		));
+		$closedInTheCopy = (new UnavailableFieldFilter(
+			$factory->getEntityTypeId(),
+			$readerId,
+			$isCategoriesSupported ? self::categoryIdOfTheCopy($factory, $entity, $data) : null,
+		));
+		$hiddenInTheSource = $closedInTheSource->hiddenFieldNames();
+		$hiddenInTheCopy = $closedInTheCopy->hiddenFieldNames();
+		$unavailableFieldNames = array_unique([
+			...array_intersect($hiddenInTheSource, $hiddenInTheCopy),
+			...array_diff(
+				$closedInTheCopy->partsOfTheHiddenClient($hiddenInTheCopy),
+				$hiddenInTheCopy,
+				$hiddenInTheSource,
+			),
+		]);
+
+		$fieldsMap = $factory->getFieldsMap();
+		$fieldCollection = $factory->getFieldsCollection();
+		foreach ($unavailableFieldNames as $fieldName)
 		{
-			return [];
+			$compatibleFieldName = $fieldsMap[$fieldName] ?? $fieldName;
+			if (array_key_exists($fieldName, $data) || array_key_exists($compatibleFieldName, $data))
+			{
+				continue;
+			}
+
+			if ($sourceEntity->hasField(Item::FIELD_NAME_FM) && \CCrmFieldMulti::IsSupportedType($fieldName))
+			{
+				$data[$fieldName] = self::prepareCopyMultiFieldValues($sourceEntity, $fieldName);
+
+				continue;
+			}
+
+			$field = $fieldCollection->getField($fieldName);
+			if (
+				$field === null
+				|| !$field->isValueCanBeChanged()
+				|| $field->isAutoGenerated()
+				|| !array_key_exists($compatibleFieldName, $sourceFields)
+			)
+			{
+				continue;
+			}
+
+			if ($field->getType() === Field::TYPE_CRM_ENTITY)
+			{
+				$parentId = (int)$sourceFields[$compatibleFieldName];
+				if ($parentId > 0)
+				{
+					$data[$fieldName] = self::prepareCopyParentValue($fieldName, $parentId);
+				}
+
+				continue;
+			}
+
+			$data[$fieldName] = $field->getType() === Field::TYPE_DATE || $field->getType() === Field::TYPE_DATETIME
+				? self::prepareCopyDateValue($field, $factory->getEntityTypeId(), $sourceEntity->get($fieldName))
+				: $sourceFields[$compatibleFieldName]
+			;
+		}
+	}
+
+	private static function categoryIdOfTheCopy(Factory $factory, Item $entity, array $data): ?int
+	{
+		$categoryId = $data[Item::FIELD_NAME_CATEGORY_ID] ?? $entity->getCategoryId();
+		if ($categoryId === null || $categoryId === '')
+		{
+			return $factory->getDefaultCategory()?->getId();
 		}
 
-		return $sourceEntity->getCompatibleData();
+		return (int)$categoryId;
+	}
+
+	/**
+	 * The values of one type of a multifield as the form sends new ones.
+	 */
+	private static function prepareCopyMultiFieldValues(Item $sourceEntity, string $typeId): array
+	{
+		$values = [];
+		foreach ($sourceEntity->getFm()->filterByType($typeId)->getAll() as $value)
+		{
+			$values[] = [
+				'id' => 'n' . count($values),
+				'value' => [
+					'VALUE' => $value->getValue(),
+					'VALUE_TYPE' => $value->getValueType(),
+				],
+			];
+		}
+
+		return $values;
+	}
+
+	/**
+	 * A link to a parent in the shape the saving command takes from the form - a pair of the type and the id of the
+	 * parent, which it turns back into the id ({@see SaveEntityCommand::prepareCrmEntityField()}); a bare id it drops.
+	 */
+	private static function prepareCopyParentValue(string $fieldName, int $parentId): array
+	{
+		$parentEntityTypeId = ParentFieldManager::getEntityTypeIdFromFieldName($fieldName);
+
+		return [[mb_strtolower(\CCrmOwnerType::ResolveName($parentEntityTypeId)), $parentId]];
+	}
+
+	/**
+	 * A date as the timestamp the form sends, which the saving command turns back into the same date.
+	 */
+	private static function prepareCopyDateValue(Field $field, int $entityTypeId, mixed $value): mixed
+	{
+		$isShiftedByOffset = $field->getType() === Field::TYPE_DATE
+			|| \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+		;
+		$offset = $isShiftedByOffset ? \CTimeZone::getOffset() : 0;
+
+		$toTimestamp = static function (mixed $date) use ($offset): mixed {
+			return $date instanceof Date ? $date->getTimestamp() - $offset : $date;
+		};
+
+		return is_array($value) ? array_map($toTimestamp, $value) : $toTimestamp($value);
 	}
 
 	private function prepareCopyProductRows(array &$data, array $sourceFields, Item $entity): void
@@ -1081,7 +1374,8 @@ class EntityDetails extends Controller
 	{
 		foreach ($fieldCollection as $fieldName => $field)
 		{
-			if ($field->getType() !== 'file')
+			if (!$field || $field->getType() !== 'file'
+				|| PersonPhoto::isDiskManaged($field))
 			{
 				continue;
 			}
@@ -1129,17 +1423,38 @@ class EntityDetails extends Controller
 		$entityTypeName = $factory->getEntityName();
 
 		EntityUsageTable::merge([
-			'USER_ID' => $this->getCurrentUser()->getId(),
+			'USER_ID' => $this->getCurrentUser()?->getId(),
 			'CONTEXT' => EntitySelector::CONTEXT,
 			'ENTITY_ID' => $entityTypeName,
 			'ITEM_ID' => $entityId,
 		]);
 	}
 
-	public function updateInternalAction(Factory $factory, Item $entity, array $data = []): ?int
+	/**
+	 * @param array $appendMultipleFields names of the fields of `$data` added to instead of overwritten: a list
+	 * item carries only the primary client, and a union built by the caller would silently unbind the rest.
+	 * A multiple field is appended to, a single one is set only while empty; any other named field leaves the save.
+	 */
+	public function updateInternalAction(
+		Factory $factory,
+		Item $entity,
+		array $data = [],
+		?array $personPhotoUpload = null,
+		array $appendMultipleFields = [],
+	): ?int
 	{
-		$command = new SaveEntityCommand($factory, $entity, $data);
-		$result = $command->execute();
+		$data = MultipleFieldAppender::append($factory, $entity, $data, $appendMultipleFields);
+
+		$accessResult = ClientBindingAccess::check($entity, $data, Container::getInstance()->getUserPermissions());
+		if (!$accessResult->isSuccess())
+		{
+			$this->addErrors($this->markErrorsAsPublic($accessResult->getErrors()));
+
+			return null;
+		}
+
+		$command = new SaveEntityCommand($factory, $entity, $data, null, $personPhotoUpload);
+		$result = $this->executeSaveEntityCommand($command);
 		if (!$result->isSuccess())
 		{
 			$errors = $this->markErrorsAsPublic($result->getErrors());
@@ -1149,6 +1464,11 @@ class EntityDetails extends Controller
 		}
 
 		return $result->getData()['ID'] ?? null;
+	}
+
+	protected function executeSaveEntityCommand(SaveEntityCommand $command): \Bitrix\Main\Result
+	{
+		return $command->execute();
 	}
 
 	protected function getEntityTitle(): string
@@ -1199,6 +1519,27 @@ class EntityDetails extends Controller
 					$logo = $entity->get(Company::FIELD_NAME_LOGO);
 					$size = ['width' => 300, 'height' => 300];
 				}
+				elseif (PersonPhoto::isSupported()
+					&& \CCrmOwnerType::isPossibleDynamicTypeId($entity->getEntityTypeId()))
+				{
+					$factory = Container::getInstance()->getFactory($entity->getEntityTypeId());
+					$photoField = $factory?->getFieldsCollection()->getField('PHOTO');
+					if ($factory instanceof Factory\Dynamic && $photoField !== null
+						&& PersonPhoto::isDiskManaged($photoField))
+					{
+						$result = Container::getInstance()->getRouter()->getPersonPhotoUrls(
+							(int)CurrentUser::get()->getId(),
+							[['typeId' => $entity->getEntityTypeId(), 'itemId' => $entity->getId()]],
+							'preview',
+							true,
+						);
+						$photo = $result->isSuccess() ? ($result->getData()[$entity->getId()] ?? null) : null;
+						if (is_array($photo) && ($photo['id'] ?? null) === (int)$entity->get('PHOTO'))
+						{
+							$imageUrl = $photo['url'];
+						}
+					}
+				}
 
 				if (!empty($logo))
 				{
@@ -1230,19 +1571,19 @@ class EntityDetails extends Controller
 		{
 			if ($entity->get(Item\Deal::FIELD_NAME_IS_REPEATED_APPROACH))
 			{
-				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_APPROACH_DEAL');
+				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_APPROACH_DEAL') ?? '';
 			}
 
 			if ($entity->getIsReturnCustomer())
 			{
-				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_DEAL');
+				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_DEAL') ?? '';
 			}
 		}
 		elseif ($entity->getEntityTypeId() === \CCrmOwnerType::Lead)
 		{
 			if ($entity->getIsReturnCustomer())
 			{
-				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_LEAD');
+				return Loc::getMessage('M_CRM_ENTITY_DETAILS_REPEATED_LEAD') ?? '';
 			}
 		}
 

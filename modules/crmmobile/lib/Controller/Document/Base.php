@@ -22,7 +22,7 @@ abstract class Base extends \Bitrix\CrmMobile\Controller\Base
 		}
 	}
 
-	protected function processAfterAction(Action $action, $result)
+	protected function processAfterAction(Action $action, mixed $result)
 	{
 		$this->markErrors();
 	}

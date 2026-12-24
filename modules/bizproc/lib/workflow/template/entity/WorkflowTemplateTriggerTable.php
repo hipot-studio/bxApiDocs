@@ -729,7 +729,13 @@ class WorkflowTemplateTriggerTable extends DataManager
 	 */
 	public static function provideSectionsToTemplate(array $sections, int $templateId): void
 	{
-		WorkflowTemplateSectionTable::deleteByTemplate($templateId);
+		// A delete by TEMPLATE_ID of a template without rows (a new one) locks the gap at the end of the index, and two
+		// templates saved at once deadlock on their inserts into it. A template with rows keeps the delete: it is
+		// a current read, so two saves of one template never take away each other's rows.
+		if (self::hasStoredSections($templateId))
+		{
+			WorkflowTemplateSectionTable::deleteByTemplate($templateId);
+		}
 
 		$sectionsToStore = [];
 		foreach ($sections as $sectionsByPath)
@@ -741,5 +747,17 @@ class WorkflowTemplateTriggerTable extends DataManager
 		}
 
 		WorkflowTemplateSectionTable::upsertSections($templateId, $sectionsToStore);
+	}
+
+	private static function hasStoredSections(int $templateId): bool
+	{
+		$row = WorkflowTemplateSectionTable::query()
+			->setSelect(['ID'])
+			->where('TEMPLATE_ID', $templateId)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return (bool)$row;
 	}
 }

@@ -56,6 +56,12 @@ final class UnifiedLinkSourceRevision
 		$bypassOuterRepeatableRead = $bypassOuterRepeatableRead && DocumentStateRepository::hasOpenTransaction()
 			&& !DocumentStateRepository::hasFreshDocumentTransaction();
 		$snapshot = UnifiedLinkAccessRepository::sourceSnapshot($objectIds, $bypassOuterRepeatableRead);
+		return self::fingerprintsFromSnapshot($snapshot, $bypassOuterRepeatableRead);
+	}
+
+	/** Reuse the same observed paths and levels when checking a page of grants. */
+	public static function fingerprintsFromSnapshot(array $snapshot, bool $bypassOuterRepeatableRead = false): array
+	{
 		$ids = $snapshot['ids'] ?? array_keys($snapshot['levels']);
 		if (!$ids)
 		{

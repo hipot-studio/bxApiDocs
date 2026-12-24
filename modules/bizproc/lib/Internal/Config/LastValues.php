@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Config;
 
-use Bitrix\Bizproc\Public\Feature\Template\LastValuesCaptureFlag;
-use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Main\Config\Option;
 
 /**
@@ -35,18 +33,6 @@ class LastValues
 	 * above it would only let the write fail or be cut down by the database.
 	 */
 	private const MAX_SNAPSHOT_SIZE_LIMIT = 65535;
-
-	public function isCaptureEnabled(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(LastValuesCaptureFlag::class);
-	}
-
-	public function isEarlyCaptureEnabled(): bool
-	{
-		return $this->isCaptureEnabled()
-			|| \Bitrix\Main\Config\Feature::isEnabled(ProcessDebuggerFlag::class)
-		;
-	}
 
 	public function getPendingTtl(): int
 	{

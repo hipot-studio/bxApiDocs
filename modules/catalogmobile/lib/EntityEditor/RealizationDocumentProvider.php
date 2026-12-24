@@ -572,7 +572,8 @@ class RealizationDocumentProvider extends \Bitrix\UI\EntityEditor\BaseProvider
 
 	private function needDeliveryBlock(): bool
 	{
-		$isOwnerContext = $this->context['ownerTypeId'] && $this->context['ownerId'];
+		// A document reached by its id alone carries no owner: the context is optional by the constructor.
+		$isOwnerContext = !empty($this->context['ownerTypeId']) && !empty($this->context['ownerId']);
 		$hasBinding = $this->order->getEntityBinding() && !empty($this->order->getEntityBinding()->toArray());
 
 		return $isOwnerContext || $hasBinding;

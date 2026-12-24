@@ -9,14 +9,23 @@ use Bitrix\Crm\Field;
 use Bitrix\Crm\FileUploader\EntityFieldController;
 use Bitrix\Crm\Integration\UI\EntitySelector\DynamicMultipleProvider;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Multifield\EntityCardVisibility;
 use Bitrix\Crm\Multifield\Type\Link;
 use Bitrix\Crm\Reservation\Internals\ProductRowReservationTable;
+use Bitrix\Crm\Search\SearchContentBuildDeferral;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface;
+use Bitrix\Crm\Service\Operation\TransactionWrapper;
+use Bitrix\Crm\Service\PersonPhotoUploadToken;
+use Bitrix\Crm\Service\PhotoUploadGrant;
+use Bitrix\CrmMobile\Integration\Crm\PersonPhoto;
 use Bitrix\CrmMobile\ProductGrid\UpdateCatalogProductsCommand;
 use Bitrix\Location\Entity\Address;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -41,20 +50,41 @@ final class SaveEntityCommand extends Command
 	private Item $entity;
 	private array $data;
 	private ?Context $context;
+	private ?array $personPhotoUpload;
+	private ?ItemIdentifier $photoCopyFrom = null;
 
-	private array $temporaryFiles = [];
-
-	public function __construct(Factory $factory, Item $entity, array $data, ?Context $context = null)
+	public function __construct(
+		Factory $factory,
+		Item $entity,
+		array $data,
+		?Context $context = null,
+		?array $personPhotoUpload = null,
+	)
 	{
 		$this->factory = $factory;
 		$this->entity = $entity;
 		$this->data = $data;
 		$this->context = $context;
+		$this->personPhotoUpload = $personPhotoUpload;
+	}
+
+	/** Sets the source identity that the CRM photo operation must authorize again. */
+	public function setPhotoCopyFrom(ItemIdentifier $source): self
+	{
+		$this->photoCopyFrom = $source;
+
+		return $this;
 	}
 
 	public function execute(): Result
 	{
-		return $this->transaction(function () {
+		$photo = $this->extractPersonPhotoIntent();
+		if (!$photo->isSuccess())
+		{
+			return $photo;
+		}
+		$intent = $photo->getData();
+		$save = function () use ($intent): Result {
 			$result = $this->prepareData($this->data);
 			if (!$result->isSuccess())
 			{
@@ -66,13 +96,155 @@ final class SaveEntityCommand extends Command
 
 			if (!CCrmOwnerType::isUseFactoryBasedApproach($entityTypeId))
 			{
-				$error = new Error(Loc::getMessage('MOBILE_INTEGRATION_CRM_COMMAND_UNSUPPORTED_ENTITY_ERROR'));
+				$error = new Error(Loc::getMessage('MOBILE_INTEGRATION_CRM_COMMAND_UNSUPPORTED_ENTITY_ERROR') ?? '');
 
 				return (new Result())->addError($error);
 			}
 
-			return $this->saveFactoryBasedEntities($fields);
-		});
+			return $this->saveFactoryBasedEntities($fields, $intent);
+		};
+
+		return ($intent['requiresRoot'] ?? false) ? $save() : $this->transaction($save);
+	}
+
+	private function extractPersonPhotoIntent(): Result
+	{
+		$result = new Result();
+		if (!CCrmOwnerType::isPossibleDynamicTypeId($this->entity->getEntityTypeId()))
+		{
+			return $result;
+		}
+		$field = $this->factory->getFieldsCollection()->getField('PHOTO');
+		$isDiskManaged = $field !== null && PersonPhoto::isDiskManaged($field);
+		if (!PersonPhoto::isSupported())
+		{
+			if ($isDiskManaged)
+			{
+				unset($this->data['PHOTO']);
+			}
+
+			return $result;
+		}
+		if ($field !== null && !$isDiskManaged)
+		{
+			return $result;
+		}
+		$hasValue = array_key_exists('PHOTO', $this->data);
+		$value = $this->data['PHOTO'] ?? null;
+		unset($this->data['PHOTO']);
+		if (!$this->factory instanceof Factory\Dynamic || !$this->factory->isPersonEnabled()
+			|| !$isDiskManaged || !Loader::includeModule('disk'))
+		{
+			return $result;
+		}
+		$current = $this->entity->isNew() ? 0 : (int)$this->entity->get('PHOTO');
+		$id = $this->personPhotoId($value);
+		if ($this->photoCopyFrom === null && (!$hasValue || ($id !== null && $id === $current)))
+		{
+			return $result;
+		}
+
+		$clear = $hasValue && ($value === null || $id === 0);
+		$nativeToken = is_array($value) && is_string($value['token'] ?? null) ? $value['token'] : '';
+		$copy = !$clear && $nativeToken === '' ? $this->photoCopyFrom : null;
+		if (!$clear && $nativeToken === '' && $copy === null)
+		{
+			return $this->personPhotoError();
+		}
+		$requiresRoot = !$clear || $current !== 0;
+		if ($requiresRoot && !TransactionWrapper::canRunPhotoRoot())
+		{
+			return $this->personPhotoError('PHOTO_STORAGE_FAILED');
+		}
+		$categoryId = array_key_exists(Item::FIELD_NAME_CATEGORY_ID, $this->data)
+			? $this->personPhotoId($this->data[Item::FIELD_NAME_CATEGORY_ID])
+			: (int)$this->entity->getCategoryId();
+		$userId = (int)CurrentUser::get()->getId();
+		if ($categoryId === null || $userId <= 0 || $this->factory->getEntityTypeId() !== $this->entity->getEntityTypeId()
+			|| ($this->context ?? Container::getInstance()->getContext())->getUserId() !== $userId
+			|| $this->factory->getCategory($categoryId) === null)
+		{
+			return $this->personPhotoError();
+		}
+		$permissions = Container::getInstance()->getUserPermissions($userId);
+		$allowed = $this->entity->isNew()
+			? $permissions->entityType()->canAddItemsInCategory($this->entity->getEntityTypeId(), $categoryId)
+			: $permissions->item()->canReadItem($this->entity) && $permissions->item()->canUpdateItem($this->entity);
+		if (!$allowed)
+		{
+			return $this->personPhotoError();
+		}
+		if ($copy !== null && $hasValue)
+		{
+			$source = Container::getInstance()->getFactory($copy->getEntityTypeId())?->getItem($copy->getEntityId());
+			if ($id === null || $source === null || !$source->hasField('PHOTO')
+				|| !$permissions->item()->canReadItem($source) || $id !== (int)$source->get('PHOTO'))
+			{
+				return $this->personPhotoError();
+			}
+		}
+		if ($this->entity->isNew() && $this->entity->isCategoriesSupported())
+		{
+			$this->data[Item::FIELD_NAME_CATEGORY_ID] = $categoryId;
+		}
+		$intent = ['requiresRoot' => $requiresRoot];
+		if ($clear)
+		{
+			return $result->setData($intent + ['input' => 0]);
+		}
+		if ($copy !== null)
+		{
+			return $result->setData($intent + ['copy' => $copy]);
+		}
+		$token = $this->personPhotoUpload['uploadToken'] ?? null;
+		$context = $this->personPhotoUpload['context'] ?? null;
+		if (!is_string($token) || $token === '' || !is_array($context))
+		{
+			return $this->personPhotoError();
+		}
+		$target = [
+			'userId' => $userId,
+			'fieldName' => 'PHOTO',
+			'entityTypeId' => $this->entity->getEntityTypeId(),
+			'entityId' => $this->entity->getId(),
+			'categoryId' => $categoryId,
+		];
+		$authorization = (new PersonPhotoUploadToken())->verify($token, $context, $target);
+		if (!$authorization->isSuccess())
+		{
+			return $authorization;
+		}
+		$adopted = Container::getInstance()->getFileUploader()->adoptNativePhoto($nativeToken, $token, $context);
+		if (!$adopted->isSuccess())
+		{
+			return $adopted;
+		}
+		$grant = PhotoUploadGrant::verify($token, $context, $adopted->getData()['fileId'], $target);
+		if (!$grant->isSuccess())
+		{
+			return $grant;
+		}
+
+		return $result->setData($intent + ['grant' => $grant->getData()['grant']]);
+	}
+
+	private function personPhotoId(mixed $value): ?int
+	{
+		if (is_int($value) && $value >= 0)
+		{
+			return $value;
+		}
+		if (is_string($value) && preg_match('/^(0|[1-9][0-9]*)$/D', $value) === 1 && (string)(int)$value === $value)
+		{
+			return (int)$value;
+		}
+
+		return null;
+	}
+
+	private function personPhotoError(string $code = 'PHOTO_FILE_NOT_ALLOWED'): Result
+	{
+		return (new Result())->addError(new Error($code, $code));
 	}
 
 	private function prepareData(array $data): Result
@@ -180,7 +352,7 @@ final class SaveEntityCommand extends Command
 	{
 		foreach ($this->factory->getFieldsCollection() as $id => $field)
 		{
-			if (!isset($fields[$id]))
+			if ($field === null || !isset($fields[$id]))
 			{
 				continue;
 			}
@@ -231,7 +403,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareMultipleField(Field $field, &$data): void
+	private function prepareMultipleField(Field $field, mixed &$data): void
 	{
 		if ($field->getType() === Field::TYPE_FILE)
 		{
@@ -259,7 +431,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareDatetimeField(Field $field, &$data): void
+	private function prepareDatetimeField(Field $field, mixed &$data): void
 	{
 		$isDateTimeField = $field->getType() === Field::TYPE_DATETIME;
 		$timezoneOffset = \CTimeZone::getOffset();
@@ -279,7 +451,7 @@ final class SaveEntityCommand extends Command
 				)
 				: Date::createFromTimestamp($timestamp + $timezoneOffset);
 
-			if ($isDateTimeField && !$useTimezone)
+			if ($isDateTimeField && !$useTimezone && $object instanceof DateTime)
 			{
 				$object = $object->toUserTime();
 			}
@@ -310,7 +482,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareMoneyUserField(Field $field, &$data): void
+	private function prepareMoneyUserField(Field $field, mixed &$data): void
 	{
 		if ($field->isMultiple())
 		{
@@ -339,7 +511,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareCrmField(Field $field, &$data): void
+	private function prepareCrmField(Field $field, mixed &$data): void
 	{
 		if (!empty($data) && is_array($data))
 		{
@@ -383,7 +555,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareCrmEntityField(Field $field, &$data): void
+	private function prepareCrmEntityField(Field $field, mixed &$data): void
 	{
 		if (!empty($data) && is_numeric($data))
 		{
@@ -445,7 +617,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private function prepareFileField(Field $field, $sourceFiles)
+	private function prepareFileField(Field $field, mixed $sourceFiles): mixed
 	{
 		if (empty($sourceFiles))
 		{
@@ -555,6 +727,7 @@ final class SaveEntityCommand extends Command
 
 		$fields['FM'] = [];
 
+		$isMultifieldsCapable = $this->isMultifieldsCapable();
 		$currentFmFields = $this->entity->getFm()->toArray();
 		foreach (\CCrmFieldMulti::GetEntityTypes() as $name => $info)
 		{
@@ -585,12 +758,27 @@ final class SaveEntityCommand extends Command
 			// processing of strange logic to remove FMs - need to clear 'VALUE'
 			foreach ($removedItems as $id => $removedItem)
 			{
+				// the card does not show hidden value types, so it never sends them back
+				if (
+					$isMultifieldsCapable
+					&& EntityCardVisibility::isHidden($name, (string)$removedItem['VALUE_TYPE'])
+				)
+				{
+					continue;
+				}
+
 				$removedItem['VALUE'] = '';
 				$fmValues[$id] = $removedItem;
 			}
 
 			$fields['FM'][$name] = $fmValues;
 		}
+	}
+
+	private function isMultifieldsCapable(): bool
+	{
+		return \CCrmOwnerType::isPossibleDynamicTypeId($this->factory->getEntityTypeId())
+			&& $this->factory->isMultiFieldsEnabled();
 	}
 
 	private function prepareProductRowData(array &$fields): void
@@ -640,7 +828,7 @@ final class SaveEntityCommand extends Command
 		}
 	}
 
-	private static function getReserves(array $productRowIds): ?array
+	private static function getReserves(array $productRowIds): array
 	{
 		$productRowsMap = [];
 		$dbResult = ProductRowReservationTable::getList([
@@ -677,7 +865,7 @@ final class SaveEntityCommand extends Command
 		$fields['CURRENCY_ID'] = $fields['CURRENCY_ID'] ?: Currency::getBaseCurrencyId();
 	}
 
-	private function saveFactoryBasedEntities(array $fields): Result
+	private function saveFactoryBasedEntities(array $fields, array $photoIntent = []): Result
 	{
 		$result = new Result();
 
@@ -690,6 +878,12 @@ final class SaveEntityCommand extends Command
 		else
 		{
 			$operation = $this->factory->getUpdateOperation($this->entity, $this->context);
+		}
+
+		$isPhotoOperation = PersonPhoto::isSupported() && $operation instanceof PhotoOperationInterface;
+		if ($photoIntent !== [] && !$isPhotoOperation)
+		{
+			return $this->personPhotoError('PHOTO_STORAGE_FAILED');
 		}
 
 		$productRows = $this->extractProductRowsData($fields);
@@ -707,33 +901,64 @@ final class SaveEntityCommand extends Command
 
 		$this->entity->setFromCompatibleData($fields);
 
-		$res = $operation->launch();
-		if ($res->isSuccess())
+		if ($isPhotoOperation)
 		{
-			$result->setData(['ID' => $this->entity->getId()]);
+			if (isset($photoIntent['grant']))
+			{
+				$operation->setPhotoUploadGrant($photoIntent['grant']);
+			}
+			elseif (array_key_exists('input', $photoIntent))
+			{
+				$operation->setPhotoWriteInput($photoIntent['input']);
+			}
+		}
 
-			$this->onSavedFactoryBasedEntities($fields);
+		$launch = function () use ($operation, $fields, $result, $photoIntent, $isPhotoOperation): void {
+			$res = $isPhotoOperation && isset($photoIntent['copy'])
+				? $operation->launchWithPhotoCopyFrom($photoIntent['copy'])
+				: $operation->launch();
+			if ($res->isSuccess())
+			{
+				$result->setData(['ID' => $this->entity->getId()]);
+
+				$this->onSavedFactoryBasedEntities($fields);
+			}
+			else
+			{
+				$result->addErrors($res->getErrors());
+			}
+		};
+
+		// The operation builds the search index of the lead before its address is written: it is built once, after.
+		if ($this->isLeadAddressSaved($fields))
+		{
+			SearchContentBuildDeferral::run(CCrmOwnerType::Lead, $launch);
 		}
 		else
 		{
-			$result->addErrors($res->getErrors());
+			$launch();
 		}
 
 		return $result;
 	}
 
-	private function onSavedFactoryBasedEntities(array $fields)
+	private function onSavedFactoryBasedEntities(array $fields): void
 	{
-		if (
-			$this->entity->getEntityTypeId() === \CCrmOwnerType::Lead
-			&& array_key_exists('ADDRESS', $fields)
-		)
+		if ($this->isLeadAddressSaved($fields))
 		{
 			$this->saveLeadAddress($fields['ADDRESS']);
 		}
 	}
 
-	private function saveLeadAddress($address): void
+	private function isLeadAddressSaved(array $fields): bool
+	{
+		return
+			$this->entity->getEntityTypeId() === \CCrmOwnerType::Lead
+			&& array_key_exists('ADDRESS', $fields)
+		;
+	}
+
+	private function saveLeadAddress(mixed $address): void
 	{
 		if (
 			!(

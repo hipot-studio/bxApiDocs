@@ -664,13 +664,19 @@ interface IntegratorInterface
 
 	/**
 	 * Returns chart config (slice_name, viz_type, datasource, params, etc.) by id.
+	 * Stream timeout and service failure arbitration settings apply to the cloud transport.
 	 *
 	 * @param int $id
 	 * @param User|null $user When set, Superset reads the chart as this user (act-as);
 	 *        null — as the service account, for callers that are not acting for a person.
 	 * @return IntegratorResponse
 	 */
-	public function getChartById(int $id, ?User $user = null): IntegratorResponse;
+	public function getChartById(
+		int $id,
+		?User $user = null,
+		int $streamTimeout = 0,
+		bool $arbitrateServiceFailure = true,
+	): IntegratorResponse;
 
 	/**
 	 * Creates a new chart.

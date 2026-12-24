@@ -15,7 +15,7 @@ class GetPaymentChecksQuery extends Query
 		$this->payment = $payment;
 	}
 
-	public function execute()
+	public function execute(): array
 	{
 		if (is_null($this->payment))
 		{

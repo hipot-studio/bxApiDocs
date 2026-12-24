@@ -6,6 +6,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Component\ParameterSigner;
 use \Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\RandomSequence;
 use \Bitrix\Timeman;
@@ -22,6 +23,7 @@ use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordTable;
 use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\Component\WorktimeGrid\Ranges;
 use Bitrix\Timeman\TimemanUrlManager;
+use Bitrix\Timeman\V2\Public\Provider\RecordStartDisplayProvider;
 
 require_once __DIR__ . '/grid.php';
 require_once __DIR__ . '/templateparams.php';
@@ -113,6 +115,10 @@ class TimemanWorktimeGridComponent extends Timeman\Component\BaseComponent
 				Loc::getMessage('TM_WORKTIME_STATS_SCHEDULE_NOT_FOUND') :
 				Loc::getMessage('TM_WORKTIME_STATS_ACCESS_DENIED'));
 			return false;
+		}
+		if ($this->shouldShowStartMetadata())
+		{
+			Main\UI\Extension::load('ui.icon-set.main');
 		}
 		if ($this->arResult['PARTIAL_ITEM'] === 'shiftCell')
 		{
@@ -280,24 +286,7 @@ class TimemanWorktimeGridComponent extends Timeman\Component\BaseComponent
 		{
 			return;
 		}
-		$recordsRaw = WorktimeRecordTable::query()
-			->addSelect('ID')
-			->addSelect('USER_ID')
-			->addSelect('DURATION')
-			->addSelect('TIME_LEAKS')
-			->addSelect('RECORDED_START_TIMESTAMP')
-			->addSelect('ACTUAL_START_TIMESTAMP')
-			->addSelect('START_OFFSET')
-			->addSelect('RECORDED_STOP_TIMESTAMP')
-			->addSelect('ACTUAL_STOP_TIMESTAMP')
-			->addSelect('STOP_OFFSET')
-			->addSelect('CURRENT_STATUS')
-			->addSelect('ACTUAL_BREAK_LENGTH')
-			->addSelect('SCHEDULE_ID')
-			->addSelect('SHIFT_ID')
-			->addSelect('RECORDED_DURATION')
-			->addSelect('APPROVED')
-			->whereIn('USER_ID', $userIds);
+		$recordsRaw = $this->buildRecordQuery($userIds);
 		$this->addFilterRecordsByDates($recordsRaw);
 		if ($this->getGrid()->isFilterByApprovedApplied())
 		{
@@ -322,6 +311,10 @@ class TimemanWorktimeGridComponent extends Timeman\Component\BaseComponent
 			}
 		}
 
+		if ($this->shouldShowStartMetadata())
+		{
+			$this->setStartMetadata();
+		}
 		$scheduleIds = $recordsCollection->getScheduleIdList();
 		$activeSchedulesByUserCode = $this->dependencyManager->getScheduleRepository()
 			->findSchedulesByEntityCodes(EntityCodesHelper::buildUserCodes($userIds));
@@ -432,9 +425,68 @@ class TimemanWorktimeGridComponent extends Timeman\Component\BaseComponent
 		}
 	}
 
-	/**
-	 * @return Grid
-	 */
+	private function buildRecordQuery(array $userIds): Query
+	{
+		$query = WorktimeRecordTable::query()
+			->addSelect('ID')
+			->addSelect('USER_ID')
+			->addSelect('DURATION')
+			->addSelect('TIME_LEAKS')
+			->addSelect('RECORDED_START_TIMESTAMP')
+			->addSelect('ACTUAL_START_TIMESTAMP')
+			->addSelect('START_OFFSET')
+			->addSelect('RECORDED_STOP_TIMESTAMP')
+			->addSelect('ACTUAL_STOP_TIMESTAMP')
+			->addSelect('STOP_OFFSET')
+			->addSelect('CURRENT_STATUS')
+			->addSelect('ACTUAL_BREAK_LENGTH')
+			->addSelect('SCHEDULE_ID')
+			->addSelect('SHIFT_ID')
+			->addSelect('RECORDED_DURATION')
+			->addSelect('APPROVED')
+			->whereIn('USER_ID', $userIds);
+		if ($this->shouldShowStartMetadata())
+		{
+			RecordStartDisplayProvider::addToRecordQuery($query);
+		}
+
+		return $query;
+	}
+
+	private function shouldShowStartMetadata(): bool
+	{
+		return ($this->arParams['SHOW_START_METADATA'] ?? false) === true && !$this->arResult['IS_SHIFTPLAN'];
+	}
+
+	private function setStartMetadata(): void
+	{
+		$readableRecords = [];
+		$readableOwnerIds = $this->userPermissionsManager->filterReadableWorktimeUserIds(
+			array_map('intval', array_keys($this->recordsByUsersDates)),
+		);
+		foreach ($readableOwnerIds as $ownerId)
+		{
+			foreach ($this->recordsByUsersDates[$ownerId] as $records)
+			{
+				foreach ($records as $record)
+				{
+					if ((int)$record->getUserId() === $ownerId)
+					{
+						$readableRecords[] = $record;
+					}
+				}
+			}
+		}
+
+		$this->getGrid()->setStartMetadataByRecord(
+			(new RecordStartDisplayProvider())->getFromReadableJoinedRecords(
+				$readableRecords,
+				(int)$this->currentUser->getId(),
+			),
+		);
+	}
+
+	/** @return Grid */
 	protected function getGrid()
 	{
 		if ($this->grid === null)

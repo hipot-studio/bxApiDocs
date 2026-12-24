@@ -7,6 +7,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Integration;
+use Bitrix\Sender\ListTable;
 use Bitrix\Sender\Recipient;
 use Bitrix\Sender\Security;
 
@@ -126,6 +127,20 @@ class SenderContactEditComponent extends \CBitrixComponent
 
 		$this->entityContact = new Entity\Contact($this->arParams['ID']);
 		$this->arResult['ROW'] = $this->entityContact->getData();
+		$this->arResult['SET_NAMES'] = [];
+		if (
+			!$this->arParams['SHOW_SETS']
+			&& !empty($this->arResult['ROW']['SET_LIST'])
+			&& Security\Access::getInstance()->canViewClientList()
+		)
+		{
+			$sets = ListTable::getList([
+				'select' => ['NAME'],
+				'filter' => ['@ID' => $this->arResult['ROW']['SET_LIST']],
+				'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
+			]);
+			$this->arResult['SET_NAMES'] = array_column($sets->fetchAll(), 'NAME');
+		}
 
 		if ($this->request->isPost() && check_bitrix_sessid() && $this->arParams['CAN_EDIT'])
 		{

@@ -505,7 +505,19 @@ class TransportMail implements Transport\iBase, Transport\iDuration, Transport\i
 		$builder->set('CONSENT_ID', $agreement->getId());
 		$buildedMessage = $builder->buildMessage();
 
-		$contentBody = Security\Sanitizer::fixReplacedStyles($agreement->getText());
+		$contentBody = $agreement->getText();
+		if ($agreement->isAgreementTextHtml())
+		{
+			// Read the expanded content without stripping tags or mutating the original agreement.
+			$htmlAgreement = clone $agreement;
+			$htmlAgreement->mergeData(['IS_AGREEMENT_TEXT_HTML' => 'N']);
+			$sanitizer = new \CBXSanitizer();
+			$sanitizer->setLevel(\CBXSanitizer::SECURE_LEVEL_MIDDLE);
+			$sanitizer->applyDoubleEncode(false);
+			$contentBody = $sanitizer->sanitizeHtml($htmlAgreement->getText());
+		}
+
+		$contentBody = Security\Sanitizer::fixReplacedStyles($contentBody);
 		$contentBody = Security\Sanitizer::sanitizeHtml($contentBody, $agreement->getText());
 
 		$template = \Bitrix\Sender\Preset\Templates\Consent::getTemplateHtml();
@@ -515,6 +527,7 @@ class TransportMail implements Transport\iBase, Transport\iDuration, Transport\i
 			'CONSENT_FOOTER' => '',
 			'APPLY_URL' => $buildedMessage['C_FIELDS']['SENDER_CONSENT_APPLY'],
 			'REJECT_URL' => $buildedMessage['C_FIELDS']['SENDER_CONSENT_REJECT'],
+			'LANGUAGE_ID' => \Bitrix\Sender\Preset\Templates\Consent::getLanguageId($agreement),
 		]);
 
 		$mailMessageParams = array(

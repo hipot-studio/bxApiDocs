@@ -10,8 +10,8 @@ use Bitrix\Main\Type\DateTime;
 /**
  * Domain entity for a docked upload session (one user upload queue).
  *
- * A single queue holds items targeting different folders; the target folder
- * is stored per item, not on the queue.
+ * Each item stores its own target folder. A unified-link queue also records
+ * the folder whose access must be checked before saving items.
  */
 final class DockedUploadQueue implements EntityInterface
 {
@@ -21,6 +21,7 @@ final class DockedUploadQueue implements EntityInterface
 	protected ?DateTime $createTime = null;
 	protected ?DateTime $updateTime = null;
 	protected ?DateTime $expiresAt = null;
+	protected ?int $unifiedLinkFolderId = null;
 
 	public function getId(): ?int
 	{
@@ -90,6 +91,18 @@ final class DockedUploadQueue implements EntityInterface
 	public function setExpiresAt(?DateTime $expiresAt): self
 	{
 		$this->expiresAt = $expiresAt;
+
+		return $this;
+	}
+
+	public function getUnifiedLinkFolderId(): ?int
+	{
+		return $this->unifiedLinkFolderId;
+	}
+
+	public function setUnifiedLinkFolderId(?int $id): self
+	{
+		$this->unifiedLinkFolderId = $id;
 
 		return $this;
 	}

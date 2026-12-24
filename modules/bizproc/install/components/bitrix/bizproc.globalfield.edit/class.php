@@ -181,13 +181,7 @@ HTML;
 
 	private function getFieldsTypes(): array
 	{
-		$baseTypes = Bizproc\FieldType::getBaseTypesMap();
-		unset(
-			$baseTypes[Bizproc\FieldType::INTERNALSELECT],
-			$baseTypes[Bizproc\FieldType::FILE],
-			$baseTypes[Bizproc\FieldType::CONDITIONGROUP],
-			$baseTypes[Bizproc\FieldType::NODEREFERENCE],
-		);
+		$baseTypes = Bizproc\FieldType::getContextFreeBaseTypesMap();
 
 		$documentService = CBPRuntime::getRuntime()->getDocumentService();
 		$documentType = $this->arParams['DOCUMENT_TYPE'];

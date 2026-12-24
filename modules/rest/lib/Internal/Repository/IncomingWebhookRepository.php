@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Rest\Internal\Repository;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Entity\EntityInterface;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
@@ -507,6 +509,118 @@ class IncomingWebhookRepository implements IncomingWebhookRepositoryInterface
 		if ($result->getAffectedRowsCount() > 0)
 		{
 			LicenseScannerStateInvalidator::reset();
+		}
+	}
+
+	public function replaceScopes(IncomingWebhook $webhook, array $scopes): void
+	{
+		$passwordId = (int)$webhook->getId();
+
+		try
+		{
+			$currentScopes = $webhook->getScopes();
+			$obsolete = array_values(array_diff($currentScopes, $scopes));
+			$added = array_values(array_diff($scopes, $currentScopes));
+
+			if (empty($obsolete) && empty($added))
+			{
+				return;
+			}
+
+			$this->runInTransaction(static function () use ($passwordId, $obsolete, $added): void {
+				if (!empty($obsolete))
+				{
+					PermissionTable::deleteByFilter([
+						'=PASSWORD_ID' => $passwordId,
+						'@PERM' => $obsolete,
+					]);
+				}
+
+				if (!empty($added))
+				{
+					$result = PermissionTable::addMulti(
+						array_map(
+							static fn(string $scope): array => [
+								'PASSWORD_ID' => $passwordId,
+								'PERM' => $scope,
+							],
+							$added,
+						),
+						ignoreEvents: true,
+					);
+					if (!$result->isSuccess())
+					{
+						throw new PersistenceException(
+							'Unable to save incoming webhook scopes: ' . implode(', ', $result->getErrorMessages()),
+						);
+					}
+				}
+			});
+
+			PermissionTable::cleanCache();
+		}
+		catch (PersistenceException $e)
+		{
+			throw $e;
+		}
+		catch (\Exception $e)
+		{
+			throw new PersistenceException($e->getMessage(), previous: $e);
+		}
+	}
+
+	public function deleteScopes(int $passwordId): void
+	{
+		try
+		{
+			PermissionTable::deleteByFilter(['=PASSWORD_ID' => $passwordId]);
+		}
+		catch (\Exception $e)
+		{
+			throw new PersistenceException($e->getMessage(), previous: $e);
+		}
+	}
+
+	public function updateTitle(int $passwordId, string $title): void
+	{
+		try
+		{
+			$result = PasswordTable::update($passwordId, ['TITLE' => $title]);
+		}
+		catch (\Exception $e)
+		{
+			throw new PersistenceException($e->getMessage(), previous: $e);
+		}
+
+		if (!$result->isSuccess())
+		{
+			throw new PersistenceException(
+				'Unable to update incoming webhook title: ' . implode(', ', $result->getErrorMessages()),
+			);
+		}
+	}
+
+	private function runInTransaction(callable $operation): void
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
+		try
+		{
+			$operation();
+			$connection->commitTransaction();
+		}
+		catch (\Throwable $exception)
+		{
+			try
+			{
+				$connection->rollbackTransaction();
+			}
+			catch (TransactionException)
+			{
+			}
+
+			throw $exception;
 		}
 	}
 }

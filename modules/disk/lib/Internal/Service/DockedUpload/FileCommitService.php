@@ -7,16 +7,20 @@ namespace Bitrix\Disk\Internal\Service\DockedUpload;
 use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\BizProcDocument;
+use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Integration\BizProcManager;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItem;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ConflictPolicy;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
+use Bitrix\Disk\Internal\Enum\DockedUpload\ItemType;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Model\DockedUploadItemTable;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadQueueRepository;
+use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\Logger\LoggerWrapper;
 use Bitrix\Disk\Internals\ObjectNameService;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -42,9 +46,9 @@ use Bitrix\UI\FileUploader\Uploader;
  * Transaction model (three durable units, never collapsed into one):
  *   1. TX1 (short): lock the item row (SELECT ... FOR UPDATE) and persist the
  *      stable intent token (if-null). COMMIT.
- *   2. domain write (Folder::addFile / File::addVersion) - AUTO-COMMIT: the disk
- *      object/version is durable immediately and its creation events are already
- *      dispatched synchronously inside the INSERT.
+ *   2. domain write (Folder::addFile / File::addVersion): the audit transaction
+ *      commits the Disk object/version independently. A scoped write holds the
+ *      unified-link source locks until this transaction ends.
  *   3. TX2 (short): atomic guarded update of the item row -> committed +
  *      DISK_OBJECT_ID. This is THE durable commit point.
  * A crash between the units is covered by reconciliation keyed on the intent
@@ -126,6 +130,8 @@ class FileCommitService
 	 */
 	private int $commitRunDepth = 0;
 
+	private ?int $expiringQueueId = null;
+
 	public function __construct(
 		private readonly DockedUploadItemRepository $itemRepository,
 		private readonly DockedUploadQueueRepository $queueRepository,
@@ -137,6 +143,20 @@ class FileCommitService
 		private readonly LoggerInterface $logger = new LoggerWrapper(null),
 	)
 	{
+	}
+
+	public function reconcileExpiringQueue(int $queueId, callable $reconcile): void
+	{
+		$previousQueueId = $this->expiringQueueId;
+		$this->expiringQueueId = $queueId;
+		try
+		{
+			$reconcile();
+		}
+		finally
+		{
+			$this->expiringQueueId = $previousQueueId;
+		}
 	}
 
 	/**
@@ -238,9 +258,29 @@ class FileCommitService
 			return $reconciledId;
 		}
 
+		$scopeFolder = null;
+		$scopeFolderId = $queue->getUnifiedLinkFolderId();
+		if ($scopeFolderId !== null)
+		{
+			if (
+				$scopeFolderId !== $item->getTargetFolderId()
+				|| $item->getItemType() !== ItemType::File
+				|| $item->getParentItemId() !== null
+			)
+			{
+				return $this->failItem($item, self::ERROR_PERMISSION, $userId);
+			}
+
+			$scopeFolder = Folder::loadById($scopeFolderId);
+			if ($scopeFolder === null || $scopeFolder->isDeleted() || $scopeFolder->isLink())
+			{
+				return $this->failItem($item, self::ERROR_PERMISSION, $userId);
+			}
+		}
+
 		return $isVersionBranch
-			? $this->commitNewVersion($item, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned)
-			: $this->commitNewFile($item, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned)
+			? $this->commitNewVersion($item, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned, $scopeFolder)
+			: $this->commitNewFile($item, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned, $scopeFolder)
 		;
 	}
 
@@ -330,7 +370,8 @@ class FileCommitService
 		string $token,
 		int $userId,
 		array $bizProcParameters,
-		bool $bizProcParametersAreSigned
+		bool $bizProcParametersAreSigned,
+		?Folder $scopeFolder,
 	): ?int
 	{
 		// Defense-in-depth for the create-time target invariant (API-01: a file element
@@ -344,7 +385,7 @@ class FileCommitService
 			return $this->failItem($item, self::ERROR_PERMISSION);
 		}
 
-		$folder = $this->folderResolver->resolveTargetFolder((int)$item->getTargetFolderId(), $userId);
+		$folder = $scopeFolder ?? $this->folderResolver->resolveTargetFolder((int)$item->getTargetFolderId(), $userId);
 		if ($folder === null)
 		{
 			return $this->failItem($item, self::ERROR_PERMISSION);
@@ -354,11 +395,17 @@ class FileCommitService
 		$blockCode = $this->classifyCommitAccessBlock(
 			$storage,
 			$userId,
-			fn(Storage $liveStorage): bool => $this->folderResolver->canAddToFolder($folder, $liveStorage, $userId),
+			fn(Storage $liveStorage): bool => $scopeFolder === null
+				? $this->folderResolver->canAddToFolder($folder, $liveStorage, $userId)
+				: $this->folderResolver->canAddToUnifiedLinkFolder($folder, $userId, (int)$scopeFolder->getId()),
 		);
 		if ($blockCode !== null)
 		{
-			return $this->failItem($item, $blockCode);
+			return $this->failItem(
+				$item,
+				$blockCode,
+				$scopeFolder !== null && $blockCode === self::ERROR_PERMISSION ? $userId : null,
+			);
 		}
 
 		// B4 / AC-049/AC-051: a required-parameter autostart workflow must never be
@@ -435,24 +482,60 @@ class FileCommitService
 			return $this->applyQuotaStop($item, $quotaStop, $bFileId);
 		}
 
+		$options = $scopeFolder === null
+			? []
+			: File::prepareStoredUploadFormatOptions($bFileId, $userId, (string)$item->getName())
+		;
+		if ($options === null)
+		{
+			$this->deleteOrphanBFile($bFileId);
+
+			return $this->failItem(
+				$item,
+				self::ERROR_FORMAT_RESTRICTED,
+				restrictionCode: File::ERROR_FORMAT_RESTRICTED,
+				actorId: $userId,
+			);
+		}
+
+		$addFile = static fn(?AuditTransaction $transaction = null): ?File => $folder->addFile(
+			[
+				'NAME' => $item->getName(),
+				'FILE_ID' => $bFileId,
+				'SIZE' => $size,
+				'CREATED_BY' => $userId,
+				'UPLOAD_INTENT_TOKEN' => $token,
+				'DISABLE_AUTO_BIZPROC' => true,
+				Folder::DOCKED_UPLOAD_DATA_KEY => true,
+			],
+			rights: [],
+			options: [DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true] + $options,
+			auditTransaction: $transaction,
+		);
 		try
 		{
-			$file = $folder->addFile(
-				[
-					'NAME' => $item->getName(),
-					'FILE_ID' => $bFileId,
-					'SIZE' => $size,
-					'CREATED_BY' => $userId,
-					'UPLOAD_INTENT_TOKEN' => $token,
-					'DISABLE_AUTO_BIZPROC' => true,
-				],
-				[DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true],
-				false
-			);
+			$file = $scopeFolder === null
+				? $addFile()
+				: AuditTransaction::run(function (AuditTransaction $transaction) use ($scopeFolder, $userId, $addFile) {
+					if (!$this->folderResolver->canAddToLockedUnifiedLinkFolder($scopeFolder, $userId))
+					{
+						return false;
+					}
+
+					return $addFile($transaction);
+				})
+			;
 		}
 		catch (DuplicateEntryException)
 		{
 			return $this->onDuplicateViolation($item, $token, false, $userId, $bFileId, $bizProcParameters, $bizProcParametersAreSigned);
+		}
+
+		if ($file === false)
+		{
+			$this->deleteOrphanBFile($bFileId);
+
+			return $this->failItem($item, self::ERROR_PERMISSION);
 		}
 
 		if ($file === null)
@@ -500,25 +583,34 @@ class FileCommitService
 		string $token,
 		int $userId,
 		array $bizProcParameters,
-		bool $bizProcParametersAreSigned
+		bool $bizProcParametersAreSigned,
+		?Folder $scopeFolder,
 	): ?int
 	{
 		$fileObjectId = (int)$item->getTargetFileId();
 		$file = File::loadById($fileObjectId, ['STORAGE']);
 		if ($file === null)
 		{
-			return $this->failItem($item, self::ERROR_PERMISSION);
+			return $this->failItem($item, self::ERROR_PERMISSION, $scopeFolder !== null ? $userId : null);
 		}
 
 		$storage = $file->getStorage();
 		$blockCode = $this->classifyCommitAccessBlock(
 			$storage,
 			$userId,
-			fn(Storage $liveStorage): bool => $this->folderResolver->canUpdateFile($file, $liveStorage, $userId),
+			fn(Storage $liveStorage): bool => $this->folderResolver->canUpdateFile($file, $liveStorage, $userId)
+				&& ($scopeFolder === null || (
+					$this->folderResolver->isFileInScopeFolder($file, $scopeFolder)
+					&& $this->folderResolver->canAddToUnifiedLinkFolder($scopeFolder, $userId, (int)$scopeFolder->getId())
+				)),
 		);
 		if ($blockCode !== null)
 		{
-			return $this->failItem($item, $blockCode);
+			return $this->failItem(
+				$item,
+				$blockCode,
+				$scopeFolder !== null && $blockCode === self::ERROR_PERMISSION ? $userId : null,
+			);
 		}
 
 		// B4 / AC-049/AC-051: a required-parameter autostart workflow must never be
@@ -577,7 +669,7 @@ class FileCommitService
 		}
 
 		return $this->addVersionAndFinalize(
-			$item, $file, $storage, $bFileId, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned
+			$item, $file, $storage, $bFileId, $token, $userId, $bizProcParameters, $bizProcParametersAreSigned, $scopeFolder,
 		);
 	}
 
@@ -595,7 +687,8 @@ class FileCommitService
 		string $token,
 		int $userId,
 		array $bizProcParameters,
-		bool $bizProcParametersAreSigned
+		bool $bizProcParametersAreSigned,
+		?Folder $scopeFolder = null,
 	): ?int
 	{
 		$fileArray = \CFile::getFileArray($bFileId);
@@ -606,22 +699,52 @@ class FileCommitService
 			return $this->failItem($item, self::ERROR_INTERNAL);
 		}
 
+		$options = $scopeFolder === null
+			? []
+			: File::prepareStoredUploadFormatOptions($bFileId, $userId, $file->getName())
+		;
+		if ($options === null)
+		{
+			$this->deleteOrphanBFile($bFileId);
+
+			return $this->failItem(
+				$item,
+				self::ERROR_FORMAT_RESTRICTED,
+				restrictionCode: File::ERROR_FORMAT_RESTRICTED,
+				actorId: $userId,
+			);
+		}
+
+		$addVersion = static fn(File $target, ?AuditTransaction $transaction = null): ?Version => $target->addVersion(
+			$fileArray,
+			$userId,
+			true,
+			[
+				'UPLOAD_INTENT_TOKEN' => $token,
+				'disableAutoBizProc' => true,
+				File::DOCKED_UPLOAD_OPTION => true,
+				DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true,
+				...$options,
+			],
+			auditTransaction: $transaction,
+		);
 		try
 		{
-			$version = $file->addVersion(
-				$fileArray,
-				$userId,
-				true,
-				[
-					'UPLOAD_INTENT_TOKEN' => $token,
-					'disableAutoBizProc' => true,
-					DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true,
-				]
-			);
+			$version = $scopeFolder === null
+				? $addVersion($file)
+				: $this->addScopedVersion($file, $scopeFolder, $userId, $addVersion)
+			;
 		}
 		catch (DuplicateEntryException)
 		{
 			return $this->onDuplicateViolation($item, $token, true, $userId, $bFileId, $bizProcParameters, $bizProcParametersAreSigned);
+		}
+
+		if ($version === false)
+		{
+			$this->deleteOrphanBFile($bFileId);
+
+			return $this->failItem($item, self::ERROR_PERMISSION);
 		}
 
 		if ($version === null)
@@ -661,6 +784,45 @@ class FileCommitService
 		$this->deleteOrphanVersion($version, $userId);
 
 		return null;
+	}
+
+	/** @param callable(File, AuditTransaction): ?Version $addVersion */
+	private function addScopedVersion(
+		File &$file,
+		Folder $scopeFolder,
+		int $userId,
+		callable $addVersion,
+	): Version|false|null
+	{
+		$scopeId = (int)$scopeFolder->getId();
+
+		return AuditTransaction::run(function (AuditTransaction $transaction) use (
+			&$file, $scopeFolder, $scopeId, $userId, $addVersion,
+		) {
+			// Keep object locks ahead of path and access locks. The version target must be
+			// locked exclusively before the source check so its placement stays stable.
+			return DocumentStateRepository::withPreLockedObjects(
+				seedObjectIds: [$scopeId],
+				seedExternalLinkIds: [],
+				seedShortCodes: [],
+				seedAttachedIds: [],
+				includeObjectPaths: true,
+				callback: function () use (&$file, $scopeFolder, $scopeId, $userId, $addVersion, $transaction) {
+					$lockedFile = $this->folderResolver->lockFileInScopeFolder((int)$file->getId(), $scopeFolder, $userId);
+					if (
+						$lockedFile === null
+						|| !$this->folderResolver->canAddToLockedUnifiedLinkFolder($scopeFolder, $userId)
+					)
+					{
+						return false;
+					}
+
+					$file = $lockedFile;
+
+					return $addVersion($file, $transaction);
+				},
+			);
+		});
 	}
 
 	/**
@@ -709,7 +871,7 @@ class FileCommitService
 			$policy = $this->resolveParentConflictPolicy($item);
 			if ($policy === ConflictPolicy::Skip)
 			{
-				return $this->autoSkip($item, $bFileId);
+				return $this->autoSkip($item, $userId, $bFileId);
 			}
 			if ($policy === ConflictPolicy::ReplaceAll)
 			{
@@ -769,7 +931,7 @@ class FileCommitService
 	 * lost guard would leak it forever, while {@see self::deleteOrphanBFile()} already
 	 * refuses to touch a b_file a durable object points at.
 	 */
-	private function autoSkip(DockedUploadItem $item, ?int $bFileId): ?int
+	private function autoSkip(DockedUploadItem $item, int $userId, ?int $bFileId): ?int
 	{
 		$this->releaseTemp($item);
 		$this->deleteOrphanBFile($bFileId);
@@ -791,7 +953,7 @@ class FileCommitService
 
 		// An auto-skip is a clean terminal too: it may well be the last leaf the queue
 		// was waiting for.
-		$this->completeQueueIfDrained($item);
+		$this->completeQueueIfDrained($item, $userId);
 
 		return null;
 	}
@@ -897,7 +1059,7 @@ class FileCommitService
 		return $row ? (int)$row['ID'] : null;
 	}
 
-	private function releaseTemp(DockedUploadItem $item): void
+	private function releaseTemp(DockedUploadItem $item, ?int $userId = null): void
 	{
 		$tempToken = (string)$item->getTempToken();
 		if ($tempToken === '')
@@ -907,6 +1069,11 @@ class FileCommitService
 
 		try
 		{
+			if ($userId !== null && (new TempPresenceProbe())->filterOwnPresent([$tempToken], $userId) === [])
+			{
+				return;
+			}
+
 			// remove() reports a per-token outcome instead of throwing. Freeing stays
 			// best-effort here (the TTL agent is the backstop), but it stops being
 			// silent: a temp outliving its item is a leak worth seeing in the log.
@@ -1012,7 +1179,7 @@ class FileCommitService
 		// state, so closing it first costs nothing and narrows that window from the duration
 		// of a workflow autostart to two adjacent statements. The restore reconciles what is
 		// left ({@see \Bitrix\Disk\Public\Provider\DockedUpload\QueueRestoreProvider}).
-		$this->completeQueueIfDrained($item);
+		$this->completeQueueIfDrained($item, $userId);
 
 		try
 		{
@@ -1052,9 +1219,13 @@ class FileCommitService
 	 * from the item rows, so a concurrent commit finishing the sibling leaf cannot
 	 * complete the queue twice.
 	 */
-	private function completeQueueIfDrained(DockedUploadItem $item): void
+	private function completeQueueIfDrained(DockedUploadItem $item, int $userId): void
 	{
-		$this->queueRepository->markCompletedIfDrained((int)$item->getQueueId());
+		$queueId = (int)$item->getQueueId();
+		if ($this->queueRepository->markCompletedIfDrained($queueId) && $queueId !== $this->expiringQueueId)
+		{
+			AuditUploadQueueRecorder::recordFinished($queueId, $userId, 'completed');
+		}
 	}
 
 	/**
@@ -1088,7 +1259,7 @@ class FileCommitService
 	{
 		try
 		{
-			$file->delete($userId);
+			$file->deleteUncommittedUpload($userId);
 		}
 		catch (\Throwable)
 		{
@@ -1110,7 +1281,7 @@ class FileCommitService
 
 		try
 		{
-			$version->delete($userId);
+			$version->delete($userId, isDockedUpload: true);
 		}
 		catch (\Throwable)
 		{
@@ -1804,6 +1975,7 @@ class FileCommitService
 	private function failItem(
 		DockedUploadItem $item,
 		string $errorCode,
+		?int $releaseTempForUserId = null,
 		?string $restrictionCode = null,
 		int $actorId = 0,
 	): ?int
@@ -1816,6 +1988,10 @@ class FileCommitService
 		}
 
 		$item->setStatus(ItemStatus::Failed)->setErrorCode($errorCode);
+		if ($releaseTempForUserId !== null)
+		{
+			$this->releaseTemp($item, $releaseTempForUserId);
+		}
 
 		// AC-060: log the item error at the transition point. Metadata only.
 		$this->logger->info('docked item failed', [

@@ -36,6 +36,19 @@ class CBPTrueCondition extends CBPActivityCondition
 		return "&nbsp;";
 	}
 
+	/**
+	 * The editor of the type on the form built by the properties map of the branch: the type has nothing to edit.
+	 */
+	public static function getMapEditor(array $documentType, mixed $value, array $context): ?array
+	{
+		return [
+			'Editor' => 'none',
+			'Data' => [],
+			'Value' => null,
+			'Offered' => true,
+		];
+	}
+
 	public static function GetPropertiesDialogValues(
 		$documentType,
 		$arWorkflowTemplate,

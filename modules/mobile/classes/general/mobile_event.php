@@ -92,9 +92,20 @@ class CMobileEvent
 			$content .= "\n(()=>{ let wsclient = startHotReload(this.env.userId, '$hotreloadHost') })();\n";
 		}
 
-		$apptheme = (new Extension("apptheme"))->getContent();
-		$apptheme .= "\nvar AppTheme = jn.require('apptheme')\n";
-		$content .= $apptheme;
+		$dependencies = $component->getDependencies();
+		if (is_array($dependencies) && in_array('apptheme', $dependencies, true))
+		{
+			// The component content defines apptheme later, so the global is resolved on first access only
+			$content .= "\nObject.defineProperty(this, 'AppTheme', {"
+				. " configurable: true, enumerable: true, get: () => jn.require('apptheme') });\n"
+			;
+		}
+		else
+		{
+			$apptheme = (new Extension("apptheme"))->getContent();
+			$apptheme .= "\nvar AppTheme = jn.require('apptheme')\n";
+			$content .= $apptheme;
+		}
 
 		return $content;
 	}
@@ -308,7 +319,7 @@ class CMobileEvent
 				$developerMenuItems[] = [
 					'id' => 'storybook',
 					'title' => 'StoryBook',
-					'imageUrl' => '/bitrix/images/mobile/dev/storybook.png',
+					'imageUrl' => '/bitrix/images/mobile/dev/storybook.webp',
 					'path' => '/development/storybook',
 				];
 			}

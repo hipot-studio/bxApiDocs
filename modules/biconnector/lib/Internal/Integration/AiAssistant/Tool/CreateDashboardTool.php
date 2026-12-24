@@ -16,6 +16,8 @@ use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\CreateDashboardOperation;
 use Bitrix\BIConnector\Superset\Logger\AiToolsLogger;
+use Bitrix\BIConnector\Superset\Scope\ScopeService;
+use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -37,6 +39,13 @@ final class CreateDashboardTool extends BaseBiTool
 		return 'Creates a new empty BI dashboard (custom type). '
 			. 'The dashboard is created as a DRAFT and is not visible to other users until '
 			. 'published via publish_dashboard. '
+			. 'Before creating a dashboard, call list_dashboard_placement_options without dashboardId. '
+			. 'If the user has not named a group and several editable groups are available, '
+			. 'show the choices and ask which group to use. '
+			. 'If the user does not choose a group after that, omit groupIds to use only the system CRM group. '
+			. 'Pass the chosen editable group IDs to create_dashboard. '
+			. 'If the options tool is unavailable, ask for the ID of the group explicitly chosen by the user; '
+			. 'do not guess an ID from its name. '
 			. 'After creating the dashboard, use set_dashboard_content to attach charts, set '
 			. 'the layout, and add filters; use update_dashboard_metadata to change the title; use '
 			. 'publish_dashboard / unpublish_dashboard to flip visibility. Returns the new '
@@ -51,6 +60,10 @@ final class CreateDashboardTool extends BaseBiTool
 			'mcp',
 			['name' => 'Dashboard display name. Must be non-empty after trim; maximum 128 characters before trim.',
 				'description' => 'Optional dashboard description, as in "About the report". Maximum 2000 characters.',
+				'groupIds' => 'User-selected dashboard group IDs. Only editable groups are kept. '
+					. 'First get placement options; when several groups are available and none was named, '
+					. 'show them and ask. Omit only if the user does not choose a group after that, '
+					. 'to use the editable system CRM group. An empty list is not allowed.',
 			],
 		);
 	}
@@ -69,6 +82,7 @@ final class CreateDashboardTool extends BaseBiTool
 			(string)($args['name'] ?? ''),
 			new Actor($userId, Channel::Mcp),
 			description: isset($args['description']) ? (string)$args['description'] : null,
+			groupIds: $args['groupIds'] ?? null,
 		);
 		if (!$result->isSuccess())
 		{
@@ -151,6 +165,12 @@ final class CreateDashboardTool extends BaseBiTool
 			];
 		}
 
+		$groups = DashboardGroupService::getDashboardCreateGroupIds($args['groupIds'] ?? null, $allowedGroups);
+		if ($groups === [])
+		{
+			throw new McpException('Access denied: none of the selected dashboard groups is editable.');
+		}
+
 		// 1) Local save first with NOT_INSTALLED status. Mirrors
 		//    dashboard.edit/class.php::createDashboard so a Superset failure
 		//    never leaves an orphan dashboard in Superset without a local row.
@@ -162,22 +182,50 @@ final class CreateDashboardTool extends BaseBiTool
 			->setCreatedById($userId)
 		;
 
-		$saveResult = $dashboard->save();
-		if (!$saveResult->isSuccess())
+		$db = Application::getConnection();
+		$db->startTransaction();
+		try
 		{
-			throw self::unavailableBiException(
-				$saveResult->getErrors(),
-				[
-					'stage' => 'create_dashboard.local_save',
-					'user_id' => $userId,
-					'name' => $title,
-				],
+			$saveResult = $dashboard->save();
+			if (!$saveResult->isSuccess())
+			{
+				throw self::unavailableBiException(
+					$saveResult->getErrors(),
+					[
+						'stage' => 'create_dashboard.local_save',
+						'user_id' => $userId,
+						'name' => $title,
+					],
+				);
+			}
+
+			$dashboardId = (int)$dashboard->getId();
+
+			$bindings = DashboardGroupService::saveDashboardGroupBindings($dashboardId, $groups, useTransaction: false);
+			if (!$bindings->isSuccess())
+			{
+				throw self::unavailableBiException(
+					$bindings->getErrors(),
+					['stage' => 'create_dashboard.groups', 'user_id' => $userId, 'dashboard_id' => $dashboardId],
+				);
+			}
+			$scopes = ScopeService::getInstance()->saveDashboardScopesFromGroups(
+				$dashboardId, $groups, useTransaction: false,
 			);
+			if (!$scopes->isSuccess())
+			{
+				throw self::unavailableBiException(
+					$scopes->getErrors(),
+					['stage' => 'create_dashboard.scopes', 'user_id' => $userId, 'dashboard_id' => $dashboardId],
+				);
+			}
+			$db->commitTransaction();
 		}
-
-		$dashboardId = (int)$dashboard->getId();
-
-		DashboardGroupService::saveDashboardGroupBindings($dashboardId, $allowedGroups);
+		catch (\Throwable $exception)
+		{
+			$db->rollbackTransaction();
+			throw $exception;
+		}
 
 		// 2) Superset is opt-in: if the instance isn't ready, leave the local row
 		//    in NOT_INSTALLED — installDashboardAction will resync once the

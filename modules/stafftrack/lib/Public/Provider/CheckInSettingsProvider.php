@@ -4,19 +4,35 @@ namespace Bitrix\StaffTrack\Public\Provider;
 
 use Bitrix\Im\V2\Entity\User\UserGuest;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Result;
+use Bitrix\StaffTrack\Dictionary\OfficesAccess;
 use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\Service\NodeSettingsService;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\UserService;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkReportService;
+use Bitrix\StaffTrack\Internal\Service\Office\DayStart\DayStartAdmission;
 use Bitrix\StaffTrack\Provider\OptionProvider;
 
 class CheckInSettingsProvider
 {
+	public const ERROR_DAY_START_NOT_AVAILABLE = 'STAFFTRACK_DAY_START_NOT_AVAILABLE';
+
+	/**
+	 * The verdict of the switches of the start of the day from the office as the clients read it.
+	 */
+	private const DAY_START_ACCESS = [
+		OfficesAccess::HIDDEN->value => 'hidden',
+		OfficesAccess::TARIFF_LOCKED->value => 'tariffLocked',
+		OfficesAccess::AVAILABLE->value => 'available',
+	];
+
 	private int $userId;
 	private NodeSettingsService $nodeSettingsService;
+	private ?DayStartAdmission $dayStartAdmission = null;
 
 	public function __construct()
 	{
@@ -34,6 +50,7 @@ class CheckInSettingsProvider
 			'canChangeAutoCheckIn' => $this->canChangeAutoCheckIn(),
 			'isDayStartCheckInEnabledInSettings' => $this->isDayStartCheckInEnabledInSettings(),
 			'canChangeDayStartCheckIn' => $this->canChangeDayStartCheckIn(),
+			...$this->getDayStartSettings(),
 		];
 	}
 
@@ -270,5 +287,113 @@ class CheckInSettingsProvider
 	public function hasReportReadyForSubmit(): bool
 	{
 		return WorkReportService::hasReportReadyForSubmit($this->userId);
+	}
+
+	/**
+	 * Switching on is refused with a code of its own wherever the switch is not open to the user: no department to
+	 * write it to, the offices or the flag hidden, the region without geo features, the tariff locked or the check-in
+	 * switched off. Unlike the auto check-in the refusal is not silent: the client rolls the switch back by it.
+	 */
+	public function enableAutoStart(): Result
+	{
+		if (!$this->canChangeDayStartSettings())
+		{
+			return $this->refuseDayStartSetting();
+		}
+
+		$this->nodeSettingsService->enableDayAutoStart($this->userId);
+
+		return new Result();
+	}
+
+	/**
+	 * Switching off is never closed: it lowers what the employees are asked about, and a setting stored before the
+	 * offices were hidden would otherwise wait to come back to life the day they return.
+	 */
+	public function disableAutoStart(): Result
+	{
+		$this->nodeSettingsService->disableDayAutoStart($this->userId);
+
+		return new Result();
+	}
+
+	public function enableOfficeOnlyStart(): Result
+	{
+		if (!$this->canChangeDayStartSettings())
+		{
+			return $this->refuseDayStartSetting();
+		}
+
+		$this->nodeSettingsService->enableOfficeOnlyStart($this->userId);
+
+		return new Result();
+	}
+
+	public function disableOfficeOnlyStart(): Result
+	{
+		$this->nodeSettingsService->disableOfficeOnlyStart($this->userId);
+
+		return new Result();
+	}
+
+	protected function getDayStartAdmission(): DayStartAdmission
+	{
+		return $this->dayStartAdmission ??= new DayStartAdmission();
+	}
+
+	/**
+	 * The switches of the automatic start of the work day and of the start only from an office. Both are shown by the
+	 * offices of the portal and the flag of the feature: hidden without them - and then the departments are not
+	 * read at all - locked by the tariff, and locked rather than hidden while the check-in is switched off, as the
+	 * auto check-in next to them.
+	 *
+	 * @return array{
+	 *     dayStartAccess: 'hidden'|'tariffLocked'|'available',
+	 *     isAutoStartEnabledInSettings: bool,
+	 *     canChangeAutoStart: bool,
+	 *     isOfficeOnlyStartEnabledInSettings: bool,
+	 *     canChangeOfficeOnlyStart: bool,
+	 * }
+	 */
+	private function getDayStartSettings(): array
+	{
+		$access = $this->getDayStartAdmission()->getSettingsAccess();
+		$isShown = $access !== OfficesAccess::HIDDEN;
+		$canChange = $this->canChangeDayStartSettingsBy($access);
+
+		return [
+			'dayStartAccess' => self::DAY_START_ACCESS[$access->value],
+			'isAutoStartEnabledInSettings' => $isShown
+				&& $this->nodeSettingsService->isDayAutoStartEnabledInSettings($this->userId)
+			,
+			'canChangeAutoStart' => $canChange,
+			'isOfficeOnlyStartEnabledInSettings' => $isShown
+				&& $this->nodeSettingsService->isOfficeOnlyStartEnabledInSettings($this->userId)
+			,
+			'canChangeOfficeOnlyStart' => $canChange,
+		];
+	}
+
+	private function canChangeDayStartSettings(): bool
+	{
+		return $this->canChangeDayStartSettingsBy($this->getDayStartAdmission()->getSettingsAccess());
+	}
+
+	private function canChangeDayStartSettingsBy(OfficesAccess $access): bool
+	{
+		return $access === OfficesAccess::AVAILABLE
+			&& $this->isCheckInEnabled()
+			&& $this->nodeSettingsService->canChangeDayStartSettings($this->userId)
+		;
+	}
+
+	private function refuseDayStartSetting(): Result
+	{
+		return (new Result())->addError(
+			new Error(
+				'The start of the work day from the office is not available',
+				self::ERROR_DAY_START_NOT_AVAILABLE,
+			),
+		);
 	}
 }

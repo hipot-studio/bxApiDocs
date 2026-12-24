@@ -7,7 +7,6 @@ use Bitrix\BIConnector\Access\Rls\RlsAccess;
 use Bitrix\BIConnector\Access\Rls\RlsAccessContext;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Repository\SupersetUserRepository;
-use Bitrix\BIConnector\Internal\Repository\RowRuleLinkRepository;
 use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Error;
@@ -37,23 +36,25 @@ final class RlsAccessGate
 
 	private const REASON_EXCEPTION = 'EXCEPTION';
 
+	/** Reasons of a ROW_RULES_REQUIRED refusal, as journaled. */
+	public const REQUIRED_NO_LOGIN = 'no_login';
+	public const REQUIRED_BAD_SIGNATURE = 'bad_signature';
+	public const REQUIRED_BAD_SHAPE = 'bad_shape';
+	public const REQUIRED_USER_NOT_FOUND = 'user_not_found';
+	public const REQUIRED_NOT_CAPABLE = 'not_capable';
+
 	private SupersetUserRepository $users;
 
 	/** @var \Closure(int, string): RlsAccess */
 	private \Closure $rlsAccess;
 
-	/** @var \Closure(string): bool */
-	private \Closure $hasLinks;
-
 	/**
 	 * @param SupersetUserRepository|null $users
 	 * @param \Closure|null $rlsAccess fn(int $userId, string $tableCode): RlsAccess
-	 * @param \Closure|null $hasLinks fn(string $tableCode): bool
 	 */
 	public function __construct(
 		?SupersetUserRepository $users = null,
 		?\Closure $rlsAccess = null,
-		?\Closure $hasLinks = null,
 	)
 	{
 		$this->users = $users ?? new SupersetUserRepository();
@@ -61,7 +62,6 @@ final class RlsAccessGate
 			?? static fn(int $userId, string $tableCode): RlsAccess =>
 				(new AccessController($userId))->getRlsAccess([$tableCode])[$tableCode]
 		;
-		$this->hasLinks = $hasLinks ?? RowRuleLinkRepository::existsForTable(...);
 	}
 
 	/**
@@ -104,6 +104,10 @@ final class RlsAccessGate
 		return $decision;
 	}
 
+	/**
+	 * A request without a viewer the portal can vouch for is refused whatever the table: the rules and links that
+	 * restrict a table change without the client knowing, and nobody proves whose rows such a request reads.
+	 */
 	private function evaluate(
 		string $tableCode,
 		?string $login,
@@ -112,47 +116,33 @@ final class RlsAccessGate
 		RlsProtocolRequest $request,
 	): RlsAccessDecision
 	{
-		$access = $this->resolveAccess($tableCode, $login, $loginSign, $key);
-		if ($access === null)
+		if ($login === null)
 		{
-			// Nobody to compute the condition for. A rule link of any role is a superset of "restricted for
-			// someone", so such a table is closed to a request without a viewer.
-			return ($this->hasLinks)($tableCode)
-				? RlsAccessDecision::refuse(RlsAccessDecision::ERROR_REQUIRED)
-				: RlsAccessDecision::allow(RlsAccess::unrestricted())
-			;
+			return self::refuseRequired($tableCode, self::REQUIRED_NO_LOGIN);
 		}
 
-		return $this->decide($tableCode, $access, $request);
-	}
-
-	/**
-	 * @return RlsAccess|null Null when the request names no viewer the portal can vouch for.
-	 */
-	private function resolveAccess(string $tableCode, ?string $login, ?string $loginSign, string $key): ?RlsAccess
-	{
-		if ($login === null || !LoginSignature::isValid($key, $login, $loginSign))
+		if (!LoginSignature::isValid($key, $login, $loginSign))
 		{
-			return null;
+			return self::refuseRequired($tableCode, self::REQUIRED_BAD_SIGNATURE);
 		}
 
 		if ($login === self::SERVICE_LOGIN)
 		{
-			return RlsAccess::unrestricted();
+			return $this->decide($tableCode, RlsAccess::unrestricted(), $request);
 		}
 
 		if (!preg_match(self::LOGIN_PATTERN, $login))
 		{
-			return null;
+			return self::refuseRequired($tableCode, self::REQUIRED_BAD_SHAPE);
 		}
 
-		$userId = $this->users->getUserIdByLogin($login);
+		$userId = $this->users->getExistingUserIdByLogin($login);
 		if ($userId === null)
 		{
-			return null;
+			return self::refuseRequired($tableCode, self::REQUIRED_USER_NOT_FOUND);
 		}
 
-		return ($this->rlsAccess)($userId, $tableCode);
+		return $this->decide($tableCode, ($this->rlsAccess)($userId, $tableCode), $request);
 	}
 
 	private function decide(string $tableCode, RlsAccess $access, RlsProtocolRequest $request): RlsAccessDecision
@@ -170,7 +160,7 @@ final class RlsAccessGate
 			case RlsAccess::RESTRICTED:
 				if (!$request->isCapable())
 				{
-					return RlsAccessDecision::refuse(RlsAccessDecision::ERROR_REQUIRED);
+					return self::refuseRequired($tableCode, self::REQUIRED_NOT_CAPABLE);
 				}
 
 				$rowFingerprint = (string)$access->getRowFingerprint();
@@ -199,16 +189,34 @@ final class RlsAccessGate
 		return RlsAccessDecision::refuse(RlsAccessDecision::ERROR_UNAVAILABLE);
 	}
 
-	/**
-	 * Neither the login nor the condition nor a fingerprint reaches the journal. Parallel requests may pass
-	 * the window together and write a record each - taken without a lock on purpose.
-	 */
+	private static function refuseRequired(string $tableCode, string $reason): RlsAccessDecision
+	{
+		self::log($tableCode, $reason, RlsAccessDecision::ERROR_REQUIRED, 'Row rules are required for a data request');
+
+		return RlsAccessDecision::refuse(RlsAccessDecision::ERROR_REQUIRED);
+	}
+
 	private static function logUnavailable(string $tableCode, string $reason): void
+	{
+		self::log(
+			$tableCode,
+			$reason,
+			RlsAccessDecision::ERROR_UNAVAILABLE,
+			'Row access is unavailable for a data request',
+		);
+	}
+
+	/**
+	 * Neither the login, its signature, the condition nor a fingerprint reaches the journal. Parallel requests may
+	 * pass the window together and write a record each - taken without a lock on purpose.
+	 */
+	private static function log(string $tableCode, string $reason, string $error, string $message): void
 	{
 		try
 		{
 			$cache = Cache::createInstance();
-			if ($cache->initCache(self::LOG_INTERVAL, md5($tableCode . '|' . $reason), self::LOG_MARK_DIR))
+			$markId = md5($error . '|' . $tableCode . '|' . $reason);
+			if ($cache->initCache(self::LOG_INTERVAL, $markId, self::LOG_MARK_DIR))
 			{
 				return;
 			}
@@ -216,8 +224,8 @@ final class RlsAccessGate
 			$cache->endDataCache(['loggedAt' => time()]);
 
 			Logger::logWarning(
-				[new Error('Row access is unavailable for a data request')],
-				['source' => self::LOG_SOURCE, 'tableCode' => $tableCode, 'reason' => $reason],
+				[new Error($message)],
+				['source' => self::LOG_SOURCE, 'tableCode' => $tableCode, 'error' => $error, 'reason' => $reason],
 			);
 		}
 		catch (\Throwable)

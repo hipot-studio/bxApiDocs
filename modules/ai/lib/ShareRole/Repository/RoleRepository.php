@@ -271,6 +271,7 @@ class RoleRepository extends BaseRepository
 		return RoleTable::query()
 			->setSelect([
 				'AVATAR',
+				'HASH',
 			])
 			->where('ID', $roleId)
 			->where('IS_SYSTEM', static::FLAG_IS_NOT_SYSTEM)

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Location\Controller;
 
+use Bitrix\Location\Common\LanguageIdCheckTrait;
 use Bitrix\Location\Infrastructure\Service\ErrorService;
 use Bitrix\Location\Service;
 use Bitrix\Main\Engine\ActionFilter\Cors;
@@ -14,6 +15,8 @@ use \Bitrix\Location\Entity;
  */
 class Format extends \Bitrix\Main\Engine\Controller
 {
+	use LanguageIdCheckTrait;
+
 	protected function init()
 	{
 		parent::init();

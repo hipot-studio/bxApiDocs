@@ -75,6 +75,7 @@ final class RunReadinessService
 		if (
 			!$this->availabilityProvider->isBiToolsOptionEnabled()
 			|| !$this->availabilityProvider->isBuilderEnabled()
+			|| !$this->availabilityProvider->isRightsTariffEnabled()
 			|| !$this->availabilityProvider->isBiToolAvailable()
 		)
 		{

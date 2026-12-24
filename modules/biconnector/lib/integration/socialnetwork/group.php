@@ -46,16 +46,6 @@ class Group
 		$result['socialnetwork_group'] = [
 			'TABLE_NAME' => 'b_sonet_group',
 			'TABLE_ALIAS' => 'G',
-			'FILTER' => [
-				'=VISIBLE' => 'Y',
-			],
-			'FILTER_FIELDS' => [
-				'VISIBLE' => [
-					'IS_METRIC' => 'N',
-					'FIELD_NAME' => 'G.VISIBLE',
-					'FIELD_TYPE' => 'string',
-				],
-			],
 			'FIELDS' => [
 				//ID int not null auto_increment,
 				'ID' => [
@@ -270,7 +260,8 @@ class Group
 
 		$messages = Loc::loadLanguageFile(__FILE__, $languageId);
 		$result['socialnetwork_group']['TABLE_DESCRIPTION'] = $messages['SN_BIC_GROUP_TABLE'] ?: 'socialnetwork_group';
-		$result['socialnetwork_group']['TABLE_DESCRIPTION_FULL'] = $messages['SN_BIC_GROUP_TABLE_DESCRIPTION_FULL_MSGVER_1'] ?? '';
+		$result['socialnetwork_group']['TABLE_DESCRIPTION_FULL']
+			= $messages['SN_BIC_GROUP_TABLE_DESCRIPTION_FULL_MSGVER_2'] ?? '';
 		foreach ($result['socialnetwork_group']['FIELDS'] as $fieldCode => &$fieldInfo)
 		{
 			if ($fieldCode === 'OPENED')
@@ -303,7 +294,10 @@ class Group
 				$fieldInfo['FIELD_DESCRIPTION'] = $fieldCode;
 			}
 
-			$fieldInfo['FIELD_DESCRIPTION_FULL'] = !empty($messages['SN_BIC_GROUP_FIELD_' . $fieldCode . '_FULL']) ? $messages['SN_BIC_GROUP_FIELD_' . $fieldCode . '_FULL'] : '';
+			$fullDescriptionKey = $fieldCode === 'TYPE'
+				? 'SN_BIC_GROUP_FIELD_TYPE_FULL_MSGVER_1'
+				: 'SN_BIC_GROUP_FIELD_' . $fieldCode . '_FULL';
+			$fieldInfo['FIELD_DESCRIPTION_FULL'] = !empty($messages[$fullDescriptionKey]) ? $messages[$fullDescriptionKey] : '';
 		}
 		unset($fieldInfo);
 	}

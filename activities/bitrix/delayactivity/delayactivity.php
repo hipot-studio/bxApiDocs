@@ -2,18 +2,26 @@
 
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\Activity\Enum\ResumeWorkflowQueue;
+use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Public\Entity\Document\Workflow;
+use Bitrix\Bizproc\Service\RestrictedTracking;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 {
 	die();
 }
 
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
+
 class CBPDelayActivity extends CBPActivity implements
 	IBPEventActivity,
 	IBPActivityExternalEventListener,
 	IBPActivityDebugEventListener,
-	IBPEventDrivenActivity
+	IBPEventDrivenActivity,
+	IBPConfigurableActivity,
+	HistorySettingTitlesProvider
 {
+	private const DURATION_TYPES = ['s', 'm', 'h', 'd'];
 
 	private $subscriptionId = 0;
 	private $isInEventActivityMode = false;
@@ -28,6 +36,34 @@ class CBPDelayActivity extends CBPActivity implements
 			'TimeoutTime' => null,
 			'TimeoutTimeIsLocal' => 'N',
 			'WriteToLog' => 'N',
+		];
+	}
+
+	public static function getHistorySettingTitles(): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		return [
+			'TimeoutDuration' => Loc::getMessage('CPAD_DP_TIME') ?? '',
+			'TimeoutDurationType' => [
+				'Name' => Loc::getMessage('CPAD_DP_TIME') ?? '',
+				'Type' => FieldType::SELECT,
+				'Options' => [
+					's' => Loc::getMessage('CPAD_DP_TIME_S') ?? '',
+					'm' => Loc::getMessage('CPAD_DP_TIME_M') ?? '',
+					'h' => Loc::getMessage('CPAD_DP_TIME_H') ?? '',
+					'd' => Loc::getMessage('CPAD_DP_TIME_D') ?? '',
+				],
+			],
+			'TimeoutTime' => Loc::getMessage('CPAD_DP_TIME1') ?? '',
+			'TimeoutTimeIsLocal' => [
+				'Name' => Loc::getMessage('CPAD_DP_TIME_LOCAL') ?? '',
+				'Type' => FieldType::BOOL,
+			],
+			'WriteToLog' => [
+				'Name' => Loc::getMessage('CPAD_DP_WRITE_TO_LOG') ?? '',
+				'Type' => FieldType::BOOL,
+			],
 		];
 	}
 
@@ -273,6 +309,186 @@ class CBPDelayActivity extends CBPActivity implements
 				? sprintf('[timestamp=%u]%s[/timestamp]', $timestamp, $convertedFullTimestamp)
 				: sprintf('%s (%s)', $convertedFullTimestamp, date('P', $timestamp))
 			;
+	}
+
+	/**
+	 * The fields of the old dialog under their own names, so the save stays with GetPropertiesDialogValues().
+	 * The getters read a node the way the dialog does, except for the unit: it is lower-cased like the run does.
+	 */
+	protected static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		$map = [
+			'TimeoutMode' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_MODE'),
+				'FieldName' => 'time_type_selector',
+				'Type' => FieldType::SELECT,
+				'Options' => [
+					'delay' => Loc::getMessage('BPDA_ACTIVITY_MAP_MODE_DELAY'),
+					'time' => Loc::getMessage('BPDA_ACTIVITY_MAP_MODE_TIME'),
+				],
+				'Settings' => ['ShowEmptyValue' => false],
+				'AllowSelection' => false,
+				'Getter' => static function ($dialog, $property, $activity): string {
+					$properties = $activity['Properties'] ?? null;
+
+					return (is_array($properties) && !empty($properties['TimeoutTime'])) ? 'time' : 'delay';
+				},
+			],
+			'TimeoutDuration' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION'),
+				'FieldName' => 'delay_time',
+				'Type' => FieldType::INT,
+				'AllowSelection' => true,
+				'Getter' => static function ($dialog, $property, $activity): mixed {
+					$properties = $activity['Properties'] ?? null;
+					if (self::isNewNode($properties))
+					{
+						return 1;
+					}
+
+					return $properties['TimeoutDuration'] ?? 0;
+				},
+			],
+			'TimeoutDurationType' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION_TYPE'),
+				'FieldName' => 'delay_type',
+				'Type' => FieldType::SELECT,
+				'Options' => [
+					's' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION_TYPE_S'),
+					'm' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION_TYPE_M'),
+					'h' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION_TYPE_H'),
+					'd' => Loc::getMessage('BPDA_ACTIVITY_MAP_DURATION_TYPE_D'),
+				],
+				'Settings' => ['ShowEmptyValue' => false],
+				'AllowSelection' => false,
+				'Getter' => static function ($dialog, $property, $activity): string {
+					$properties = $activity['Properties'] ?? null;
+					if (self::isNewNode($properties))
+					{
+						return 'h';
+					}
+
+					$type = $properties['TimeoutDurationType'] ?? '';
+					$type = is_scalar($type) ? mb_strtolower((string)$type) : '';
+
+					return in_array($type, self::DURATION_TYPES, true) ? $type : 's';
+				},
+			],
+			'TimeoutTime' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_DATE'),
+				'FieldName' => 'delay_date',
+				// A string, as the date of the absence: the date control may carry an expression in its companion
+				// field, which the parsing of the dialog does not read.
+				'Type' => FieldType::STRING,
+				// An example of the current date in the format the save parses it by (MakeTimeStamp), as the field has
+				// no calendar to show it.
+				'Description' => Loc::getMessage(
+					'BPDA_ACTIVITY_MAP_DATE_DESCRIPTION',
+					['#EXAMPLE#' => ConvertTimeStamp(time(), 'FULL')],
+				),
+				'AllowSelection' => true,
+				'Getter' => static function ($dialog, $property, $activity): string {
+					$time = $activity['Properties']['TimeoutTime'] ?? '';
+					if (empty($time) || !is_scalar($time))
+					{
+						return '';
+					}
+
+					if (CBPActivity::isExpression($time))
+					{
+						return (string)$time;
+					}
+
+					return is_numeric($time) ? (string)ConvertTimeStamp((int)$time, 'FULL') : '';
+				},
+			],
+			'TimeoutTimeIsLocal' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_DATE_IS_LOCAL'),
+				'FieldName' => 'delay_date_is_local',
+				'Type' => FieldType::BOOL,
+				'AllowSelection' => false,
+				'Getter' => static function ($dialog, $property, $activity): string {
+					return (($activity['Properties']['TimeoutTimeIsLocal'] ?? null) === 'Y') ? 'Y' : 'N';
+				},
+			],
+			'WriteToLog' => [
+				'Name' => Loc::getMessage('BPDA_ACTIVITY_MAP_WRITE_TO_LOG'),
+				'FieldName' => 'delay_write_to_log',
+				'Type' => FieldType::BOOL,
+				'AllowSelection' => false,
+				'Getter' => static function ($dialog, $property, $activity): string {
+					return (($activity['Properties']['WriteToLog'] ?? null) === 'Y') ? 'Y' : 'N';
+				},
+			],
+		];
+
+		$limits = self::getDelayLimitsDescription();
+		if ($limits !== '')
+		{
+			$map['TimeoutDuration']['Description'] = $limits;
+		}
+
+		// The dialog hides the flag there as well: such a process writes no log of its own.
+		// The settings of the new designer build the map without a document type.
+		$isRestrictedTracking = CBPRuntime::getRuntime()->getTrackingService() instanceof RestrictedTracking;
+		if (
+			$isRestrictedTracking
+			&& count($documentType) === 3
+			&& CBPHelper::isEqualDocument($documentType, Workflow::getComplexType())
+		)
+		{
+			unset($map['WriteToLog']);
+		}
+
+		return $map;
+	}
+
+	/**
+	 * A node is new when it holds neither an interval nor a date: the service properties of the panel
+	 * do not count, and a saved template always holds one of the two.
+	 */
+	private static function isNewNode(mixed $properties): bool
+	{
+		return
+			!is_array($properties)
+			|| (!array_key_exists('TimeoutDuration', $properties) && !array_key_exists('TimeoutTime', $properties))
+		;
+	}
+
+	/** The limits of the old dialog ({@see CBPViewHelper::renderDelayLimitsInfo()}) as plain text. */
+	private static function getDelayLimitsDescription(): string
+	{
+		$delayMinLimit = (int)CBPSchedulerService::getDelayMinLimit();
+		$delayMaxDays = CBPSchedulerService::getDelayMaxDays();
+
+		if ($delayMinLimit <= 0 && $delayMaxDays <= 0)
+		{
+			return '';
+		}
+
+		$viewHelperFile = \Bitrix\Main\Loader::getLocal('modules/bizproc/classes/general/viewhelper.php');
+		if ($viewHelperFile)
+		{
+			Loc::loadMessages($viewHelperFile);
+		}
+
+		$lines = [];
+		if ($delayMinLimit > 0)
+		{
+			$lines[] = Loc::getMessage(
+				'BIZPROC_VIEW_HELPER_DELAY_MIN_TEXT',
+				['#VALUE#' => CBPHelper::FormatTimePeriod($delayMinLimit)],
+			);
+		}
+		if ($delayMaxDays > 0)
+		{
+			$lines[] = Loc::getMessage(
+				'BIZPROC_VIEW_HELPER_DELAY_MAX_TEXT',
+				['#VALUE#' => CBPHelper::FormatTimePeriod($delayMaxDays * 24 * 60 * 60)],
+			);
+		}
+
+		return implode("\n", array_filter($lines));
 	}
 
 	public static function GetPropertiesDialog(

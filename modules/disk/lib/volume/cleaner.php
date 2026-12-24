@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Volume;
 use Bitrix\Main;
 use Bitrix\Disk;
 use Bitrix\Disk\Volume;
+use Bitrix\Disk\Internal\Service\Audit\AuditCaptureService;
 use Bitrix\Disk\Internal\Service\Quota\StorageUsageCounter;
 use Bitrix\Disk\Internals\VolumeTable;
 use Bitrix\Disk\Internals\Error\Error;
@@ -297,7 +298,9 @@ class Cleaner implements IErrorable, Volume\IVolumeTimeLimit
 						$task->setStatusSubTask($subTask, Volume\Task::TASK_STATUS_RUNNING);
 					}
 
-					if($this->deleteTrashcanByFilter($indicator))
+					if (Disk\Internal\Service\Audit\AuditOperationContextStack::runWithoutAudit(
+						fn() => $this->deleteTrashcanByFilter($indicator),
+					))
 					{
 						$repeatMeasure();
 						$taskDone = $task->hasTaskFinished($subTask);
@@ -412,9 +415,10 @@ class Cleaner implements IErrorable, Volume\IVolumeTimeLimit
 	 * 		bool countProgress - recount the progress bar of the owner, true by default;
 	 * 			pass false while queuing a batch and call countWorker() once after it.
 	 * </pre>
+	 * @param (callable(Volume\Task): void)|null $onTaskQueued Called after saving the task for execution.
 	 * @return boolean
 	 */
-	public static function addWorker(array $params = []): bool
+	public static function addWorker(array $params = [], ?callable $onTaskQueued = null): bool
 	{
 		$ownerId = (int)($params['ownerId'] ?? 0);
 
@@ -465,7 +469,27 @@ class Cleaner implements IErrorable, Volume\IVolumeTimeLimit
 				$task->setParam('STORAGE_ID', (int)$params['storageId']);
 				$task->setOwnerId($ownerId);
 			}
-			$task->fixState();
+			$saveResult = $task->saveState();
+			if (!$saveResult?->isSuccess())
+			{
+				return false;
+			}
+			if ($onTaskQueued !== null)
+			{
+				AuditCaptureService::runFailOpen(static function () use ($saveResult, $task, $onTaskQueued): Main\Result {
+					// MySQL also reports zero affected rows when the queued state is already up to date.
+					if (
+						!($saveResult instanceof Main\ORM\Data\UpdateResult)
+						|| $saveResult->getAffectedRowsCount() > 0
+						|| VolumeTable::getByPrimary($task->getId(), ['select' => ['ID']])->fetch()
+					)
+					{
+						$onTaskQueued($task);
+					}
+
+					return new Main\Result();
+				});
+			}
 		}
 
 		if ($ownerId > 0 && ($params['countProgress'] ?? true) !== false)

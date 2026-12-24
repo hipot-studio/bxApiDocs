@@ -88,13 +88,17 @@ final class EndpointAccessGuard
 	}
 
 	/**
+	 * The fields of a sent source hidden from the user keep the saved values before the source is
+	 * checked, so the form that does not draw such a field neither erases nor changes it.
+	 *
 	 * @return Main\Result With the sources as written in 'ENDPOINTS' and, for each sent source,
 	 * the one written in its place in 'ENDPOINTS_BY_SENT_KEY' under the key it was sent under.
 	 */
 	public function save(Entity\Segment $segment, array $data): Main\Result
 	{
 		$savedEndpoints = $segment->getData()['ENDPOINTS'] ?? [];
-		$prepared = $this->prepareForWrite($savedEndpoints, $data['ENDPOINTS'] ?? []);
+		$incomingEndpoints = $segment->keepHiddenFieldValues($data['ENDPOINTS'] ?? []);
+		$prepared = $this->prepareForWrite($savedEndpoints, $incomingEndpoints);
 		if (!$prepared->isSuccess())
 		{
 			return $prepared;

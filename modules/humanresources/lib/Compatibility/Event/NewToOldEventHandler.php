@@ -36,6 +36,14 @@ class NewToOldEventHandler
 	public const CACHE_CLEARING_LOCK_ID = 'humanresources-cache-clearing';
 
 	/**
+	 * Nodes whose shared caches the current batch clears once after all its members, keyed by node id
+	 * (0 - no node); null while no batch defers the shared clearing.
+	 *
+	 * @var array<int, Node|null>|null
+	 */
+	private static ?array $batchSharedCacheNodes = null;
+
+	/**
 	 * @param Event $event
 	 *
 	 * @return void
@@ -251,15 +259,40 @@ class NewToOldEventHandler
 			return;
 		}
 
+		// The semaphore, not removal of the handler: a removed handler stays removed for the rest of the request,
+		// and later user updates (e.g. restoring the next fired user) would never reach the structure.
 		$onAfterUserUpdateEvent = 'main-OnAfterUserUpdate';
-		Container::getSemaphoreService()->lock($onAfterUserUpdateEvent);
-		Container::getEventSenderService()->removeEventHandlers('iblock', 'OnBeforeIBlockSectionUpdate');
-		Container::getEventSenderService()->removeEventHandlers('main', 'OnAfterUserUpdate');
+		$isLocked = Container::getSemaphoreService()->lock($onAfterUserUpdateEvent);
 
+		try
+		{
+			self::mirrorAddedMember($member);
+		}
+		finally
+		{
+			// Release only an own lock: an outer holder, e.g. the background job, still relies on it.
+			if ($isLocked)
+			{
+				Container::getSemaphoreService()->unlock($onAfterUserUpdateEvent);
+			}
+		}
+	}
+
+	/**
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private static function mirrorAddedMember(NodeMember $member): void
+	{
 		// possible synchronization problem between old and new structure
 		static $jobSentForUser = [];
 
-		if (!isset($jobSentForUser[$member->entityId]))
+		$nodeType = $member->node?->type;
+		if (
+			($nodeType === null || $nodeType === NodeEntityType::DEPARTMENT)
+			&& !isset($jobSentForUser[$member->entityId])
+		)
 		{
 			\Bitrix\Main\Application::getInstance()->addBackgroundJob(function (NodeMember $member) {
 				NodeTable::cleanCache();
@@ -306,13 +339,27 @@ class NewToOldEventHandler
 					}
 				}
 
-				$user = new \CUser();
-				$user->Update(
-					$member->entityId,
-					[
-						'UF_DEPARTMENT' => $departments,
-					],
-				);
+				// The job runs after the request has released the semaphore, so it takes it again for its own update.
+				$onAfterUserUpdateEvent = 'main-OnAfterUserUpdate';
+				$isLocked = Container::getSemaphoreService()->lock($onAfterUserUpdateEvent);
+
+				try
+				{
+					$user = new \CUser();
+					$user->Update(
+						$member->entityId,
+						[
+							'UF_DEPARTMENT' => $departments,
+						],
+					);
+				}
+				finally
+				{
+					if ($isLocked)
+					{
+						Container::getSemaphoreService()->unlock($onAfterUserUpdateEvent);
+					}
+				}
 			}, [$member]);
 
 			$jobSentForUser[$member->entityId] = true;
@@ -323,6 +370,9 @@ class NewToOldEventHandler
 			&& $member->node->type === NodeEntityType::DEPARTMENT)
 		{
 			$node = Container::getNodeRepository()->getById($member->nodeId);
+			$onBeforeSectionUpdateEvent = 'iblock-OnBeforeIBlockSectionUpdate';
+			$isLocked = Container::getSemaphoreService()->lock($onBeforeSectionUpdateEvent);
+
 			try
 			{
 				OldStructureUtils::updateDepartment([
@@ -333,14 +383,19 @@ class NewToOldEventHandler
 			catch (\Exception)
 			{
 			}
+			finally
+			{
+				if ($isLocked)
+				{
+					Container::getSemaphoreService()->unlock($onBeforeSectionUpdateEvent);
+				}
+			}
 		}
 		self::clearCacheInBackground(
 			node: $node,
 			member: $member,
 			shouldClearHRCacheImmediately: true
 		);
-
-		Container::getSemaphoreService()->unlock($onAfterUserUpdateEvent);
 	}
 
 	public static function onMemberDeleted(Event $event): void
@@ -402,6 +457,9 @@ class NewToOldEventHandler
 			return;
 		}
 
+		$onBeforeSectionUpdateEvent = 'iblock-OnBeforeIBlockSectionUpdate';
+		$isLocked = Container::getSemaphoreService()->lock($onBeforeSectionUpdateEvent);
+
 		try
 		{
 			OldStructureUtils::updateDepartment([
@@ -411,6 +469,13 @@ class NewToOldEventHandler
 		}
 		catch (\Exception)
 		{
+		}
+		finally
+		{
+			if ($isLocked)
+			{
+				Container::getSemaphoreService()->unlock($onBeforeSectionUpdateEvent);
+			}
 		}
 
 		self::clearCacheInBackground($node, $member);
@@ -440,6 +505,9 @@ class NewToOldEventHandler
 
 				if (!$isHead && $memberDepartment && (int)$memberDepartment['UF_HEAD'] === $member->entityId)
 				{
+					$onBeforeSectionUpdateEvent = 'iblock-OnBeforeIBlockSectionUpdate';
+					$isLocked = Container::getSemaphoreService()->lock($onBeforeSectionUpdateEvent);
+
 					try
 					{
 						OldStructureUtils::updateDepartment(
@@ -451,6 +519,13 @@ class NewToOldEventHandler
 					}
 					catch (\Exception)
 					{
+					}
+					finally
+					{
+						if ($isLocked)
+						{
+							Container::getSemaphoreService()->unlock($onBeforeSectionUpdateEvent);
+						}
 					}
 				}
 			}
@@ -497,9 +572,9 @@ class NewToOldEventHandler
 		}
 
 		$onAfterUserUpdateEvent = 'main-OnAfterUserUpdate';
-		Container::getSemaphoreService()->lock($onAfterUserUpdateEvent);
-		Container::getEventSenderService()->removeEventHandlers('iblock', 'OnBeforeIBlockSectionUpdate');
-		Container::getEventSenderService()->removeEventHandlers('main', 'OnAfterUserUpdate');
+		$isLocked = Container::getSemaphoreService()->lock($onAfterUserUpdateEvent);
+		$onBeforeSectionUpdateEvent = 'iblock-OnBeforeIBlockSectionUpdate';
+		$isSectionUpdateLocked = Container::getSemaphoreService()->lock($onBeforeSectionUpdateEvent);
 
 		try
 		{
@@ -513,7 +588,14 @@ class NewToOldEventHandler
 		}
 		finally
 		{
-			Container::getSemaphoreService()->unlock($onAfterUserUpdateEvent);
+			if ($isSectionUpdateLocked)
+			{
+				Container::getSemaphoreService()->unlock($onBeforeSectionUpdateEvent);
+			}
+			if ($isLocked)
+			{
+				Container::getSemaphoreService()->unlock($onAfterUserUpdateEvent);
+			}
 		}
 
 		self::clearCacheInBackground($sourceNode, $member);
@@ -591,17 +673,67 @@ class NewToOldEventHandler
 
 		if ($member)
 		{
-			Container::getCacheManager()->clean(sprintf(UserService::USER_DEPARTMENT_EXISTS_KEY, $member->entityId));
-			Container::getCacheManager()->clean(
-				$member->entityId,
-				"/user_card_" . (int)($member->entityId / TAGGED_user_card_size)
-			);
-
-			if (Loader::includeModule('intranet'))
-			{
-				\Bitrix\Intranet\Composite\CacheProvider::deleteUserCache($member->entityId);
-			}
+			self::clearMemberCache($member);
 		}
+	}
+
+	private static function clearMemberCache(NodeMember $member): void
+	{
+		Container::getCacheManager()->clean(sprintf(UserService::USER_DEPARTMENT_EXISTS_KEY, $member->entityId));
+		Container::getCacheManager()->clean(
+			$member->entityId,
+			"/user_card_" . (int)($member->entityId / TAGGED_user_card_size)
+		);
+
+		if (Loader::includeModule('intranet'))
+		{
+			\Bitrix\Intranet\Composite\CacheProvider::deleteUserCache($member->entityId);
+		}
+	}
+
+	/**
+	 * Makes clearCacheInBackground() queue only the member caches until finishBatchCacheClearing().
+	 *
+	 * @return bool false when an outer batch already defers the shared clearing and finishes it itself
+	 */
+	public static function startBatchCacheClearing(): bool
+	{
+		if (self::$batchSharedCacheNodes !== null)
+		{
+			return false;
+		}
+
+		self::$batchSharedCacheNodes = [];
+
+		return true;
+	}
+
+	/**
+	 * Queues the shared clearing deferred by the batch as one background job.
+	 * The priority just below normal runs it after the jobs queued for the members of the batch
+	 * and before the agents queued with the low priority, which may read the caches.
+	 */
+	public static function finishBatchCacheClearing(): void
+	{
+		$nodes = self::$batchSharedCacheNodes;
+		self::$batchSharedCacheNodes = null;
+		if (empty($nodes))
+		{
+			return;
+		}
+
+		$nodes = array_filter($nodes) ?: [null];
+		\Bitrix\Main\Application::getInstance()->addBackgroundJob(
+			function (array $nodes) {
+				self::clearHRNodeMemberCache();
+				foreach ($nodes as $node)
+				{
+					self::clearGlobalCache($node);
+				}
+			},
+			[$nodes],
+			Application::JOB_PRIORITY_NORMAL - 1,
+		);
 	}
 
 	public static function clearCacheInBackground(
@@ -624,10 +756,23 @@ class NewToOldEventHandler
 
 		$jobPrepared[(int)$node?->id][(int)$member?->id] = true;
 
-		\Bitrix\Main\Application::getInstance()->addBackgroundJob(function ($node, $member) {
-			self::clearHRNodeMemberCache($member);
-			self::clearGlobalCache($node, $member);
-		}, [$node, $member, $shouldClearHRCacheImmediately]);
+		if (self::$batchSharedCacheNodes !== null)
+		{
+			self::$batchSharedCacheNodes[(int)$node?->id] = $node;
+			if ($member)
+			{
+				\Bitrix\Main\Application::getInstance()->addBackgroundJob(function (NodeMember $member) {
+					self::clearMemberCache($member);
+				}, [$member]);
+			}
+		}
+		else
+		{
+			\Bitrix\Main\Application::getInstance()->addBackgroundJob(function ($node, $member) {
+				self::clearHRNodeMemberCache($member);
+				self::clearGlobalCache($node, $member);
+			}, [$node, $member, $shouldClearHRCacheImmediately]);
+		}
 
 		static $tagGroupCache = [];
 		$groupCacheKey = (int)($member?->entityId / TAGGED_user_card_size);

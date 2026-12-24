@@ -1,5 +1,8 @@
 <?php
 
+use Bitrix\Main\Web\Uri;
+use Bitrix\Main\Web\HttpClient;
+
 IncludeModuleLangFile(__FILE__);
 
 class COpenIDClient
@@ -14,12 +17,13 @@ class COpenIDClient
 
 	public function CheckTrustProviders($url)
 	{
-		if (count($this->_trust_providers) <= 0)
+		if (empty($this->_trust_providers))
 			return true;
 
-		$arUrl = CHTTP::ParseURL($url);
+		$host = (new Uri($url))->getHost();
+
 		foreach ($this->_trust_providers as $p)
-			if (mb_strpos($arUrl['host'], $p) !== false)
+			if (mb_strpos($host, $p) !== false)
 				return true;
 
 		return false;
@@ -27,7 +31,10 @@ class COpenIDClient
 
 	public function GetOpenIDServerTags($url)
 	{
-		if ($str = @CHTTP::sGet($url, true))
+		$http = (new HttpClient())
+			->setPrivateIp(false)
+		;
+		if ($str = $http->get($url))
 		{
 			$server = '';
 			$delegate = '';
@@ -124,7 +131,11 @@ class COpenIDClient
 					unset($_SESSION['BX_OPENID_RETURN_TO']);
 				}
 
-				$str = CHTTP::sPost($arOpenidServerTags['server'], $arParams, true);
+				$http = (new HttpClient())
+					->setPrivateIp(false)
+				;
+
+				$str = $http->post($arOpenidServerTags['server'], $arParams);
 
 				if (preg_match('/is_valid\s*\:\s*/u', $str))
 				{

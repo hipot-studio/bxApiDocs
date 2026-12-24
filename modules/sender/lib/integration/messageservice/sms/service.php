@@ -165,6 +165,12 @@ class Service
 			foreach (MessageService\Sender\SmsManager::getSenders() as $sender)
 			{
 				/** @var  $sender \Bitrix\MessageService\Sender\Sms\SmsRu */
+				// the check of the method keeps sender working with a messageservice that has no such method
+				if (method_exists($sender, 'isMailingSupported') && !$sender->isMailingSupported())
+				{
+					continue;
+				}
+
 				$uri->deleteParams(['sender'])->addParams(['sender' => $sender->getId()]);
 
 				$senderInfo = array(

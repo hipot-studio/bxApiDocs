@@ -8,6 +8,7 @@ use Bitrix\Main\SystemException;
 use Bitrix\StaffTrack\Dictionary\Location;
 use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Dictionary\Status;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionWriter;
 use Bitrix\StaffTrack\Provider\OptionProvider;
 use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\StaffTrack\Shift\Observer\ObserverInterface;
@@ -36,10 +37,13 @@ class Add implements ObserverInterface
 	{
 		$this->shiftDto = $shiftDto;
 
-		$this->saveOption(
-			Option::TIMEZONE_OFFSET,
-			$this->shiftDto->timezoneOffset
-		);
+		if ($this->shiftDto->timezoneOffset !== null)
+		{
+			$this->saveOption(
+				Option::TIMEZONE_OFFSET,
+				(string)$this->shiftDto->timezoneOffset
+			);
+		}
 
 		if ($this->shiftDto->skipOptions === true)
 		{
@@ -50,10 +54,7 @@ class Add implements ObserverInterface
 
 		if (!empty($this->shiftDto->dialogId))
 		{
-			$this->saveOption(
-				Option::LAST_SELECTED_DIALOG_ID,
-				$this->shiftDto->dialogId
-			);
+			(new DialogSelectionWriter())->save($this->shiftDto->userId, [$this->shiftDto->dialogId]);
 		}
 
 		if (!empty($this->shiftDto->message))
@@ -64,13 +65,14 @@ class Add implements ObserverInterface
 			);
 		}
 
-		if (!empty($this->shiftDto->location))
+		$location = $this->shiftDto->location;
+		if (!empty($location))
 		{
-			if (Location::tryFrom($this->shiftDto->location))
+			if (Location::tryFrom($location))
 			{
 				$this->saveOption(
 					Option::DEFAULT_LOCATION,
-					$this->shiftDto->location
+					$location
 				);
 			}
 			else
@@ -82,7 +84,7 @@ class Add implements ObserverInterface
 
 				$this->saveOption(
 					Option::DEFAULT_CUSTOM_LOCATION,
-					$this->shiftDto->location,
+					$location,
 				);
 			}
 		}

@@ -21,7 +21,11 @@ class AISettingsPageProvider implements Intranet\Settings\SettingsExternalPagePr
 	public function getTitle(): string
 	{
 		$nameService = new CopilotNameService();
-		if (method_exists($nameService, 'isAgentRenamed') && $nameService->isAgentRenamed())
+		// the renamed West gets the generic title as the CIS does
+		if (
+			(method_exists($nameService, 'isAgentRenamed') && $nameService->isAgentRenamed())
+			|| (method_exists($nameService, 'isWestRenamed') && $nameService->isWestRenamed())
+		)
 		{
 			return Loc::getMessage('AI_SETTINGS_PAGE_TITLE_AI');
 		}

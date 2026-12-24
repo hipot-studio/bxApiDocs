@@ -7,6 +7,7 @@ use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Enum\Scenario;
 use Bitrix\Bizproc\Starter\Result\StartResult;
 use Bitrix\Bizproc\Starter\Starter;
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -18,11 +19,13 @@ use Bitrix\Timeman\Helper\TimeHelper;
 use Bitrix\Timeman\Integration\Bizproc\StopWorktimeTrigger;
 use Bitrix\Timeman\Integration\Pull\PushEvent;
 use Bitrix\Timeman\Integration\Pull\PushService;
+use Bitrix\Timeman\Integration\StaffTrack\CheckIn;
 use Bitrix\Timeman\Model\Schedule\Schedule;
 use Bitrix\Timeman\Model\Schedule\Shift\Shift;
 use Bitrix\Timeman\Model\Worktime\Contract\WorktimeRecordIdStorable;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEvent;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEventTable;
+use Bitrix\Timeman\Model\Worktime\Record\AutoClosePlan;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
 use Bitrix\Timeman\Repository\Worktime\WorktimeRepository;
 use Bitrix\Timeman\Service\Agent\WorktimeAgentManager;
@@ -30,14 +33,21 @@ use Bitrix\Timeman\Service\BaseService;
 use Bitrix\Timeman\Service\BaseServiceResult;
 use Bitrix\Timeman\Service\Worktime\Action\WorktimeAction;
 use Bitrix\Timeman\Service\Worktime\Action\WorktimeActionList;
+use Bitrix\Timeman\Service\Worktime\Action\WorktimeRecordManager;
 use Bitrix\Timeman\Service\Worktime\Notification\WorktimeNotificationService;
 use Bitrix\Timeman\Service\Worktime\Record\WorktimeManagerFactory;
 use Bitrix\Timeman\Service\Worktime\Result\WorktimeServiceResult;
+use Bitrix\Timeman\V2\Internal\Repository\RecordStartRepository;
+use Bitrix\Timeman\V2\Internal\Service\WorkdayStart\AutoStartLock;
+use Bitrix\Timeman\V2\Public\Event\OnBeforeWorkdayStartEvent;
 
 Loc::loadMessages(__FILE__);
 
 class WorktimeService extends BaseService
 {
+	/** How long a start waits for another start of the same user to finish. */
+	private const START_LOCK_TIMEOUT_SECONDS = 10;
+
 	/** @var WorktimeActionList */
 	private $actionList;
 	/** @var WorktimeRepository */
@@ -52,6 +62,8 @@ class WorktimeService extends BaseService
 	private $liveFeedManager;
 	/** @var Record\WorktimeManager|null */
 	private $worktimeManager;
+	private RecordStartRepository $recordStartRepository;
+	private AutoStartLock $startLock;
 
 	public function __construct(
 		WorktimeManagerFactory $recordFactory,
@@ -60,6 +72,8 @@ class WorktimeService extends BaseService
 		WorktimeRepository $worktimeRepository,
 		WorktimeNotificationService $notificationService,
 		WorktimeLiveFeedManager $liveFeedManager,
+		?RecordStartRepository $recordStartRepository = null,
+		?AutoStartLock $startLock = null,
 	)
 	{
 		$this->worktimeManagerFactory = $recordFactory;
@@ -68,13 +82,93 @@ class WorktimeService extends BaseService
 		$this->worktimeRepository = $worktimeRepository;
 		$this->notificationService = $notificationService;
 		$this->liveFeedManager = $liveFeedManager;
+		$this->recordStartRepository = $recordStartRepository ?? new RecordStartRepository();
+		$this->startLock = $startLock ?? new AutoStartLock();
+	}
+
+	/**
+	 * The start holds the lock of the user's start from the check to the write of the day, so it never runs beside
+	 * another start of the user: the auto start, another tab, device or request. It waits for another start to
+	 * finish and is refused when that one keeps the lock; a failure of the lock itself lets the day start without it.
+	 *
+	 * @param WorktimeRecordForm $recordForm
+	 * @return Result|WorktimeServiceResult
+	 */
+	public function startWorktime($recordForm)
+	{
+		$userId = (int)$recordForm->userId;
+		$isLocked = $this->lockStart($userId);
+		if ($isLocked === false)
+		{
+			return (new WorktimeServiceResult())->addProhibitedActionError(WorktimeServiceResult::ERROR_FOR_USER);
+		}
+
+		try
+		{
+			return $this->processStart($recordForm);
+		}
+		finally
+		{
+			if ($isLocked)
+			{
+				$this->unlockStart($userId);
+			}
+		}
+	}
+
+	/**
+	 * @return bool|null true when the lock is taken, false when another start keeps it, null when there is no lock
+	 * to take: no user or a failure of the lock
+	 */
+	private function lockStart(int $userId): ?bool
+	{
+		if ($userId <= 0)
+		{
+			return null;
+		}
+
+		try
+		{
+			if (!$this->startLock->acquire($userId, self::START_LOCK_TIMEOUT_SECONDS))
+			{
+				return false;
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return null;
+		}
+
+		// A replica behind the master would hide the day the start before has just written.
+		Application::getInstance()->getConnectionPool()->useMasterOnly(true);
+
+		return true;
+	}
+
+	/**
+	 * The lock is released while the pool still reads the master: a release sent to a replica frees nothing.
+	 */
+	private function unlockStart(int $userId): void
+	{
+		try
+		{
+			$this->startLock->release($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+		}
+
+		Application::getInstance()->getConnectionPool()->useMasterOnly(false);
 	}
 
 	/**
 	 * @param WorktimeRecordForm $recordForm
 	 * @return Result|WorktimeServiceResult
 	 */
-	public function startWorktime($recordForm)
+	private function processStart($recordForm)
 	{
 		$this->recordForm = clone $recordForm;
 		if ($this->recordForm->getFirstEventName() === null)
@@ -106,10 +200,37 @@ class WorktimeService extends BaseService
 					}
 				}
 				return $this->checkActionEligibility(
-					$this->buildActionList($this->recordForm->userId, $recordStartDate)->getStartActions()
+					$this->filterAutoStartShiftActions(
+						$this->buildActionList($this->recordForm->userId, $recordStartDate)->getStartActions()
+					)
 				);
 			}
 		);
+	}
+
+	/**
+	 * An auto start of a shift names the schedule and the shift of its period: the day is started by that shift
+	 * only, never by another one the user could start right now.
+	 *
+	 * @param WorktimeAction[] $startActions
+	 * @return WorktimeAction[]
+	 */
+	private function filterAutoStartShiftActions(array $startActions): array
+	{
+		if ($this->recordForm->autoStartPeriodKey === null || $this->recordForm->shiftId === null)
+		{
+			return $startActions;
+		}
+
+		$scheduleId = (int)$this->recordForm->scheduleId;
+		$shiftId = (int)$this->recordForm->shiftId;
+
+		return array_values(array_filter(
+			$startActions,
+			static fn (WorktimeAction $action): bool =>
+				(int)$action->getSchedule()?->getId() === $scheduleId
+				&& (int)$action->getShift()?->getId() === $shiftId
+		));
 	}
 
 	public function continueWork($recordForm)
@@ -230,6 +351,10 @@ class WorktimeService extends BaseService
 	 */
 	private function processWorktimeAction($recordForm, $checkActionCallback)
 	{
+		// One service may serve several actions, as the service kept by the V2 record service does:
+		// every action gets the manager of its own form.
+		$this->worktimeManager = null;
+
 		return $this->wrapAction(function () use ($recordForm, $checkActionCallback) {
 			/** @var WorktimeServiceResult $actionListResult */
 			$this->safeRun($actionListResult = $checkActionCallback());
@@ -248,12 +373,62 @@ class WorktimeService extends BaseService
 					->setWorktimeRecord($actualRecord);
 			}
 
+			$startData = null;
+			if ($actionListResult->getWorktimeAction()->isStart())
+			{
+				$userId = (int)$recordForm->userId;
+				$startCheck = OnBeforeWorkdayStartEvent::dispatch(
+					$userId,
+					is_string($recordForm->device) && $recordForm->device !== '' ? $recordForm->device : null,
+					$recordForm->startContext,
+					$recordForm->autoStartPeriodKey !== null,
+				);
+				if ($startCheck['blocked'])
+				{
+					$message = (string)$startCheck['message'];
+					$blocked = new WorktimeServiceResult();
+
+					return ($startCheck['errorId'] ?? null) === OnBeforeWorkdayStartEvent::START_LOCATION_REQUIRED
+						? $blocked->addStartLocationRequiredError($message)
+						: $blocked->addStartBlockedError($message)
+					;
+				}
+
+				$startData = $this->buildStartData(
+					$userId,
+					$recordForm->autoStartPeriodKey,
+					$startCheck['locationStatus'],
+				);
+			}
+
 			$worktimeEvents = $this->getWorktimeManager()->buildEvents($actualRecord);
 			$this->runBeforeRecordSave($actualRecord);
 
-			$this->safeRun($this->save($actualRecord, $worktimeEvents));
-			// we need ID, so we save and then updating if needed
-			$this->runAfterRecordSave($actualRecord, $actionListResult->getSchedule(), $actionListResult->getShift(), $recordForm->getFirstEventName());
+			$schedule = $actionListResult->getSchedule();
+			$shift = $actionListResult->getShift();
+			$autoClosePlan = null;
+			$eventsToSave = $worktimeEvents;
+			if (
+				$actionListResult->getWorktimeAction()->isStart()
+				&& $schedule?->isAutoClosingAtShiftEnd()
+				&& CheckIn::isCheckInStartEnabled()
+			)
+			{
+				$autoClosePlan = WorktimeRecordManager::planClosingAtShiftEnd($actualRecord, $schedule, $shift);
+				if ($autoClosePlan !== null)
+				{
+					$eventsToSave[] = WorktimeEvent::create(
+						WorktimeEventTable::INTERNAL_AUTO_CLOSE_PLAN,
+						(int)$actualRecord->get('USER_ID'),
+						0,
+						$autoClosePlan->stopAt,
+						$autoClosePlan->encodeDetails(),
+						WorktimeEventTable::SYSTEM_EVENT_SOURCE,
+					);
+				}
+			}
+			$this->safeRun($this->save($actualRecord, $eventsToSave, $startData));
+			$this->runAfterRecordSave($actualRecord, $schedule, $shift, $recordForm->getFirstEventName(), $autoClosePlan);
 
 			if ($actionListResult->getWorktimeAction()->isStart()) {
 				$this->addStartWorkTimeTrigger(
@@ -362,9 +537,11 @@ class WorktimeService extends BaseService
 	/**
 	 * @param WorktimeRecord $record
 	 * @param WorktimeEvent[] $worktimeEvents
+	 * @param array{userId: int, isAutoStart: bool, periodKey: ?string, locationStatus: ?string}|null $startData
+	 * start data of a new record, written together with it
 	 * @return Result
 	 */
-	protected function save($record, $worktimeEvents)
+	protected function save($record, $worktimeEvents, ?array $startData = null)
 	{
 		$connection = \Bitrix\Main\Application::getConnection();
 		$connection->startTransaction();
@@ -404,6 +581,17 @@ class WorktimeService extends BaseService
 				}
 			}
 			
+			if ($startData !== null)
+			{
+				$this->recordStartRepository->save(
+					(int)$record->getId(),
+					$startData['userId'],
+					$startData['isAutoStart'],
+					$startData['periodKey'],
+					$startData['locationStatus'],
+				);
+			}
+
 			$connection->commitTransaction();
 
 			return new WorktimeServiceResult();
@@ -490,7 +678,13 @@ class WorktimeService extends BaseService
 		return $this->worktimeManager;
 	}
 
-	private function runAfterRecordSave(WorktimeRecord $record, ?Schedule $schedule, ?Shift $shift, $eventType)
+	private function runAfterRecordSave(
+		WorktimeRecord $record,
+		?Schedule $schedule,
+		?Shift $shift,
+		$eventType,
+		?AutoClosePlan $autoClosePlan,
+	)
 	{
 		if (
 			$schedule
@@ -501,10 +695,14 @@ class WorktimeService extends BaseService
 		{
 			switch ($eventType)
 			{
-				case WorktimeEventTable::EVENT_TYPE_START:
 				case WorktimeEventTable::EVENT_TYPE_EDIT_START:
+					$recordId = (int)$record->get('ID');
+					$autoClosePlan = $this->worktimeRepository->findAutoClosePlans([$recordId])[$recordId] ?? null;
+					$this->worktimeAgentManager->createAutoClosingAgent($record, $schedule, $shift, $autoClosePlan);
+					break;
+				case WorktimeEventTable::EVENT_TYPE_START:
 				case WorktimeEventTable::EVENT_TYPE_START_WITH_ANOTHER_TIME:
-					$this->worktimeAgentManager->createAutoClosingAgent($record, $schedule, $shift);
+					$this->worktimeAgentManager->createAutoClosingAgent($record, $schedule, $shift, $autoClosePlan);
 					break;
 				default:
 					break;
@@ -519,6 +717,27 @@ class WorktimeService extends BaseService
 	private function runBeforeRecordSave(WorktimeRecord $actualRecord)
 	{
 		$this->getWorktimeManager()->onBeforeRecordSave($actualRecord, $this->liveFeedManager);
+	}
+
+	/**
+	 * A start is kept in the start data only when it is an auto start or its place got a status.
+	 *
+	 * @return array{userId: int, isAutoStart: bool, periodKey: ?string, locationStatus: ?string}|null
+	 */
+	private function buildStartData(int $userId, ?string $autoStartPeriodKey, ?string $locationStatus): ?array
+	{
+		$isAutoStart = $autoStartPeriodKey !== null;
+		if (!$isAutoStart && $locationStatus === null)
+		{
+			return null;
+		}
+
+		return [
+			'userId' => $userId,
+			'isAutoStart' => $isAutoStart,
+			'periodKey' => $autoStartPeriodKey,
+			'locationStatus' => $locationStatus,
+		];
 	}
 
 	private function addStartWorkTimeTrigger(int $userId, int $recordId, ?\DateTime $workdayStart): ?StartResult

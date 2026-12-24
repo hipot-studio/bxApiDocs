@@ -133,11 +133,17 @@ class MessageTable extends DataManager
 
 	public static function getByExternalId(string $senderId, string $externalId, ?string $from = null)
 	{
+		$filter = [
+			'=SENDER_ID' => $senderId,
+			'=EXTERNAL_ID' => $externalId,
+		];
+		if ($from !== null)
+		{
+			$filter['=MESSAGE_FROM'] = $from;
+		}
+
 		return MessageTable::getList([
-			'filter' => [
-				'=SENDER_ID' => $senderId,
-				'=EXTERNAL_ID' => $externalId,
-			],
+			'filter' => $filter,
 			'limit' => 1
 		]);
 	}

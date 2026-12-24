@@ -96,6 +96,20 @@ class SmsEdnaru extends Sender\BaseConfigurable
 		return $this->registrar->getCallbackUrl();
 	}
 
+	/**
+	 * The old API registrar reports channel names rather than subject ids, so there is nothing to
+	 * re-register on that branch; the new API registrar owns the reset.
+	 */
+	public function resetCallback(): Result
+	{
+		if ($this->registrar instanceof SMS\Old\Registrar)
+		{
+			return new Result();
+		}
+
+		return $this->registrar->resetCallback();
+	}
+
 	public function isConfirmed(): bool
 	{
 		return $this->registrar->isConfirmed();
@@ -232,6 +246,16 @@ class SmsEdnaru extends Sender\BaseConfigurable
 			return;
 		}
 
+		// Without the portal address the channels cannot get the new callback URL; the migration waits for it.
+		try
+		{
+			$callbackUrl = $this->getCallbackUrl();
+		}
+		catch (\Bitrix\MessageService\Providers\CallbackAuth\HostNotConfiguredException)
+		{
+			return;
+		}
+
 		$channelListResult = $this->utils->getChannelList(Edna\Constants\ChannelType::SMS);
 
 		$subjectIdList = [];
@@ -241,7 +265,7 @@ class SmsEdnaru extends Sender\BaseConfigurable
 			{
 				$subjectIdList[] = $channel['subjectId'];
 				$this->utils->setCallback(
-					$this->getCallbackUrl(),
+					$callbackUrl,
 					[
 						Edna\Constants\CallbackType::MESSAGE_STATUS
 					],

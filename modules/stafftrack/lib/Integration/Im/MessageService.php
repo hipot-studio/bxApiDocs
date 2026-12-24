@@ -138,7 +138,7 @@ class MessageService
 
 	/**
 	 * @param string|null $dialogId
-	 * @return array|null[]
+	 * @return array
 	 * @throws LoaderException
 	 */
 	public function getDialogInfo(?string $dialogId): array
@@ -170,6 +170,7 @@ class MessageService
 				return $defaultResult;
 			}
 
+			// @phpstan-ignore argument.type (the PHPDoc of Im\User::getInstance() types the user id as null)
 			$dialogName = User::getInstance($dialogId)->getFullName(false);
 		}
 
@@ -207,8 +208,10 @@ class MessageService
 			];
 
 			\CIMDisk::UploadFileFromDisk(
+				// @phpstan-ignore argument.type (sendShiftStart() checks the chat first)
 				$this->chatId,
 				[$fileId],
+				// @phpstan-ignore argument.type (sendShiftStart() checks the message first)
 				$this->shiftDto->message,
 				$params
 			);
@@ -216,8 +219,10 @@ class MessageService
 		else
 		{
 			\CIMChat::AddMessage([
+				// @phpstan-ignore property.nonObject (sendShiftStart() sets the shift first)
 				'DIALOG_ID' => $this->shiftDto->dialogId,
 				'FROM_USER_ID' => $this->userId,
+				// @phpstan-ignore property.nonObject (sendShiftStart() sets the shift first)
 				'MESSAGE' => $this->shiftDto->message,
 			]);
 		}
@@ -279,7 +284,7 @@ class MessageService
 	{
 		$this->chatId = \Bitrix\Im\Dialog::getChatId($dialogId, $this->userId);
 
-		return $this->chatId;
+		return (bool)$this->chatId;
 	}
 
 
@@ -300,6 +305,7 @@ class MessageService
 	private function createShiftMessageConnection(int $messageId): void
 	{
 		ShiftMessageTable::add([
+			// @phpstan-ignore property.nonObject (sendShiftStart() sets the shift first)
 			'SHIFT_ID' => $this->shiftDto->id,
 			'MESSAGE_ID' => $messageId,
 		]);

@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\HttpResponse;
@@ -30,6 +31,25 @@ class CSocServAuth
 
 	public const OPENER_MODE = 'opener';
 	public const MOBILE_MODE = 'bx_mobile';
+	public const BEFORE_OAUTH_CALLBACK_EVENT = 'OnBeforeOAuthCallback';
+
+	public static function notifyBeforeOAuthCallback(string $serviceId): void
+	{
+		$state = $_REQUEST['state'] ?? null;
+		if (!is_string($state) || $state === '')
+		{
+			return;
+		}
+
+		$redirectUrl = StateService::getInstance()->getPayload($state)['redirect_url'] ?? null;
+		if (is_string($redirectUrl))
+		{
+			(new Event('socialservices', self::BEFORE_OAUTH_CALLBACK_EVENT, [
+				'serviceId' => $serviceId,
+				'redirectUrl' => $redirectUrl,
+			]))->send();
+		}
+	}
 
 	function __construct($userId = null)
 	{

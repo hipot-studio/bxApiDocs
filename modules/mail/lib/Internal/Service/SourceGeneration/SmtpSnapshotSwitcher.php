@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Internal\Service\SourceGeneration;
 
+use Bitrix\Mail\Helper\SmtpEndpointCapability;
 use Bitrix\Mail\Internal\Service\Mailbox\SettingsWriteCoordinator;
 use Bitrix\Mail\Internal\Service\SenderCacheCleaner;
 use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Mail\Internal\SenderTable;
-use Bitrix\Main\Mail\Sender;
 use Bitrix\Main\Result;
 
 class SmtpSnapshotSwitcher
@@ -63,7 +63,7 @@ class SmtpSnapshotSwitcher
 
 	protected function validateConnection(array &$smtp): Result
 	{
-		return Sender::prepareSmtpConfigForSender($smtp);
+		return SmtpEndpointCapability::prepareMailboxSmtpConfig($smtp);
 	}
 
 	/**
@@ -105,7 +105,7 @@ class SmtpSnapshotSwitcher
 		$options = is_array($sender['OPTIONS'] ?? null)
 			? $sender['OPTIONS']
 			: ['source' => 'mail.client.config'];
-		$options['smtp'] = $smtp;
+		$options = self::mergeSenderSmtpOptions($options, $smtp);
 		$storedOptions = SenderTable::getEntity()
 			->getField('OPTIONS')
 			->modifyValueBeforeSave($options, ['OPTIONS' => $options])
@@ -157,6 +157,22 @@ class SmtpSnapshotSwitcher
 			'oldEmail' => (string)$sender['EMAIL'],
 			'newEmail' => $email,
 		]]);
+	}
+
+	private static function mergeSenderSmtpOptions(array $options, array $smtp): array
+	{
+		$currentSmtp = $options['smtp'] ?? null;
+		$normalizedCurrent = is_array($currentSmtp) ? $currentSmtp : [];
+		$normalizedNew = $smtp;
+		ksort($normalizedCurrent);
+		ksort($normalizedNew);
+		$options['smtp'] = $smtp;
+		if (!is_array($currentSmtp) || $normalizedCurrent !== $normalizedNew)
+		{
+			$options['smtpGeneration'] = bin2hex(random_bytes(16));
+		}
+
+		return $options;
 	}
 
 	/** @param array{senderId: int, oldEmail: ?string, newEmail: string} $change */

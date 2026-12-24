@@ -2,15 +2,21 @@
 
 namespace Bitrix\TimemanMobile\Infrastructure\Controllers;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Timeman\V2\Infrastructure\Controller;
+use Bitrix\Timeman\V2\Public\Command\FullReport\AddCommand;
+use Bitrix\Timeman\V2\Public\Command\FullReport\SendCommand;
 use Bitrix\Timeman\V2\Public\Dto\FullReport\FullReport as FullReportDto;
 use Bitrix\Timeman\V2\Public\Dto\FullReport\UserReports;
 use Bitrix\Timeman\V2\Public\Dto\FullReport\UserReportsPage;
 use Bitrix\Timeman\V2\Public\Provider\FullReportProvider;
+use Bitrix\TimemanMobile\Infrastructure\Controllers\ActionFilters\IntranetOnlyFilter;
 use Bitrix\TimemanMobile\Infrastructure\Controllers\Trait\ReportSettingsPayloadTrait;
+use Bitrix\TimemanMobile\Internal\Integration\Timeman\FullReportAccess;
 use Bitrix\TimemanMobile\Internal\Integration\Timeman\FullReportMark;
 use Bitrix\TimemanMobile\Internal\Integration\Timeman\FullReportSend;
 
@@ -31,6 +37,18 @@ class FullReport extends Base
 		'B' => 'disapprove',
 		'N' => 'reject',
 	];
+
+	/**
+	 * The filter of the user type is not an attribute: on an action of configureActions() the engine rejects one
+	 * as "Configuration is multiple". As a default pre-filter it also covers the actions added later.
+	 */
+	protected function getDefaultPreFilters(): array
+	{
+		return [
+			...parent::getDefaultPreFilters(),
+			new IntranetOnlyFilter(),
+		];
+	}
 
 	/**
 	 * The client sends the payload as JSON, and only this filter unpacks such a body into action parameters.
@@ -56,6 +74,11 @@ class FullReport extends Base
 				],
 			],
 			'submit' => [
+				'+prefilters' => [
+					new ActionFilter\ContentType([ActionFilter\ContentType::JSON]),
+				],
+			],
+			'submitForPeriod' => [
 				'+prefilters' => [
 					new ActionFilter\ContentType([ActionFilter\ContentType::JSON]),
 				],
@@ -159,7 +182,10 @@ class FullReport extends Base
 
 		return [
 			'report' => $payload,
-			'settings' => $this->getReportSettingsPayload(),
+			'settings' => [
+				...$this->getReportSettingsPayload(),
+				'canSubmitForPeriod' => $this->canSubmitForPeriod(),
+			],
 		];
 	}
 
@@ -268,14 +294,19 @@ class FullReport extends Base
 	 * The report id is optional on purpose: the first send of a period has no saved report, and both the web
 	 * path and `timeman.V2.FullReport.submit` create the row in that case.
 	 *
+	 * The base is the marked up text the phone made the plain text of; without it the text is stored as sent.
+	 *
+	 * @return bool|array{id: int} the Boolean answer or the actual report ID on request
 	 * @ajaxAction timemanmobile.FullReport.submit
 	 */
 	public function submitAction(
 		int $reportId = 0,
 		string $reportText = '',
-	): bool
+		?string $baseReportText = null,
+		bool $withReportId = false,
+	): bool|array
 	{
-		$result = FullReportSend::send($reportId, $reportText);
+		$result = FullReportSend::send($reportId, $reportText, $baseReportText);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -283,7 +314,94 @@ class FullReport extends Base
 			return false;
 		}
 
-		return true;
+		return $withReportId ? ['id' => (int)$result->getData()['id']] : true;
+	}
+
+	/**
+	 * @ajaxAction timemanmobile.FullReport.submitForPeriod
+	 */
+	public function submitForPeriodAction(
+		#[PositiveNumber]
+		int $dateFrom,
+		#[PositiveNumber]
+		int $dateTo,
+		string $reportText = '',
+		?string $baseReportText = null,
+		int $reportId = 0,
+	): ?array
+	{
+		$userId = FullReportAccess::currentUserId();
+		if ($userId <= 0 || !FullReportAccess::isWorktimeToolAvailable())
+		{
+			$this->addError(new Error('Access denied.', 'ACCESS_DENIED'));
+
+			return null;
+		}
+
+		if (!$this->canSubmitForPeriod())
+		{
+			$this->addError(new Error('Sending a report for a fixed period is unavailable.'));
+
+			return null;
+		}
+
+		if ($reportId > 0)
+		{
+			$pool = Application::getInstance()->getConnectionPool();
+			$pool->useMasterOnly(true);
+			try
+			{
+				$report = (new FullReportProvider())->getByIdWithoutParticipants($reportId);
+			}
+			finally
+			{
+				$pool->useMasterOnly(false);
+			}
+			if ($report?->userId !== $userId)
+			{
+				$this->addError(new Error('Access denied.', 'ACCESS_DENIED'));
+
+				return null;
+			}
+		}
+		else
+		{
+			$draft = AddCommand::forReportPeriod($userId, $dateFrom, $dateTo)->run();
+			if (!$draft->isSuccess())
+			{
+				$this->addErrors($draft->getErrors());
+
+				return null;
+			}
+
+			$reportId = (int)($draft->getData()['id'] ?? 0);
+			if ($reportId <= 0)
+			{
+				$this->addError(new Error('Failed to retrieve draft ID.'));
+
+				return null;
+			}
+		}
+
+		$expectedPeriod = ['dateFrom' => $dateFrom, 'dateTo' => $dateTo];
+		$sent = $this->isAiReportsEnabledFor($userId)
+			? (new SendCommand($reportId, $userId, $reportText, $baseReportText, $expectedPeriod))->run()
+			: FullReportSend::send($reportId, $reportText, $baseReportText, $expectedPeriod);
+		if (!$sent->isSuccess())
+		{
+			$this->addErrors($sent->getErrors());
+
+			return null;
+		}
+
+		return ['id' => (int)$sent->getData()['id']];
+	}
+
+	private function canSubmitForPeriod(): bool
+	{
+		// Installed timeman versions before this change cannot validate the period at write time.
+		// @phpstan-ignore function.alreadyNarrowedType
+		return Loader::includeModule('timeman') && method_exists(AddCommand::class, 'forReportPeriod');
 	}
 
 	/**

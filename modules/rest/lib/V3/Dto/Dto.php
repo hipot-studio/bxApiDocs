@@ -268,12 +268,33 @@ abstract class Dto implements Arrayable
 					$field->setDynamicEnumProvider($attributeInstance->provider);
 				}
 
+				if ($attributeInstance instanceof Filterable && $attributeInstance->likeMaxLength !== null)
+				{
+					if (!$attributeInstance->like)
+					{
+						throw new SystemException(
+							'Property ' . $property->getName()
+							. ' cannot set likeMaxLength in #[Filterable] without like: true'
+						);
+					}
+
+					if ($attributeInstance->likeMaxLength < 1)
+					{
+						throw new SystemException(
+							'Property ' . $property->getName() . ' needs a positive likeMaxLength in #[Filterable]'
+						);
+					}
+				}
+
 				match ($attribute->getName())
 				{
 					Title::class => $field->setTitle($attributeInstance->value),
 					Description::class => $field->setDescription($attributeInstance->value),
 					Sortable::class => $field->setSortable(true),
-					Filterable::class => $field->setFilterable(true),
+					Filterable::class => $field
+						->setFilterable(true)
+						->setLikeFilterable($attributeInstance->like)
+						->setLikeMaxLength($attributeInstance->likeMaxLength ?? Filterable::LIKE_MAX_LENGTH),
 					Editable::class => $field->setEditableGroups($attributeInstance->groups),
 					ElementType::class => $field->setElementType($attributeInstance->type),
 					RelationToOne::class => call_user_func(function () use ($field, $attributeInstance, $property) {
@@ -287,6 +308,17 @@ abstract class Dto implements Arrayable
 					Required::class => $field->setRequiredGroups($attributeInstance->groups),
 					default => null,
 				};
+			}
+
+			if (
+				$field->isLikeFilterable()
+				&& ($propertyType !== 'string' || $field->getDynamicEnumProvider() !== null)
+			)
+			{
+				throw new SystemException(
+					'Property ' . $property->getName() . ' cannot enable like in #[Filterable]:'
+					. ' only a string property without #[DynamicEnum] supports it'
+				);
 			}
 
 			$fields[] = $field;

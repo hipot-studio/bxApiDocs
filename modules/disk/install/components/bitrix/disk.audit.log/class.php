@@ -10,7 +10,6 @@ use Bitrix\Disk\Internal\Entity\Audit\AuditTarget;
 use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
 use Bitrix\Disk\Internal\Service\Audit\AuditAccessService;
 use Bitrix\Disk\Internal\Service\Audit\AuditContextNameResolver;
-use Bitrix\Disk\Internal\Service\Audit\AuditPageInstanceTokenCodec;
 use Bitrix\Disk\Internal\Service\Audit\AuditQueryService;
 use Bitrix\Disk\Internal\Service\Audit\AuditSettingsEventFactory;
 use Bitrix\Disk\Internals\BaseComponent;
@@ -100,6 +99,7 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 		AuditTarget::TYPE_TRASHCAN => 'o-trashcan',
 		AuditTarget::TYPE_AUDIT_SETTINGS => 'o-settings',
 		AuditTarget::TYPE_AUDIT_LOG => 'o-login-history',
+		AuditTarget::TYPE_UPLOAD_QUEUE => 'o-upload',
 	];
 
 	/**
@@ -110,6 +110,8 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 		AuditTarget::TYPE_TRASHCAN,
 		AuditTarget::TYPE_AUDIT_SETTINGS,
 		AuditTarget::TYPE_AUDIT_LOG,
+		AuditTarget::TYPE_BULK_OPERATION,
+		AuditTarget::TYPE_UPLOAD_QUEUE,
 	];
 
 	/** Glyphs for initiators that are not a person and so have no avatar of their own. */
@@ -122,7 +124,6 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 		'list' => 'disk.Audit.list',
 		'get' => 'disk.Audit.get',
 		'getFilterOptions' => 'disk.Audit.getFilterOptions',
-		'recordPageOpened' => 'disk.Audit.recordPageOpened',
 		'getSettings' => 'disk.AuditSettings.get',
 		'updateSettings' => 'disk.AuditSettings.update',
 	];
@@ -177,7 +178,6 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 			'GRID_ID' => self::GRID_ID,
 			'FILTER_ID' => self::FILTER_ID,
 			'PAGE_URL' => SITE_DIR . 'disk/audit/',
-			'PAGE_INSTANCE_ID' => $this->issuePageInstanceId(),
 			'ENDPOINTS' => self::ENDPOINTS,
 			'HEADERS' => $this->getGridHeaders(),
 			'ROWS' => $this->formatRows($page->items, $this->isColumnShown($gridOptions, 'CONTEXT')),
@@ -208,13 +208,6 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 		{
 			return [];
 		}
-	}
-
-	private function issuePageInstanceId(): string
-	{
-		return (new AuditPageInstanceTokenCodec())->issue(
-			(int)Main\Engine\CurrentUser::get()->getId(),
-		);
 	}
 
 	private function createNavigation(Main\Grid\Options $gridOptions): Main\UI\PageNavigation
@@ -486,10 +479,15 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 						AuditEventCode::ObjectCopied->value,
 						AuditEventCode::ObjectRenamed->value,
 						AuditEventCode::ObjectMoved->value,
+						AuditEventCode::BulkCopied->value,
+						AuditEventCode::BulkMoved->value,
+						AuditEventCode::UploadQueued->value,
+						AuditEventCode::UploadFinished->value,
 					],
 					'TARGET_TYPE' => [
 						AuditTarget::TYPE_FILE,
 						AuditTarget::TYPE_FOLDER,
+						AuditTarget::TYPE_UPLOAD_QUEUE,
 					],
 				],
 			],
@@ -500,12 +498,16 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 						AuditEventCode::ObjectMarkedDeleted->value,
 						AuditEventCode::ObjectRestored->value,
 						AuditEventCode::ObjectPermanentlyDeleted->value,
+						AuditEventCode::BulkMarkedDeleted->value,
+						AuditEventCode::BulkRestored->value,
+						AuditEventCode::BulkPermanentlyDeleted->value,
 						AuditEventCode::TrashcanEmptied->value,
 					],
 					'TARGET_TYPE' => [
 						AuditTarget::TYPE_FILE,
 						AuditTarget::TYPE_FOLDER,
 						AuditTarget::TYPE_TRASHCAN,
+						AuditTarget::TYPE_BULK_OPERATION,
 					],
 				],
 			],
@@ -555,11 +557,9 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 						AuditSettingsEventFactory::EVENT_ENABLED,
 						AuditSettingsEventFactory::EVENT_DISABLED,
 						AuditSettingsEventFactory::EVENT_RETENTION_CHANGED,
-						AuditEventCode::AuditLogOpened->value,
 					],
 					'TARGET_TYPE' => [
 						AuditTarget::TYPE_AUDIT_SETTINGS,
-						AuditTarget::TYPE_AUDIT_LOG,
 					],
 				],
 			],
@@ -705,7 +705,7 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 						'INITIATOR' => $this->renderPersonCell(
 							$item,
 							$initiator,
-							$avatars[$item->initiatorId] ?? null,
+							$avatars[$item->initiatorPhotoId] ?? null,
 						),
 						'STORAGE' => $this->renderStorageCell($item),
 						'CONTEXT' => htmlspecialcharsbx($context),
@@ -731,48 +731,23 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 	/** @param AuditListItem[] $items */
 	private function loadInitiatorAvatars(array $items): array
 	{
-		$userIds = [];
-		foreach ($items as $item)
-		{
-			if (
-				in_array(
-					$item->initiatorType,
-					[AuditInitiator::TYPE_EMPLOYEE, AuditInitiator::TYPE_EXTERNAL_USER],
-					true,
-				)
-				&& preg_match('/^[0-9]+$/D', $item->initiatorId) === 1
-			)
-			{
-				$userIds[(int)$item->initiatorId] = true;
-			}
-		}
-
-		if ($userIds === [])
+		$photoIds = array_unique(array_filter(array_map(
+			static fn(AuditListItem $item): int => $item->initiatorPhotoId,
+			$items,
+		)));
+		if ($photoIds === [])
 		{
 			return [];
 		}
 
-		// Two queries for the whole page: the photo ids of the listed users, then their
-		// files in one batch, so a page of avatars is not a file lookup per person. A user
-		// without a picture of their own keeps the portal placeholder, the same avatar the
-		// product shows for them everywhere else.
-		// Photos are an extra to the page: a failing lookup leaves the marks, not a broken journal.
 		try
 		{
-			$photoIds = Main\UserTable::getList([
-				'select' => ['ID', 'PERSONAL_PHOTO'],
-				'filter' => ['@ID' => array_keys($userIds)],
-			])->fetchAll();
-			Avatar::preload(array_column($photoIds, 'PERSONAL_PHOTO'));
+			Avatar::preload($photoIds);
 
 			$avatars = [];
-			foreach ($photoIds as $row)
+			foreach ($photoIds as $photoId)
 			{
-				$avatars[(string)$row['ID']] = Avatar::getPerson(
-					(int)$row['PERSONAL_PHOTO'],
-					self::AVATAR_SIZE,
-					self::AVATAR_SIZE,
-				);
+				$avatars[$photoId] = Avatar::getPerson($photoId, self::AVATAR_SIZE, self::AVATAR_SIZE);
 			}
 		}
 		catch (\Throwable)
@@ -790,9 +765,17 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 			return '';
 		}
 
+		$escapedName = htmlspecialcharsbx($name);
+		$nameHtml = $item->initiatorProfileUrl === null
+			? '<span class="disk-audit-log__person-name">' . $escapedName . '</span>'
+			: '<a class="disk-audit-log__person-name" href="' . htmlspecialcharsbx($item->initiatorProfileUrl) . '"'
+				. ' target="_blank" rel="noopener noreferrer" data-slider-ignore-autobinding>'
+				. $escapedName . '</a>'
+		;
+
 		return '<span class="disk-audit-log__person">'
 			. $this->renderInitiatorMark($item, $name, $imageSource)
-			. '<span class="disk-audit-log__person-name">' . htmlspecialcharsbx($name) . '</span>'
+			. $nameHtml
 			. '</span>'
 		;
 	}

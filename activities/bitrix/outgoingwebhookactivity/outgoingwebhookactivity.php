@@ -155,14 +155,15 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements
 	/** Publish after the workflow state is saved. */
 	protected function publishRequest(array $request, string $eventId): void
 	{
+		$workflowId = $this->getWorkflowInstanceId();
 		Application::getInstance()->addBackgroundJob(
-			fn() => $this->queueRequest($request, $eventId),
+			fn() => $this->queueRequest($request, $eventId, $workflowId),
 			[],
 			Application::JOB_PRIORITY_LOW,
 		);
 	}
 
-	protected function queueRequest(array $request, string $eventId): void
+	protected function queueRequest(array $request, string $eventId, string $workflowId): void
 	{
 		try
 		{
@@ -170,7 +171,7 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements
 		}
 		catch (\Throwable $exception)
 		{
-			$this->reportQueueRefusal($eventId, '');
+			$this->reportQueueRefusal($workflowId, $eventId, '');
 			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 
 			return;
@@ -178,15 +179,15 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements
 
 		if (!static::isQueued($response))
 		{
-			$this->reportQueueRefusal($eventId, static::extractServerError($response));
+			$this->reportQueueRefusal($workflowId, $eventId, static::extractServerError($response));
 		}
 	}
 
-	protected function reportQueueRefusal(string $eventId, string $serverError): void
+	protected function reportQueueRefusal(string $workflowId, string $eventId, string $serverError): void
 	{
 		$errors = [];
 		\CBPDocument::SendExternalEvent(
-			$this->getWorkflowInstanceId(),
+			$workflowId,
 			$this->name,
 			[
 				'EVENT_ID' => $eventId,
@@ -613,6 +614,7 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements
 				'CustomType' => 'webhookParams',
 				'Required' => false,
 				'AllowSelection' => true,
+				'Sensitive' => true,
 				'Options' => [
 					'fieldName' => 'query_params',
 					'documentType' => $documentType,
@@ -631,6 +633,7 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements
 				'CustomType' => 'webhookParams',
 				'Required' => false,
 				'AllowSelection' => true,
+				'Sensitive' => true,
 				'Options' => [
 					'fieldName' => 'body_params',
 					'documentType' => $documentType,

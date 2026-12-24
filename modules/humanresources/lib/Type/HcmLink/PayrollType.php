@@ -48,7 +48,7 @@ enum PayrollType: int
 		return match ($this)
 		{
 			self::SALARY => 'РасчётныйЛисток',
-			self::VACATION => null,
+			self::VACATION => 'РасчётныйЛисток',
 		};
 	}
 }

@@ -7,6 +7,8 @@ namespace Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Vibeoffice\Clients\LegacyRecoveryClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Clients\RetainedRetirementClientInterface;
+use Bitrix\Disk\Document\Vibeoffice\Logging\DiagnosticContext;
+use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignatureStatus;
 use Bitrix\Disk\File;
@@ -78,17 +80,20 @@ final class StuckOriginalRecovery
 				$access = $binding === null ? null : SharedSessionScope::access($binding);
 				$checker = new SharedEditingAccess();
 				$retired = (int)$locked['EDIT_FENCE_STATE'] === 2;
-				if ((!$retired && ((int)$locked['CONFLICTED'] !== 0
+				if (!$retired && ((int)$locked['CONFLICTED'] !== 0
 					|| (int)$locked['EXPECTED_FILE_ID'] !== (int)$file->getFileId()
 					|| (int)$locked['EXPECTED_CONTENT_VERSION'] !== (int)$file->getGlobalContentVersion()
 					|| (string)$locked['EXPECTED_ETAG'] !== (string)$file->getEtag()))
-					|| $file->isLink() || $this->repository->retirementAuthority() !== $authority
+				{
+					return (new Result())->addError(new Error('The editing source changed.', OpenFailureCode::SOURCE_CHANGED));
+				}
+				if ($file->isLink() || $this->repository->retirementAuthority() !== $authority
 					|| !$access || $access['sourceType'] !== 'internal' || $access['actorUserId'] === null
 					|| (int)$binding['ACCESS_REVOKE_STATE'] !== 0 || !$checker->isCurrentVisitor($access)
 					|| !in_array($binding['STATUS'], [PlatformSessionTable::STATUS_PENDING,
 						PlatformSessionTable::STATUS_ACTIVE], true))
 				{
-					return (new Result())->addError(new Error('The editing source changed.', 'open_identity_mismatch'));
+					return (new Result())->addError(new Error('The original editing binding is unavailable.', 'open_identity_mismatch'));
 				}
 				if (!$retired && ($historical === null || !$this->repository->matchesTerminalPlacement($locked, $historical)))
 				{
@@ -110,10 +115,10 @@ final class StuckOriginalRecovery
 			if (!$checked->getData()['retired'])
 			{
 				$platform = $this->historicalPlatform($state, $historical, $authority, $client, $deadline, $check);
-				$confirmed = $this->confirmRetirement($client, $key, $deadline, $platform);
-				if ($confirmed !== true)
+				$deliveryIds = $this->confirmRetirement($client, $key, $deadline, $platform);
+				if (!is_array($deliveryIds))
 				{
-					if ($confirmed === null)
+					if ($deliveryIds === null)
 					{
 						return (new Result())->addError(new Error(
 							'Waiting for the retirement receipt.', OpenFailureCode::InProgress->value,
@@ -129,6 +134,15 @@ final class StuckOriginalRecovery
 				if (!$retired->isSuccess())
 				{
 					return $retired;
+				}
+				if ($retired->getData()['retired'])
+				{
+					LoggerProvider::get('disk.vibeoffice.state')->warning('vibeoffice state', [
+						'operation' => 'original_recovery',
+						'code' => 'original_retired',
+						'delivery_ids' => $deliveryIds,
+						'document_correlation_id' => DiagnosticContext::documentCorrelationId($key),
+					]);
 				}
 			}
 
@@ -223,13 +237,13 @@ final class StuckOriginalRecovery
 		return $pinned->isSuccess() ? $id : null;
 	}
 
-	/** Null means the request may have committed without a response. */
+	/** @return list<int>|false|null Null means the request may have committed without a response. */
 	private function confirmRetirement(
 		RetainedRetirementClientInterface $client,
 		string $key,
 		float $deadline,
 		?string $expectedPlatform,
-	): ?bool
+	): array|false|null
 	{
 		if (!SignatureStatus::isPlatformInstanceId($expectedPlatform))
 		{
@@ -246,9 +260,11 @@ final class StuckOriginalRecovery
 			return null;
 		}
 		$receipt = $answer->getData();
+		$deliveryIds = $receipt['delivery_ids'] ?? null;
+
 		return $answer->isSuccess() && $received === $expectedPlatform
 			&& ($receipt['host_doc_key'] ?? null) === $key
-			&& TerminalProof::validRetainedDeliveryIds($receipt['delivery_ids'] ?? null);
+			&& TerminalProof::validRetainedDeliveryIds($deliveryIds) ? $deliveryIds : false;
 	}
 
 	private function hasUnknownOutcome(Result $answer): bool

@@ -21,7 +21,7 @@ final class DatasetViewer
 	private \DateTimeZone $configTimezone;
 	private bool $restDiagnosticsMode = false;
 
-	public function __construct(Type $type, array $fields, array $settings)
+	public function __construct(Type $type, array $fields, array $settings, private readonly ?\Closure $sourceFactory = null)
 	{
 		$this->type = $type;
 		$this->fields = $fields;
@@ -284,7 +284,7 @@ final class DatasetViewer
 
 	private function getViewer(): Viewer\Viewer
 	{
-		$viewerBuilder = new Viewer\ViewerBuilder();
+		$viewerBuilder = new Viewer\ViewerBuilder($this->sourceFactory);
 		$viewerBuilder
 			->setType($this->type)
 			->setRestDiagnosticsMode($this->restDiagnosticsMode)

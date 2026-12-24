@@ -53,6 +53,12 @@ class Money extends UserFieldBase
 	protected static function formatValuePrintable(FieldType $fieldType, $value)
 	{
 		$formatted = parent::formatValuePrintable($fieldType, $value);
+
+		if ($formatted === '')
+		{
+			return self::formatAmountWithoutCurrency($value) ?? '';
+		}
+
 		$formatted = str_replace('&nbsp;', ' ', $formatted);
 		$formatted = preg_replace_callback(
 			'/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i',
@@ -65,6 +71,25 @@ class Money extends UserFieldBase
 		);
 
 		return $formatted;
+	}
+
+	public static function formatAmountWithoutCurrency(mixed $value): ?string
+	{
+		if (is_float($value))
+		{
+			$encoded = json_encode($value, JSON_PRESERVE_ZERO_FRACTION);
+
+			return is_string($encoded) ? $encoded : null;
+		}
+
+		if (!is_string($value) && !is_int($value))
+		{
+			return null;
+		}
+
+		$amount = (string)$value;
+
+		return preg_match('/^-?[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$/D', $amount) === 1 ? $amount : null;
 	}
 
 	private static function getDefaultCurrencyId()

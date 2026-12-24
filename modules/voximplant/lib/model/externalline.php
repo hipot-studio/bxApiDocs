@@ -100,6 +100,11 @@ class ExternalLineTable extends Base
 	{
 		$result = new Entity\EventResult();
 		$data = $event->getParameter("fields");
+		if (!array_key_exists("NUMBER", $data))
+		{
+			return $result;
+		}
+
 		$phoneNumber = $data["NUMBER"];
 
 		$result->modifyFields([

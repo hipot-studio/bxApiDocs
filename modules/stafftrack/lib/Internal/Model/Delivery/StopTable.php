@@ -53,16 +53,17 @@ class StopTable extends DataManager
 			(new IntegerField('DEAL_ID'))
 				->configureRequired(true)
 			,
+			// Empty when the deal has neither a company nor a contact.
 			(new StringField('CLIENT_TYPE'))
-				->configureRequired(true)
 				->configureSize(16)
+				->configureDefaultValue('')
 			,
 			(new IntegerField('CLIENT_ID'))
 				->configureRequired(true)
 			,
 			(new StringField('ADDRESS'))
-				->configureRequired(true)
 				->configureSize(500)
+				->configureDefaultValue('')
 			,
 			// NULL when the address was not found on the map.
 			(new FloatField('LATITUDE'))
@@ -102,6 +103,55 @@ class StopTable extends DataManager
 				->configureRequired(true)
 				->configureSize(16)
 				->configureDefaultValue('none')
+			,
+			(new IntegerField('VISIT_ID'))
+				->configureNullable()
+			,
+			(new StringField('COMMENT'))
+				->configureSize(1000)
+				->configureNullable()
+			,
+			(new IntegerField('SORT'))
+				->configureNullable()
+			,
+			(new StringField('DELIVERY_STATUS'))
+				->configureSize(16)
+				->configureNullable()
+			,
+			(new IntegerField('ISSUED_NUMBER'))
+				->configureNullable()
+			,
+			(new StringField('SHEET_MARK'))
+				->configureSize(16)
+				->configureNullable()
+			,
+			// manual or route; a SORT without it is a manual place.
+			(new StringField('SORT_SOURCE'))
+				->configureSize(16)
+				->configureNullable()
+			,
+			(new IntegerField('REASON_VALUE'))
+				->configureNullable()
+			,
+			// The user who gave the stop its driver by hand or by a distribution; NULL without a driver.
+			(new IntegerField('DRIVER_SET_BY'))
+				->configureNullable()
+			,
+			// Minutes spent at the stop; NULL takes the value of the portal.
+			(new IntegerField('SERVICE_MINUTES'))
+				->configureNullable()
+			,
+			// Seconds from midnight, fixed when the stop is issued.
+			(new IntegerField('PLAN_ARRIVAL'))
+				->configureNullable()
+			,
+			(new IntegerField('PLAN_DEPARTURE'))
+				->configureNullable()
+			,
+			// R: the plan counts the roads, S: the straight line.
+			(new StringField('PLAN_SOURCE'))
+				->configureSize(1)
+				->configureNullable()
 			,
 		];
 	}

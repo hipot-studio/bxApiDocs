@@ -34,6 +34,16 @@ final class ProcessStarterStacker
 		return $this;
 	}
 
+	public function setSystemParameters(array $values): self
+	{
+		foreach ($this->starters as $starter)
+		{
+			$starter->setSystemParameters($values);
+		}
+
+		return $this;
+	}
+
 	public function setUser(int $userId): self
 	{
 		foreach ($this->starters as $starter)

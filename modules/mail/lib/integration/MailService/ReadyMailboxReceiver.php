@@ -7,6 +7,7 @@ namespace Bitrix\Mail\Integration\MailService;
 use Bitrix\Mail\Helper\Enum\MailboxStatus;
 use Bitrix\Mail\Internal\Service\SourceGeneration\ConnectionSnapshot;
 use Bitrix\Mail\Internal\Service\SourceGeneration\ConnectionSnapshotValidator;
+use Bitrix\Mail\Internal\Service\SourceGeneration\IssuedOwner;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationService;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationStage;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationMetrics;
@@ -136,6 +137,9 @@ final class ReadyMailboxReceiver
 			$operationId,
 			$snapshot,
 			trim($readyMailbox->migratorService()),
+			$readyMailbox->isIssuedOwnerStated()
+				? IssuedOwner::of($readyMailbox->issuedOwner())
+				: IssuedOwner::notStated(),
 		);
 		if (!$result->isSuccess())
 		{

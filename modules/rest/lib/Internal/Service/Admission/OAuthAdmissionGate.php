@@ -20,13 +20,18 @@ final class OAuthAdmissionGate extends BaseAdmissionGate
 
 	protected function getDenialStrategies(): iterable
 	{
-		yield new InactiveRulesStrategy();
-		yield new AlwaysAvailableMethodStrategy(\CRestServer::instance()?->getMethod());
+		yield AdmissionCheck::InactiveRules => new InactiveRulesStrategy();
+		yield AdmissionCheck::AlwaysAvailableMethod => new AlwaysAvailableMethodStrategy(
+			\CRestServer::instance()?->getMethod(),
+		);
 
 		$tariffAccessService = ServiceContainer::getInstance()->getVibePlusTariffAccessService();
 
-		yield new TariffStrategy($this->clientId, $tariffAccessService);
-		yield new MarketSubscriptionStrategy($this->clientId, $tariffAccessService);
+		yield AdmissionCheck::Tariff => new TariffStrategy($this->clientId, $tariffAccessService);
+		yield AdmissionCheck::MarketSubscription => new MarketSubscriptionStrategy(
+			$this->clientId,
+			$tariffAccessService,
+		);
 	}
 
 	protected function getGrantingStrategies(): iterable

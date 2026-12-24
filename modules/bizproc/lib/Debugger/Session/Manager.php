@@ -239,12 +239,17 @@ class Manager
 
 	private static function isAvailable(array $documentType): bool
 	{
-		//todo: temporary
+		if ($documentType[0] !== 'crm')
+		{
+			return false;
+		}
+		if ($documentType[2] === 'DEAL')
+		{
+			return true;
+		}
 
-		return (
-			$documentType[0] === 'crm'
-			&& $documentType[2] === 'DEAL'
-		);
+		return $documentType[2] === 'LEAD'
+			&& !empty(\CBPRuntime::getRuntime()->getDocumentService()->getDocumentCategories($documentType));
 	}
 
 	private static function setActiveSession(?Session $activeSession)

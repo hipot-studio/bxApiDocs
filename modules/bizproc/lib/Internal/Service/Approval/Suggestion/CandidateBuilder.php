@@ -25,6 +25,11 @@ use Bitrix\Bizproc\Internal\Service\Approval\Suggestion\Dto\Evidence;
  * The engine is not asked about a value fewer decisions of either outcome carry than a basis needs: the
  * decisions an equality matches are among those carrying the value, so such a value never makes a
  * candidate. What is left is asked about within {@see self::MAX_CONDITIONS}, the most promising first.
+ *
+ * A number gives no thresholds when they would say nothing of the decision: on a field that identifies
+ * a record {@see self::isIdentifierField()}, and on a field that grows or falls together with the time
+ * the decisions were taken {@see self::followsTime()}, where a threshold only parts the old decisions
+ * from the new ones.
  */
 class CandidateBuilder
 {
@@ -33,6 +38,12 @@ class CandidateBuilder
 	public const MAX_CANDIDATES = 50;
 	/** the most proposals the engine is asked about, each over every decision */
 	public const MAX_CONDITIONS = 1000;
+	/** the fewest distinct moments of decision a field is tested to follow time on */
+	public const MIN_TREND_MOMENTS = 10;
+	/** the fewest pairs of decisions differing both in time and in value a field is tested on */
+	public const MIN_TREND_PAIRS = 45;
+	/** the largest share of those pairs going against the trend a field still follows time with */
+	public const MAX_TREND_EXCEPTION_SHARE = 0.05;
 
 	private const CATEGORICAL_TYPES = [
 		FieldType::SELECT,
@@ -49,6 +60,14 @@ class CandidateBuilder
 	public function __construct(?ConditionEvaluator $evaluator = null)
 	{
 		$this->evaluator = $evaluator ?? new ConditionEvaluator();
+	}
+
+	/**
+	 * Whether the field identifies a record by its code: "ID", or a code ending in "_ID" or ".ID".
+	 */
+	public static function isIdentifierField(string $field): bool
+	{
+		return preg_match('/(?:^|[._])ID$/i', $field) === 1;
 	}
 
 	/**
@@ -91,8 +110,10 @@ class CandidateBuilder
 
 			$proposed = match ($this->kindOf($field))
 			{
-				'categorical' => $this->categoricalConditions($id, $evidence),
-				'numeric' => $this->numericConditions($id, $evidence),
+				'categorical' => $this->isTextOfNumbers($field, $evidence)
+					? [...$this->categoricalConditions($id, $evidence), ...$this->numericConditions($id, $evidence)]
+					: $this->categoricalConditions($id, $evidence),
+				'numeric' => self::isIdentifierField($id) ? [] : $this->numericConditions($id, $evidence),
 				default => [],
 			};
 
@@ -130,6 +151,40 @@ class CandidateBuilder
 		}
 
 		return null;
+	}
+
+	/**
+	 * Whether a single text field holds a number in every decision that carries it - the amount of a deal
+	 * is declared as a string - and so proposes the thresholds of a number besides its equalities.
+	 *
+	 * @param Evidence[] $evidence
+	 */
+	private function isTextOfNumbers(array $field, array $evidence): bool
+	{
+		$id = (string)($field['id'] ?? '');
+		if (($field['type'] ?? '') !== FieldType::STRING || !empty($field['multiple']) || self::isIdentifierField($id))
+		{
+			return false;
+		}
+
+		$carried = false;
+		foreach ($evidence as $decision)
+		{
+			$raw = $decision->document[$id] ?? null;
+			if (\CBPHelper::isEmptyValue($raw))
+			{
+				continue;
+			}
+
+			if (!is_scalar($raw) || is_bool($raw) || !is_numeric($raw))
+			{
+				return false;
+			}
+
+			$carried = true;
+		}
+
+		return $carried;
 	}
 
 	/**
@@ -274,7 +329,8 @@ class CandidateBuilder
 	/**
 	 * A threshold from below covers the longest run of the smallest values decided the same way, and one
 	 * from above the same run of the largest. A run stops short of a value the other outcome shares, so
-	 * that an equal amount of the other side is not taken in by the threshold.
+	 * that an equal amount of the other side is not taken in by the threshold. A field that follows the time
+	 * of the decisions gives none {@see self::followsTime()}.
 	 *
 	 * @param Evidence[] $evidence
 	 * @return array<int, array{condition: Condition, promise: int}>
@@ -287,11 +343,16 @@ class CandidateBuilder
 			$raw = $decision->document[$field] ?? null;
 			if (is_scalar($raw) && !is_bool($raw) && is_numeric($raw))
 			{
-				$points[] = ['number' => (float)$raw, 'value' => trim((string)$raw), 'approve' => $decision->approve];
+				$points[] = [
+					'number' => (float)$raw,
+					'value' => trim((string)$raw),
+					'approve' => $decision->approve,
+					'time' => $decision->decidedAt?->getTimestamp(),
+				];
 			}
 		}
 
-		if (!$points)
+		if (!$points || $this->followsTime($points))
 		{
 			return [];
 		}
@@ -327,7 +388,56 @@ class CandidateBuilder
 	}
 
 	/**
-	 * @param array<int, array{number: float, value: string, approve: bool}> $points
+	 * Whether the values grow or fall together with the time of the decisions: over enough moments and
+	 * enough pairs of decisions differing both in time and in value, almost every such pair is ordered
+	 * by value the same way, or the opposite way, as by time.
+	 *
+	 * @param array<int, array{number: float, time: ?int}> $points
+	 */
+	private function followsTime(array $points): bool
+	{
+		$timed = array_values(array_filter($points, static fn(array $point): bool => $point['time'] !== null));
+		if (count(array_unique(array_column($timed, 'time'))) < self::MIN_TREND_MOMENTS)
+		{
+			return false;
+		}
+
+		$concordant = 0;
+		$discordant = 0;
+		$count = count($timed);
+		for ($i = 0; $i < $count; $i++)
+		{
+			for ($j = $i + 1; $j < $count; $j++)
+			{
+				$time = $timed[$i]['time'] <=> $timed[$j]['time'];
+				$number = $timed[$i]['number'] <=> $timed[$j]['number'];
+				if ($time === 0 || $number === 0)
+				{
+					continue;
+				}
+
+				if ($time === $number)
+				{
+					$concordant++;
+				}
+				else
+				{
+					$discordant++;
+				}
+			}
+		}
+
+		$pairs = $concordant + $discordant;
+		if ($pairs < self::MIN_TREND_PAIRS)
+		{
+			return false;
+		}
+
+		return min($concordant, $discordant) / $pairs <= self::MAX_TREND_EXCEPTION_SHARE;
+	}
+
+	/**
+	 * @param array<int, array{number: float, value: string, approve: bool, time: ?int}> $points
 	 * @return int the length of the leading run of one outcome that no point outside it shares a value with
 	 */
 	private function homogeneousRun(array $points): int

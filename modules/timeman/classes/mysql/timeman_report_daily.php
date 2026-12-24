@@ -137,7 +137,7 @@ FROM
 				$cnt = $dbRes->SelectedRowsCount();
 			}
 
-			$dbRes = new CDBResult();
+			$dbRes = new CTimeManReportDailyDBResult();
 
 			$dbRes->SetUserFields($USER_FIELD_MANAGER->GetUserFields("USER"));
 			$dbRes->NavQuery($strSql, $cnt, $arNavStartParams);
@@ -147,7 +147,7 @@ FROM
 			if (is_array($arNavStartParams) && intval($arNavStartParams["nTopCount"]) > 0)
 				$strSql .= "LIMIT ".$arNavStartParams["nTopCount"];
 
-			$dbRes = $DB->Query($strSql);
+			$dbRes = new CTimeManReportDailyDBResult($DB->Query($strSql));
 			$dbRes->SetUserFields($USER_FIELD_MANAGER->GetUserFields("USER"));
 		}
 

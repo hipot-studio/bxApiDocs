@@ -77,6 +77,13 @@ final class ManagedAgentResourceRegistry
 	public const LOCK_TIMEOUT_SECONDS = 10;
 
 	/**
+	 * The lock taken up front inside a transaction - the one of a template save - is never awaited: that
+	 * transaction may already hold the row of the template the orchestrator waits for under this very lock.
+	 * Outside a transaction no row is held, so the lock is awaited for {@see self::LOCK_TIMEOUT_SECONDS}.
+	 */
+	private const TEMPLATE_LOCK_TIMEOUT_SECONDS = 0;
+
+	/**
 	 * Workflow parameter that carries the one time marker of the current enabling operation.
 	 *
 	 * The marker is issued internally, is never accepted from a public DTO and is removed from the parameters
@@ -186,6 +193,12 @@ final class ManagedAgentResourceRegistry
 	private array $heldLocks = [];
 
 	/**
+	 * @var array<string, true> identity hash => the lock taken up front was busy and the next registration of
+	 * that identity answers the conflict without waiting for it again
+	 */
+	private array $busyIdentities = [];
+
+	/**
 	 * @var array<string, list<string>> identity hash => markers issued by the operation and not consumed yet
 	 */
 	private array $startMarkers = [];
@@ -263,9 +276,10 @@ final class ManagedAgentResourceRegistry
 	 * Unlike {@see self::enterOperation()} this opens no operation scope: the barrier of an enabling instance
 	 * keeps refusing a producer that does not belong to the operation of the orchestrator. Answers the identity
 	 * the lock was taken for, or null when there is nothing to lock, when the request holds the lock already, or
-	 * when the lock could not be taken - the registration of the resource then answers the conflict on its own,
-	 * exactly as it does without this call. {@see self::releaseTemplateLock()} belongs to the finally block of
-	 * the caller.
+	 * when the lock could not be taken. Inside a transaction the lock is not awaited, outside one it is awaited
+	 * the usual way. A busy one is remembered for the identity, and the next registration of that identity
+	 * answers the conflict at once instead of waiting for the lock while the transaction of the caller holds its
+	 * rows. {@see self::releaseTemplateLock()} belongs to the finally block of the caller.
 	 */
 	public function acquireTemplateLock(int $templateId): ?ManagedAgentIdentity
 	{
@@ -295,12 +309,18 @@ final class ManagedAgentResourceRegistry
 			$primary = Application::getConnection();
 			$connection = (new IdentityLockConnectionFactory())->create($primary);
 			$owned = $connection !== $primary;
-			$acquired = $connection->lock(self::buildLockName($identity), self::LOCK_TIMEOUT_SECONDS);
+			// A driver that cannot tell whether a transaction is open is taken as being inside one.
+			$inTransaction = !method_exists($primary, 'isTransactionActive') || $primary->isTransactionActive();
+			$timeout = $inTransaction ? self::TEMPLATE_LOCK_TIMEOUT_SECONDS : self::LOCK_TIMEOUT_SECONDS;
+			$acquired = $connection->lock(self::buildLockName($identity), $timeout);
 			if (!$acquired)
 			{
+				$this->busyIdentities[$hash] = true;
+
 				return null;
 			}
 
+			unset($this->busyIdentities[$hash]);
 			$this->heldLocks[$hash] = [
 				'connection' => $connection,
 				'owned' => $owned,
@@ -589,6 +609,13 @@ final class ManagedAgentResourceRegistry
 		$lockName = self::buildLockName($identity);
 		$hash = $identity->getHash();
 		$lockHeldOutside = isset($this->heldOperations[$hash]) || isset($this->heldLocks[$hash]);
+		if (!$lockHeldOutside && isset($this->busyIdentities[$hash]))
+		{
+			unset($this->busyIdentities[$hash]);
+
+			return self::fail(self::ERROR_LOCK_CONFLICT);
+		}
+
 		$connection = null;
 		$owned = false;
 		$acquired = false;

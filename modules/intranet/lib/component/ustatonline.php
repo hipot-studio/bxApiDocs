@@ -10,7 +10,7 @@ namespace Bitrix\Intranet\Component;
 use Bitrix\Intranet\Service\ServiceContainer;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ErrorCollection;
-use Bitrix\Main\Config\Option;
+use Bitrix\Main\Application;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Intranet\Integration\Timeman\Worktime;
@@ -20,6 +20,10 @@ use Bitrix\Main\Entity;
 
 class UstatOnline extends \CBitrixComponent implements \Bitrix\Main\Engine\Contract\Controllerable, \Bitrix\Main\Errorable
 {
+	private const ONLINE_USERS_CACHE_TTL = 86400;
+	private const ONLINE_USERS_CACHE_ID = 'intranet_ustat_online_users';
+	private const ONLINE_USERS_CACHE_TABLE_ID = 'intranet_ustat_online';
+
 	protected $errorCollection;
 
 	public function __construct($component = null)
@@ -451,13 +455,14 @@ class UstatOnline extends \CBitrixComponent implements \Bitrix\Main\Engine\Contr
 		$currentDate = new Date;
 		$currentDate = $currentDate->getTimestamp();
 
-		$option = Option::get('intranet', 'ustat_online_users', '');
+		$cache = Application::getInstance()->getManagedCache();
+		$cache->read(self::ONLINE_USERS_CACHE_TTL, self::ONLINE_USERS_CACHE_ID, self::ONLINE_USERS_CACHE_TABLE_ID);
+		$data = $cache->get(self::ONLINE_USERS_CACHE_ID);
 		$isChanged = false;
-		if (!empty($option))
+		if (is_array($data))
 		{
-			$data = unserialize($option, ["allowed_classes" => false]);
 			$newValue = $data;
-			$optionDate = is_numeric($data["date"]) ? $data["date"] : 0;
+			$optionDate = is_numeric($data["date"] ?? null) ? $data["date"] : 0;
 
 			if ($currentDate > $optionDate)
 			{
@@ -469,7 +474,7 @@ class UstatOnline extends \CBitrixComponent implements \Bitrix\Main\Engine\Contr
 			}
 			else
 			{
-				$diffAr = array_diff($data["userIds"], $this->arResult['ONLINE_USERS_ID']);
+				$diffAr = array_diff($this->arResult['ONLINE_USERS_ID'], $data["userIds"]);
 				if (count($diffAr) > 0)
 				{
 					$isChanged = true;
@@ -488,7 +493,7 @@ class UstatOnline extends \CBitrixComponent implements \Bitrix\Main\Engine\Contr
 
 		if ($isChanged)
 		{
-			Option::set('intranet', 'ustat_online_users', serialize($newValue));
+			$cache->set(self::ONLINE_USERS_CACHE_ID, $newValue);
 		}
 
 		$this->arResult["MAX_ONLINE_USER_COUNT_TODAY"] = count($newValue["userIds"]);

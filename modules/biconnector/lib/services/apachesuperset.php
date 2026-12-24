@@ -312,7 +312,7 @@ class ApacheSuperset extends MicrosoftPowerBI
 		{
 			foreach ($queryResult as $item)
 			{
-				echo $item;
+				$this->printResponseChunk((string)$item);
 				$size += strlen((string)$item);
 
 				if (++$rowsSinceCheck >= self::ABORT_CHECK_ROW_INTERVAL)
@@ -336,7 +336,7 @@ class ApacheSuperset extends MicrosoftPowerBI
 				if (!$firstLinePrinted)
 				{
 					$output = "[\n" . Json::encode($fields, JSON_UNESCAPED_UNICODE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 					$size += strlen($output);
 					$firstLinePrinted = true;
 				}
@@ -373,7 +373,7 @@ class ApacheSuperset extends MicrosoftPowerBI
 					}
 
 					$output = ',' . Json::encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 					$size += strlen($output);
 
 					$count++;
@@ -411,7 +411,7 @@ class ApacheSuperset extends MicrosoftPowerBI
 				if (!$firstLinePrinted)
 				{
 					$output = "[\n" . Json::encode($fields, JSON_UNESCAPED_UNICODE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 					$size += strlen($output);
 				}
 
@@ -432,13 +432,13 @@ class ApacheSuperset extends MicrosoftPowerBI
 					];
 
 					$output = ',' . Json::encode($errorRow, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 
 					$isOverLimit = true;
 				}
 
 				$output = ']';
-				echo $output;
+				$this->printResponseChunk($output);
 				$size += strlen($output);
 			}
 		}

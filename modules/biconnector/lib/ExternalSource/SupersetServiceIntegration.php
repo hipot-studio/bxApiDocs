@@ -7,6 +7,7 @@ use Bitrix\BIConnector;
 final class SupersetServiceIntegration
 {
 	private static ?array $tableList = null;
+	private static ?array $tableRows = null;
 
 	/**
 	 * Returns the codes of every table the service knows, as of this request.
@@ -24,21 +25,43 @@ final class SupersetServiceIntegration
 			return self::$tableList;
 		}
 
-		$manager = BIConnector\Manager::getInstance();
-		$service = new BIConnector\Services\ApacheSuperset($manager);
-
-		$tableList = $service->getTableList();
-		if (empty($tableList))
+		$tableRows = self::getTableRows();
+		if ($tableRows === [])
 		{
-			// An empty answer is what a service that did not answer looks like, and it is indistinguishable
-			// from a portal with no tables. It is not memoized: within the same hit the next caller gets
-			// a fresh attempt instead of the failure of the first one.
 			return [];
 		}
 
-		self::$tableList = array_map(static fn ($table) => current($table), $tableList);
+		self::$tableList = array_map(static fn ($table) => current($table), $tableRows);
 
 		return self::$tableList;
+	}
+
+	/**
+	 * Returns the rows of the catalog as the service gives them: the code of the table first, its name next.
+	 *
+	 * The same build of the catalog as getTableList(), so a caller that needs the names does not build it again.
+	 */
+	public static function getTableRows(): array
+	{
+		if (self::$tableRows !== null)
+		{
+			return self::$tableRows;
+		}
+
+		$tableRows = BIConnector\Manager::getInstance()->getSupersetService()->getTableList();
+		if (empty($tableRows))
+		{
+			// An empty answer is what a service that did not answer looks like, and it is indistinguishable
+			// from a portal with no tables. It is not memoized, the service with its connectors neither: within
+			// the same hit the next caller gets a fresh attempt instead of the failure of the first one.
+			BIConnector\Manager::getInstance()->forgetSupersetService();
+
+			return [];
+		}
+
+		self::$tableRows = $tableRows;
+
+		return self::$tableRows;
 	}
 
 	/**
@@ -51,5 +74,7 @@ final class SupersetServiceIntegration
 	public static function clearCache(): void
 	{
 		self::$tableList = null;
+		self::$tableRows = null;
+		BIConnector\Manager::getInstance()->forgetSupersetService();
 	}
 }

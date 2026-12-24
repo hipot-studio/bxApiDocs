@@ -15,6 +15,7 @@ class WorkReportService extends BaseService
 
 		// Mixed-version stands: a timeman build without this class or method degrades to "no report"
 		// instead of a fatal inside the mobile tabs hook, so the check runs by class name before new.
+		// @phpstan-ignore function.alreadyNarrowedType (the timeman of the portal may predate the method)
 		if (!method_exists(FullReportProvider::class, 'getReportToSend'))
 		{
 			return false;

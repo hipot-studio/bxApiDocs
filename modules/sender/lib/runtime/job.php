@@ -54,16 +54,26 @@ abstract class Job
 			return;
 		}
 
-		$agent = new \CAgent();
-		$agent->AddAgent(
-			$agentName,
-			"sender",
-			"N",
-			(int) $interval,
-			null,
-			"Y",
-			(string) $nextDateExec
-		);
+		// the date must reach b_agent as server time: with time zones on, the string
+		// cast and the insert shift it by user offsets taken for different moments
+		\CTimeZone::Disable();
+		try
+		{
+			$agent = new \CAgent();
+			$agent->AddAgent(
+				$agentName,
+				"sender",
+				"N",
+				(int) $interval,
+				null,
+				"Y",
+				(string) $nextDateExec
+			);
+		}
+		finally
+		{
+			\CTimeZone::Enable();
+		}
 	}
 
 	protected function removeAgent($agentName)

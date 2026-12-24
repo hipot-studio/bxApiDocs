@@ -8,6 +8,7 @@ use Bitrix\Main\Result;
 use Bitrix\MessageService\Providers\Constants\InternalOption;
 use Bitrix\MessageService\Providers\Edna\EdnaRu;
 use Bitrix\MessageService\Providers;
+use Bitrix\MessageService\Providers\CallbackAuth;
 use Bitrix\MessageService\Providers\Edna;
 use Bitrix\MessageService\Sender\Traits\RussianProvider;
 
@@ -64,10 +65,21 @@ abstract class Registrar extends Providers\Base\Registrar implements Providers\S
 			return (new Result())->addError(new Error(Loc::getMessage('MESSAGESERVICE_EDNARU_INACTIVE_CHANNEL_ERROR')));
 		}
 
+		try
+		{
+			$callbackUrl = $this->getCallbackUrl();
+		}
+		catch (CallbackAuth\HostNotConfiguredException $exception)
+		{
+			$this->optionManager->clearOptions();
+
+			return (new Result())->addError(new Error($exception->getMessage()));
+		}
+
 		foreach ($subjectIdList as $subjectId)
 		{
 			$setCallbackResult = $this->utils->setCallback(
-				$this->getCallbackUrl(),
+				$callbackUrl,
 				$this->getCallbackTypeList(),
 				$subjectId
 			);
@@ -134,41 +146,90 @@ abstract class Registrar extends Providers\Base\Registrar implements Providers\S
 
 		$fields = $this->getOwnerInfo();
 
-		$subjectIdList = [];
-		foreach (explode(';', (string)$fields[InternalOption::SENDER_ID][0]) as $senderId)
-		{
-			$senderId = trim($senderId);
-			if ($senderId !== '')
-			{
-				$subjectIdList[] = (int)$senderId;
-			}
-		}
+		// A channel disabled on the provider side stays in the saved list, and it must not keep the
+		// active ones on the old callback URL: every saved channel is matched against the active list.
+		$activeChannelResult = $this->utils->getActiveChannelList($this->channelType);
+		$activeSubjectIdList = $activeChannelResult->isSuccess()
+			? array_map(
+				static fn(array $channel): int => (int)$channel['subjectId'],
+				$activeChannelResult->getData()
+			)
+			: []
+		;
+		$subjectIdList = array_values(array_intersect(
+			$this->normalizeSubjectIdList($fields[InternalOption::SENDER_ID] ?? []),
+			$activeSubjectIdList
+		));
 
-		if (!$this->utils->checkActiveChannelBySubjectIdList($subjectIdList, $this->channelType))
+		if (empty($subjectIdList))
 		{
 			return (new Result())->addError(new Error(Loc::getMessage('MESSAGESERVICE_EDNARU_INACTIVE_CHANNEL_ERROR')));
 		}
 
+		try
+		{
+			$callbackUrl = $this->getCallbackUrl();
+		}
+		catch (CallbackAuth\HostNotConfiguredException $exception)
+		{
+			return (new Result())->addError(new Error($exception->getMessage()));
+		}
+
+		$result = new Result();
 		foreach ($subjectIdList as $subjectId)
 		{
 			$setCallbackResult = $this->utils->setCallback(
-				$this->getCallbackUrl(),
+				$callbackUrl,
 				$this->getCallbackTypeList(),
 				$subjectId
 			);
 			if (!$setCallbackResult->isSuccess())
 			{
 				$errorData = $setCallbackResult->getData();
-
-				if (isset($errorData['detail']))
+				$errorMessage = (string)($errorData['detail'] ?? '');
+				if ($errorMessage === '')
 				{
-					return (new Result())->addError(new Error($errorData['detail']));
+					$errorMessage = implode('; ', $setCallbackResult->getErrorMessages());
 				}
-
-				return $setCallbackResult;
+				$result->addError(new Error($errorMessage !== '' ? $errorMessage : 'Callback registration failed'));
 			}
 		}
 
-		return new Result();
+		return $result;
+	}
+
+	/**
+	 * The saved subject ids are an int array in the current format and a ";"-separated string in
+	 * the legacy one; both are read so no saved channel is skipped by the re-registration.
+	 *
+	 * @return int[]
+	 */
+	private function normalizeSubjectIdList($subjectIdValue): array
+	{
+		if (is_array($subjectIdValue))
+		{
+			$subjectIdList = [];
+			foreach ($subjectIdValue as $subjectId)
+			{
+				if (is_numeric($subjectId) && (int)$subjectId > 0)
+				{
+					$subjectIdList[] = (int)$subjectId;
+				}
+			}
+
+			return array_values(array_unique($subjectIdList));
+		}
+
+		$subjectIdList = [];
+		foreach (explode(';', (string)$subjectIdValue) as $subjectId)
+		{
+			$subjectId = trim($subjectId);
+			if ($subjectId !== '' && is_numeric($subjectId) && (int)$subjectId > 0)
+			{
+				$subjectIdList[] = (int)$subjectId;
+			}
+		}
+
+		return array_values(array_unique($subjectIdList));
 	}
 }

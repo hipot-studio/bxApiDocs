@@ -27,7 +27,7 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\PoolBlockM
  * Offering a node in the catalog and letting it back in on the reverse path are two separate questions, and the
  * pool answers them by two separate rules: the typed predicate offers the pool by its class, while the raw one
  * reads it back on the REST path by the reverse whitelist, because a user may draw a pool into a template an agent
- * later reads. The rollout flag of the pool gates the catalog through EXCLUDED, never through these predicates.
+ * later reads.
  */
 final class ActivityVisibilityFilter
 {
@@ -87,8 +87,7 @@ final class ActivityVisibilityFilter
 	 *
 	 * POOL is the participant container a person or the external agent draws to group a diagram. The typed
 	 * predicate offers it for the pool of bizproc alone ({@see PoolBlockMatcher::POOL_CLASS}), any other CLASS of
-	 * this type stays out of the REST catalog. Its rollout flag is not asked here: while the flag is off the pool
-	 * action is EXCLUDED, and the catalog withholds it before the predicate is reached.
+	 * this type stays out of the REST catalog.
 	 */
 	private const MARTA_HIDDEN_NODE_TYPES = [
 		ActivityNodeType::FRAME->value,
@@ -136,8 +135,8 @@ final class ActivityVisibilityFilter
 		'BIConnectorDashboardResultActivity',
 		'CrmClientSummaryActivity',
 		'AiProcessingActivity',
-		// Read back so a template carrying a pool survives template.get -> template.validate, even while
-		// the rollout flag is off and the catalog does not offer the pool.
+		// Read back so a template carrying a pool survives template.get -> template.validate, even when
+		// the catalog does not offer the pool.
 		'PoolNode',
 		// Left by the user as a note, never by an agent: read back so a template carrying a comment
 		// survives template.get -> template.validate while the catalogs keep it out of the palette.

@@ -19,7 +19,7 @@ final class ConsultationButtonFactory
 	public const EXTENSION = 'ui.feedback.partnerform';
 
 	/**
-	 * @param array{id: string, presets: array{source: string}} $config
+	 * @param array{id: string, preserveBusiness?: true, presets: array{source: string, business?: string}} $config
 	 *   {@see \Bitrix\Bizproc\Internal\Service\Consultation\ConsultationFormConfigProvider::getConfig()}
 	 */
 	public function create(array $config): Button

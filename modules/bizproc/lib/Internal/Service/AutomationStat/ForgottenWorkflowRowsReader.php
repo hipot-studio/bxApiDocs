@@ -13,8 +13,9 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UserTable;
 
 /**
- * The rows of a page of the list of the forgotten processes: who started a process, who executes its current
- * task and how long the process waits. The page is read with a fixed set of readings whatever its size.
+ * The rows of a page of a list of the processes of a template: who started a process and when, who executes
+ * its current task and how long the process waits. The page is read with a fixed set of readings whatever its
+ * size; a list that does not show the waiting reads it without the reading of the completed tasks.
  *
  * The current task of a process is its earliest running task; the executors are the users of that task who
  * have not answered yet. A process without a running task waits since its last completed task, and a process
@@ -26,16 +27,20 @@ final class ForgottenWorkflowRowsReader
 
 	/**
 	 * @param list<string> $workflowIds
+	 * @param int|null $now The moment the waiting is measured against; null takes the current one.
+	 * @param bool $withWaiting False leaves the waiting out of the rows, and the completed tasks are not read.
 	 *
 	 * @return array<string, array{
 	 *     startedBy: array{id: int, name: string}|null,
+	 *     startedTime: string,
 	 *     executors: list<array{id: int, name: string}>,
-	 *     waitingTime: string,
+	 *     waitingTime?: string,
 	 *     documentId: array|null,
 	 *     taskId: int|null,
-	 * }> in the order of the input; a process without a state is left out
+	 * }> in the order of the input; a process without a state is left out. `startedTime` is empty when the
+	 * moment of the start is unknown; `waitingTime` is there only with the waiting.
 	 */
-	public function read(array $workflowIds, ?int $now = null): array
+	public function read(array $workflowIds, ?int $now = null, bool $withWaiting = true): array
 	{
 		$workflowIds = array_values(array_unique(array_filter(
 			array_map('strval', $workflowIds),
@@ -56,10 +61,13 @@ final class ForgottenWorkflowRowsReader
 
 		$currentTasks = $this->readCurrentTasks(array_keys($states));
 		$executorIds = $this->readExecutorIds(array_column($currentTasks, 'id'));
-		$lastCompleted = $this->readLastCompletedMoments(array_values(array_diff(
-			array_keys($states),
-			array_keys($currentTasks),
-		)));
+		$lastCompleted = $withWaiting
+			? $this->readLastCompletedMoments(array_values(array_diff(
+				array_keys($states),
+				array_keys($currentTasks),
+			)))
+			: []
+		;
 
 		$userIds = array_filter(array_column($states, 'startedBy'));
 		foreach ($executorIds as $taskExecutorIds)
@@ -78,7 +86,6 @@ final class ForgottenWorkflowRowsReader
 			}
 
 			$task = $currentTasks[$workflowId] ?? null;
-			$waitingSince = $task['since'] ?? $lastCompleted[$workflowId] ?? $state['started'];
 
 			$executors = [];
 			foreach ($executorIds[$task['id'] ?? 0] ?? [] as $userId)
@@ -89,13 +96,25 @@ final class ForgottenWorkflowRowsReader
 				}
 			}
 
-			$rows[$workflowId] = [
+			// taken before the formatting: it moves the date to the time of the user in place
+			$startedAt = $this->timestamp($state['started']);
+
+			$row = [
 				'startedBy' => $users[$state['startedBy']] ?? null,
+				'startedTime' => \CBPViewHelper::formatDateTime($state['started']),
 				'executors' => $executors,
-				'waitingTime' => $this->formatWaiting($waitingSince === null ? 0 : $now - $waitingSince),
-				'documentId' => $state['documentId'],
-				'taskId' => $task['id'] ?? null,
 			];
+
+			if ($withWaiting)
+			{
+				$waitingSince = $task['since'] ?? $lastCompleted[$workflowId] ?? $startedAt;
+				$row['waitingTime'] = $this->formatWaiting($waitingSince === null ? 0 : $now - $waitingSince);
+			}
+
+			$row['documentId'] = $state['documentId'];
+			$row['taskId'] = $task['id'] ?? null;
+
+			$rows[$workflowId] = $row;
 		}
 
 		return $rows;
@@ -104,7 +123,7 @@ final class ForgottenWorkflowRowsReader
 	/**
 	 * @param list<string> $workflowIds
 	 *
-	 * @return array<string, array{started: int|null, startedBy: int, documentId: array|null}>
+	 * @return array<string, array{started: DateTime|null, startedBy: int, documentId: array|null}>
 	 */
 	private function readStates(array $workflowIds): array
 	{
@@ -120,7 +139,7 @@ final class ForgottenWorkflowRowsReader
 			$hasDocument = (string)$row['ENTITY'] !== '' && (string)$row['DOCUMENT_ID'] !== '';
 
 			$states[(string)$row['ID']] = [
-				'started' => $this->timestamp($row['STARTED']),
+				'started' => $row['STARTED'] instanceof DateTime ? $row['STARTED'] : null,
 				'startedBy' => (int)$row['STARTED_BY'],
 				'documentId' => $hasDocument ? [$row['MODULE_ID'], $row['ENTITY'], $row['DOCUMENT_ID']] : null,
 			];

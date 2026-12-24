@@ -48,10 +48,66 @@ final class DepartmentAssigner
 			return;
 		}
 
-		$this->assignUserWithExistingMemberMap(
+		$this->assignUserAndGetNewMembers($user);
+	}
+
+	public function assignUserAndGetNewMembers(User $user): NodeMemberCollection
+	{
+		[$newMembers, $usersWithExistingMember] = $this->assignUserAndCollectMemberships($user);
+		$this->activateMembersOfActiveUsers($usersWithExistingMember);
+
+		return $newMembers;
+	}
+
+	/** @return array{NodeMemberCollection, array<int, User>} */
+	private function assignUserAndCollectMemberships(User $user): array
+	{
+		if (!$this->available)
+		{
+			throw new Main\LoaderException('Module "humanresources" is not installed.');
+		}
+		if ($this->departmentCollection->empty())
+		{
+			return [new NodeMemberCollection(), []];
+		}
+
+		return $this->assignUserWithExistingMemberMap(
 			$user,
 			$this->getExistingMemberMap([$user->getId()]),
 		);
+	}
+
+	public function assignUserToTeamsAndDepartments(User $user, array $departmentIds): Main\Result
+	{
+		$result = new Main\Result();
+		[$newTeamMembers, $usersWithExistingMember] = $this->assignUserAndCollectMemberships($user);
+
+		if ($departmentIds !== [])
+		{
+			try
+			{
+				HumanResources\Public\Service\Container::getUserDepartmentService()->assignToDepartments(
+					$user->getId(),
+					$departmentIds,
+				);
+			}
+			catch (\Throwable $exception)
+			{
+				if (!$newTeamMembers->empty() && !Container::getNodeMemberRepository()->removeByCollection($newTeamMembers))
+				{
+					return $result->addError(new Main\Error(
+						'The invitation failed and team memberships could not be reverted.',
+						'team_membership_rollback_failed',
+					));
+				}
+
+				throw $exception;
+			}
+		}
+
+		$this->activateMembersOfActiveUsers($usersWithExistingMember);
+
+		return $result;
 	}
 
 	public function reassignUser(
@@ -63,12 +119,14 @@ final class DepartmentAssigner
 			entityType: MemberEntityType::USER,
 			nodeType: NodeEntityType::DEPARTMENT,
 		);
-		$existingMemberMap = $this->buildExistingMemberMap($currentNodeMemberCollection);
-		$newDepartmentsIds = $this->departmentCollection->map(
-			fn (\Bitrix\Intranet\Entity\Department $department) => $department->getId(),
+		$existingMemberMap = array_replace_recursive(
+			$this->getExistingMemberMap([$user->getId()]),
+			$this->buildExistingMemberMap($currentNodeMemberCollection),
 		);
+		$newDepartmentsIds = $this->getDepartmentIdsForReassignment();
+		$replaceDepartments = $newDepartmentsIds !== [] || $this->departmentCollection->empty();
 		$nodeMemberCollectionToRemove = $currentNodeMemberCollection->filter(
-			fn(NodeMember $nodeMember) => !in_array($nodeMember->nodeId, $newDepartmentsIds),
+			fn(NodeMember $nodeMember): bool => $replaceDepartments && !in_array($nodeMember->nodeId, $newDepartmentsIds, true),
 		);
 
 		if (!$nodeMemberCollectionToRemove->empty())
@@ -81,7 +139,8 @@ final class DepartmentAssigner
 			return;
 		}
 
-		$this->assignUserWithExistingMemberMap($user, $existingMemberMap);
+		[, $usersWithExistingMember] = $this->assignUserWithExistingMemberMap($user, $existingMemberMap);
+		$this->activateMembersOfActiveUsers($usersWithExistingMember);
 	}
 
 	public function reassignUsers(
@@ -93,12 +152,14 @@ final class DepartmentAssigner
 			entityType: MemberEntityType::USER,
 			nodeType: NodeEntityType::DEPARTMENT,
 		);
-		$existingMemberMap = $this->buildExistingMemberMap($currentNodeMemberCollection);
-		$newDepartmentsIds = $this->departmentCollection->map(
-			fn (\Bitrix\Intranet\Entity\Department $department) => $department->getId(),
+		$existingMemberMap = array_replace_recursive(
+			$this->getExistingMemberMap($userCollection->getIds()),
+			$this->buildExistingMemberMap($currentNodeMemberCollection),
 		);
+		$newDepartmentsIds = $this->getDepartmentIdsForReassignment();
+		$replaceDepartments = $newDepartmentsIds !== [] || $this->departmentCollection->empty();
 		$nodeMemberCollectionToRemove = $currentNodeMemberCollection->filter(
-			fn(NodeMember $nodeMember) => !in_array($nodeMember->nodeId, $newDepartmentsIds),
+			fn(NodeMember $nodeMember): bool => $replaceDepartments && !in_array($nodeMember->nodeId, $newDepartmentsIds, true),
 		);
 
 		if (!$nodeMemberCollectionToRemove->empty())
@@ -119,7 +180,7 @@ final class DepartmentAssigner
 		array $existingMemberMap,
 	): void
 	{
-		$roleId = HumanResources\Service\Container::getRoleHelperService()->getEmployeeRoleId();
+		$roleIds = $this->getEmployeeRoleIdsByNodeId();
 		$memberCollection = new HumanResources\Item\Collection\NodeMemberCollection();
 		$usersWithExistingMember = [];
 
@@ -140,7 +201,7 @@ final class DepartmentAssigner
 						entityId: $user->getId(),
 						nodeId: $department->getId(),
 						active: true,
-						role: $roleId,
+						role: $roleIds[$department->getId()],
 					),
 				);
 			}
@@ -154,12 +215,13 @@ final class DepartmentAssigner
 		$this->activateMembersOfActiveUsers($usersWithExistingMember);
 	}
 
+	/** @return array{NodeMemberCollection, array<int, User>} */
 	private function assignUserWithExistingMemberMap(
 		User $user,
 		array $existingMemberMap,
-	): void
+	): array
 	{
-		$roleId = HumanResources\Service\Container::getRoleHelperService()->getEmployeeRoleId();
+		$roleIds = $this->getEmployeeRoleIdsByNodeId();
 		$memberCollection = new HumanResources\Item\Collection\NodeMemberCollection();
 		$usersWithExistingMember = [];
 
@@ -178,17 +240,55 @@ final class DepartmentAssigner
 					entityId: $user->getId(),
 					nodeId: $department->getId(),
 					active: true,
-					role: $roleId,
+					role: $roleIds[$department->getId()],
 				),
 			);
 		}
 
 		if (!$memberCollection->empty())
 		{
-			HumanResources\Service\Container::getNodeMemberRepository()->createByCollection($memberCollection);
+			$memberCollection = HumanResources\Service\Container::getNodeMemberRepository()->createByCollection($memberCollection);
 		}
 
-		$this->activateMembersOfActiveUsers($usersWithExistingMember);
+		return [$memberCollection, $usersWithExistingMember];
+	}
+
+	private function getDepartmentIdsForReassignment(): array
+	{
+		$selectedIds = $this->departmentCollection->map(
+			fn(\Bitrix\Intranet\Entity\Department $department): ?int => $department->getId(),
+		);
+		$teams = HumanResources\Public\Service\Container::getNodeService()->findAllByIds(
+			nodeIds: $selectedIds,
+			nodeTypes: [NodeEntityType::TEAM],
+		);
+
+		return array_values(array_diff($selectedIds, $teams->getIds()));
+	}
+
+	private function getEmployeeRoleIdsByNodeId(): array
+	{
+		$roleHelper = Container::getRoleHelperService();
+		$nodeIds = $this->departmentCollection->map(
+			fn(\Bitrix\Intranet\Entity\Department $department): ?int => $department->getId(),
+		);
+		$roleIds = array_fill_keys($nodeIds, $roleHelper->getEmployeeRoleId());
+		$teamRoleId = null;
+
+		$nodes = HumanResources\Public\Service\Container::getNodeService()->findAllByIds(
+			nodeIds: $nodeIds,
+			nodeTypes: [NodeEntityType::DEPARTMENT, NodeEntityType::TEAM],
+		);
+		foreach ($nodes as $node)
+		{
+			if ($node->type === NodeEntityType::TEAM)
+			{
+				$teamRoleId ??= $roleHelper->getTeamEmployeeRoleId();
+				$roleIds[$node->id] = $teamRoleId;
+			}
+		}
+
+		return $roleIds;
 	}
 
 	/**
@@ -276,10 +376,11 @@ final class DepartmentAssigner
 			return [];
 		}
 
-		$currentNodeMemberCollection = Container::getNodeMemberRepository()->findAllByEntityIdsAndEntityTypeAndNodeType(
+		$currentNodeMemberCollection = HumanResources\Public\Service\Container::getNodeMemberService()->findAllByEntityIds(
 			entityIds: $userIds,
-			entityType: MemberEntityType::USER,
-			nodeType: NodeEntityType::DEPARTMENT,
+			memberEntityType: MemberEntityType::USER,
+			nodeTypes: [NodeEntityType::DEPARTMENT, NodeEntityType::TEAM],
+			memberActive: null,
 		);
 
 		return $this->buildExistingMemberMap($currentNodeMemberCollection);

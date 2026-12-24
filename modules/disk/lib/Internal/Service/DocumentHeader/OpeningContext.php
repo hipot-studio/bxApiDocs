@@ -26,6 +26,7 @@ final class OpeningContext
 	private ?bool $resolvedCanEdit = null;
 	private bool $isEditRefusalResolved = false;
 	private ?Error $resolvedEditRefusal = null;
+	private ?bool $resolvedContentPasswordProtected = null;
 
 	/**
 	 * @param string $accessType one of self::ACCESS_TYPE_*
@@ -33,6 +34,8 @@ final class OpeningContext
 	 * @param \Closure(): ?Error $editRefusal the way to learn why the portal itself keeps the opening
 	 *        from editing - a restricted format, an exhausted personal quota; null for a surface no
 	 *        editing engine serves, which is refused nothing of the kind
+	 * @param bool|\Closure(): bool $contentPasswordProtected an answer, or the way to reach it on the first
+	 *        question: the revision of a session may cost a read of its own
 	 */
 	public function __construct(
 		private readonly ?File $file,
@@ -57,6 +60,7 @@ final class OpeningContext
 		private readonly ?ShortLinkOpening $shortLinkOpening = null,
 		private readonly bool $offersRevisionLink = false,
 		private readonly bool $editsInPlace = false,
+		private readonly bool|\Closure $contentPasswordProtected = false,
 	)
 	{
 	}
@@ -92,6 +96,18 @@ final class OpeningContext
 	public function downloadUrl(): string
 	{
 		return $this->downloadUrl;
+	}
+
+	/**
+	 * Whether the content served is encrypted with a password: the revision opened decides it, not the
+	 * object, which may have moved on to another state of its content. Reached at most once.
+	 */
+	public function isContentPasswordProtected(): bool
+	{
+		return $this->resolvedContentPasswordProtected ??= is_bool($this->contentPasswordProtected)
+			? $this->contentPasswordProtected
+			: ($this->contentPasswordProtected)()
+		;
 	}
 
 	public function versionId(): ?int

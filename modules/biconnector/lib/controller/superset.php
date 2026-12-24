@@ -28,6 +28,8 @@ class Superset extends Controller
 		{
 			$prefilters[] = new \Bitrix\Intranet\ActionFilter\IntranetUser();
 		}
+		// The actions check their own rights; over REST they need the plan with BI rights.
+		$prefilters[] = BIConstructorAccess::restOnly();
 
 		return $prefilters;
 	}

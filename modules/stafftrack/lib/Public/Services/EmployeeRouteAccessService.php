@@ -6,7 +6,7 @@ namespace Bitrix\StaffTrack\Public\Services;
 
 use Bitrix\Intranet\Util;
 use Bitrix\Main\Loader;
-use Bitrix\Main\UserTable;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\UserService;
 use Bitrix\StaffTrack\Public\Provider\DepartmentProvider;
 
 class EmployeeRouteAccessService
@@ -28,20 +28,16 @@ class EmployeeRouteAccessService
 
 	public function isActiveEmployee(int $employeeId): bool
 	{
-		if ($employeeId <= 0)
-		{
-			return false;
-		}
+		return $this->filterActiveEmployees([$employeeId]) !== [];
+	}
 
-		$row = UserTable::query()
-			->setSelect(['ID'])
-			->where('ID', $employeeId)
-			->where('ACTIVE', 'Y')
-			->where('IS_REAL_USER', 'Y')
-			->fetch()
-		;
-
-		return $row !== false && $row !== null;
+	/**
+	 * @param list<int> $employeeIds
+	 * @return list<int>
+	 */
+	public function filterActiveEmployees(array $employeeIds): array
+	{
+		return UserService::filterActiveRealUsers($employeeIds);
 	}
 
 	public function isAccessibleEmployee(int $viewerId, int $employeeId): bool

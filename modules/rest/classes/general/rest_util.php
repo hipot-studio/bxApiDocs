@@ -563,7 +563,12 @@ class CRestUtil
 		return false;
 	}
 
-	public static function makeAuth($authToken, $applicationType = null, ?int $applicationId = null): bool
+	public static function makeAuth(
+		$authToken,
+		$applicationType = null,
+		?int $applicationId = null,
+		?Rest\Public\Dto\Auth\AdmissionDto $admission = null,
+	): bool
 	{
 		if (is_integer($applicationType) && $applicationId === null)
 		{
@@ -575,6 +580,7 @@ class CRestUtil
 			(int)($authToken['user_id'] ?? 0),
 			$applicationType,
 			$applicationId,
+			admission: $admission,
 		))
 			->run()
 			->isSuccess()
@@ -860,7 +866,14 @@ class CRestUtil
 							\Bitrix\Rest\AppLangTable::deleteByApp($appId);
 						}
 
-						if (isset($appDetailInfo['MENU_TITLE']) && is_array($appDetailInfo['MENU_TITLE']))
+						if (
+							is_array($appDetailInfo['MENU_TITLE'] ?? null)
+							&& !in_array(
+								$appDetailInfo['TYPE'] ?? null,
+								[\Bitrix\Rest\AppTable::TYPE_CONFIGURATION, \Bitrix\Rest\AppTable::TYPE_BIC_DASHBOARD],
+								true,
+							)
+						)
 						{
 							foreach($appDetailInfo['MENU_TITLE'] as $lang => $langName)
 							{

@@ -9,7 +9,7 @@ class Factory
 {
 	use Singleton;
 
-	public function getAhaInstance($name): Base
+	public function getAhaInstance(string $name): Base
 	{
 		if ($name === 'GoToChat')
 		{

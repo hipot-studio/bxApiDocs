@@ -27,6 +27,21 @@ final class SavedNotificationAgent
 		);
 	}
 
+	/** Whether the notification of the saved delivery is queued; false when the queue cannot be read. */
+	public static function isScheduled(int $ledgerId, string $editorKey, int $rev): bool
+	{
+		try
+		{
+			return (bool)\CAgent::GetList([], [
+				'=NAME' => self::callback($ledgerId, $editorKey, $rev)->toJson(), 'MODULE_ID' => 'disk',
+			])->Fetch();
+		}
+		catch (Throwable)
+		{
+			return false;
+		}
+	}
+
 	public static function run(int $ledgerId, string $editorKey, int $rev): ?Callback
 	{
 		$pool = Application::getInstance()->getConnectionPool();

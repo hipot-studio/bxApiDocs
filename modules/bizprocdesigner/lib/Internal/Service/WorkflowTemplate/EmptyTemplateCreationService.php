@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\BizprocDesigner\Internal\Service\WorkflowTemplate;
 
 use Bitrix\Bizproc\Api;
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Workflow\Template\Converter\SequentialToNodeWorkflow;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\StartTrigger;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
@@ -54,6 +55,7 @@ final class EmptyTemplateCreationService
 		?string $name = null,
 		?string $startTrigger = null,
 		?int $userId = null,
+		?TemplateChangeAttribution $attribution = null,
 	): Result
 	{
 		$result = new Result();
@@ -69,6 +71,7 @@ final class EmptyTemplateCreationService
 				fields: self::prepareFields($fields, $documentType->toBizprocComplexType()),
 				user: $user,
 				checkAccess: false,
+				attribution: $attribution,
 			),
 			withoutCommonVersion: true,
 		);

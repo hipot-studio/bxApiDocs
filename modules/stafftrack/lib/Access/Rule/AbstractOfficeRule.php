@@ -30,7 +30,7 @@ abstract class AbstractOfficeRule extends AbstractRule
 		$this->officeStewardship = $officeStewardship;
 	}
 
-	public function execute(?AccessibleItem $item = null, $params = null): bool
+	public function execute(?AccessibleItem $item = null, mixed $params = null): bool
 	{
 		$userId = $this->user->getUserId();
 

@@ -12,6 +12,26 @@ use Bitrix\Main\Type\DateTime;
 
 class Entry extends Model
 {
+	public const PICKER_IMPORT_ORIGIN = 'urn:bitrix:disk:picker-import';
+
+	public function isPickerImport(): bool
+	{
+		return $this->getContentUrl() === self::PICKER_IMPORT_ORIGIN;
+	}
+
+	public static function loadForLegacyImport(mixed $id, int $userId, array $with = []): ?self
+	{
+		$id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+		if ($id === false)
+		{
+			return null;
+		}
+
+		$entry = self::load(['=ID' => $id, '=USER_ID' => $userId], $with);
+
+		return $entry !== null && !$entry->isPickerImport() ? $entry : null;
+	}
+
 	/** @var int */
 	protected $id;
 	/** @var int */
@@ -219,6 +239,21 @@ class Entry extends Model
 	public function getServiceObjectId()
 	{
 		return $this->serviceObjectId;
+	}
+
+	public function getServiceReadId(): ?string
+	{
+		if (!$this->isPickerImport() || $this->getService() !== 'dropbox')
+		{
+			return $this->getServiceObjectId();
+		}
+
+		$revision = $this->getEtag();
+
+		return is_string($revision) && preg_match('/\A[0-9a-f]{9,}\z/', $revision) === 1
+			? 'rev:' . $revision
+			: null
+		;
 	}
 
 	/**

@@ -30,6 +30,8 @@ use Bitrix\Bizproc\Internal\Repository\Debugger\TestRunNodeSnapshotRepository;
 use Bitrix\Bizproc\Internal\Service\TestRun\DecisionReason;
 use Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision;
 use Bitrix\Bizproc\Internal\Service\TestRun\NodeDecisionBuilder;
+use Bitrix\Bizproc\Internal\Service\TestRun\NodeModePolicy;
+use Bitrix\Bizproc\Internal\Service\TestRun\NodeSettingsValidator;
 use Bitrix\Bizproc\Internal\Service\TestRun\SafetyPolicy;
 use Bitrix\Bizproc\Public\Entity\Document\Workflow;
 use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
@@ -884,18 +886,24 @@ final class TestRunService
 	{
 		try
 		{
-			$callbacks = [];
-			foreach (SafetyPolicy::TASK_EVENTS as $event)
+			$callbacks = SafetyPolicy::taskCallbacks();
+			$template = $this->templateOf($draft);
+			$nodeModes = NodeModePolicy::isEnabled();
+			$nodeSettings = $nodeModes
+				? $this->checkedNodeSettingsOf($userId, $templateId, $template, $documentType)
+				: $this->nodeSettingsOf($userId, $templateId)
+			;
+			if ($nodeSettings instanceof Error)
 			{
-				$callbacks[$event] = GetModuleEvents('bizproc', $event, true);
+				return $nodeSettings;
 			}
 
-			return (new NodeDecisionBuilder($this->describeNode))->build(
-				$this->templateOf($draft),
+			return (new NodeDecisionBuilder($this->describeNode, nodeModes: $nodeModes))->build(
+				$template,
 				$userId,
 				$callbacks,
 				$documentType,
-				$this->nodeSettingsOf($userId, $templateId),
+				$nodeSettings,
 			);
 		}
 		catch (ArgumentException)
@@ -927,6 +935,101 @@ final class TestRunService
 				$nodeSettings,
 				static fn(array $item): bool => ($item['settings']['mode'] ?? null) !== NodeDecisionBuilder::MODE_PIN,
 			);
+	}
+
+	/**
+	 * The settings of the nodes no longer in the draft, and of the nodes without a row of their own (a trigger,
+	 * a container, an action without a description), are left out. A setting the node no longer allows stops
+	 * the plan: the node the author meant to skip must not run for real.
+	 *
+	 * @return array<string, array>|Error the checked settings by the keys of the activity paths
+	 */
+	private function checkedNodeSettingsOf(
+		int $userId,
+		int $templateId,
+		array $template,
+		array $documentType,
+	): array|Error
+	{
+		$rows = [];
+		foreach ($this->savedRunStorage->findAllNodeSettings($userId, $templateId) as $key => $item)
+		{
+			$path = json_decode((string)$key, true);
+			$node = is_array($path) ? $this->nodeAtPath($template, $path) : null;
+			$description = $node === null ? null : ($this->describeNode)((string)($node['Type'] ?? ''));
+			if (
+				$node !== null
+				&& is_array($description)
+				&& (new NodeModePolicy())->rowKindOf($node, $description) === NodeModePolicy::ROW_ROW
+			)
+			{
+				$rows[$key] = ['path' => $path, 'node' => $node, 'description' => $description, 'item' => $item];
+			}
+		}
+
+		$validator = new NodeSettingsValidator(new NodeDecisionBuilder($this->describeNode));
+		NodeSettingsValidator::prefetchUsersOf(array_column($rows, 'node'));
+		$pinEnabled = NodeSettingsProvider::isPinEnabled();
+		$checked = [];
+		$outdatedPaths = [];
+		foreach ($rows as $key => ['path' => $path, 'node' => $node, 'description' => $description, 'item' => $item])
+		{
+			$result = $validator->validateStored(
+				$node,
+				$description,
+				$item,
+				$documentType,
+				$pinEnabled,
+				$userId,
+			);
+			if (!$result->isSuccess())
+			{
+				$outdatedPaths[] = $path;
+			}
+			elseif ($result->getData()['settings'] !== null)
+			{
+				$checked[$key] = $result->getData()['settings'];
+			}
+		}
+
+		return $outdatedPaths === []
+			? $checked
+			: ErrorCode::NodeSettingsOutdated->createError(['activityPaths' => $outdatedPaths])
+		;
+	}
+
+	/** @param list<string> $path */
+	private function nodeAtPath(array $template, array $path): ?array
+	{
+		$roots = array_is_list($template) ? $template : [$template];
+		foreach ($roots as $root)
+		{
+			$node = is_array($root) ? $root : null;
+			foreach ($path as $name)
+			{
+				$node = $this->childOf($node, $name);
+			}
+
+			if ($node !== null)
+			{
+				return $node;
+			}
+		}
+
+		return null;
+	}
+
+	private function childOf(?array $parent, mixed $name): ?array
+	{
+		foreach ((array)($parent['Children'] ?? []) as $child)
+		{
+			if (is_array($child) && ($child['Name'] ?? null) === $name)
+			{
+				return $child;
+			}
+		}
+
+		return null;
 	}
 
 	private function templateOf(array $draft): array

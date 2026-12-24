@@ -7,6 +7,7 @@ use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Message;
 use Bitrix\Mail\Internal\Service\Attachment\AttachmentFileReader;
 use Bitrix\Mail\Internal\Service\FavoritesService;
+use Bitrix\Mail\Internal\Service\MessageList\FlatPageCursor;
 use Bitrix\Mail\Internals\MailMessageAttachmentTable;
 use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\Main\ArgumentException;
@@ -47,8 +48,52 @@ class MessageLoader
 			$navigation->getOffset(),
 		);
 
-		$itemIds = array_column($query->fetchAll(), 'DISTINCT_ID');
+		return self::readListItems($filter, array_column($query->fetchAll(), 'DISTINCT_ID'));
+	}
 
+	/**
+	 * @return array{items: array, lastKey: ?FlatPageCursor, hasMore: bool, lookaheadId: ?int}
+	 */
+	public static function getMessageListPage(
+		MessageFilter $filter,
+		int $limit,
+		?FlatPageCursor $after,
+		int $offset = 0,
+	): array
+	{
+		$query = QueryBuilder::buildMailMessageListQuery(
+			$filter->getArray(),
+			$limit + 1,
+			offset: $after === null ? $offset : 0,
+			after: $after,
+			includeSortDate: true,
+		);
+		$keys = $query->fetchAll();
+		$itemIds = array_slice(array_column($keys, 'DISTINCT_ID'), 0, $limit);
+		$detailsById = array_column(self::readListItems($filter, $itemIds), null, 'MESSAGE_ID');
+		$items = [];
+		foreach ($itemIds as $id)
+		{
+			if (isset($detailsById[$id]))
+			{
+				$items[] = $detailsById[$id];
+			}
+		}
+
+		$last = $keys[min(count($keys), $limit) - 1] ?? null;
+
+		return [
+			'items' => $items,
+			'lastKey' => $last === null
+				? null
+				: FlatPageCursor::fromFilter($last['SORT_DATE'], (int)$last['DISTINCT_ID'], $filter),
+			'hasMore' => count($keys) > $limit,
+			'lookaheadId' => isset($keys[$limit]) ? (int)$keys[$limit]['DISTINCT_ID'] : null,
+		];
+	}
+
+	private static function readListItems(MessageFilter $filter, array $itemIds): array
+	{
 		if (empty($itemIds))
 		{
 			return [];
@@ -159,7 +204,10 @@ class MessageLoader
 		return array_values($messageList);
 	}
 
-	private static function prepareBindings(array $messages): array
+	/**
+	 * @param array $messages rows of the details query, one per message; their keys are kept
+	 */
+	public static function prepareBindings(array $messages): array
 	{
 		$messageIndexes = [];
 		$mailboxIds = [];

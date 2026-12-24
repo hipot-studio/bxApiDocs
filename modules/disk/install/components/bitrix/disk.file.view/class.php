@@ -10,14 +10,17 @@ use Bitrix\Disk\Integration\Bitrix24Manager;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
+use Bitrix\Disk\Internal\Service\SyncConflict\ConflictCopyLinker;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Disk\Internals\Engine\Contract\SidePanelWrappable;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\Public\Provider\ExternalLinkProvider;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\Ui\FileAttributes;
 use Bitrix\Disk\Ui\Icon;
 use Bitrix\Disk\Uf;
 use Bitrix\Disk\UserConfiguration;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Localization\Loc;
@@ -272,6 +275,7 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 			->setObjectId($this->file->getId())
 			->setTitle($this->file->getName())
 			->setDownloadDisabled(!$canDownload)
+			->usePasswordProtectedStub()
 			->addAction([
 				'type' => 'download',
 			])
@@ -398,12 +402,13 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 				'NAME' => $this->file->getName(),
 				'SIZE' => $this->file->getSize(),
 				'IS_LINK' => $this->file->isLink(),
+				'IS_PASSWORD_PROTECTED' => $this->isFilePasswordProtected(),
 				'LOCK' => array(
 					'IS_LOCKED' => false,
 					'IS_LOCKED_BY_SELF' => false,
 				),
 				'FOLDER_LIST_WEBDAV' => rtrim(end($breadcrumbs), '/') . '/' . $this->file->getName(),
-				'DOWNLOAD_URL' => $downloadUrl,
+				'DOWNLOAD_URL' => $urlManager->getUrlForCardDownload($downloadUrl, $this->file),
 
 				'SHOW_PREVIEW_URL' => $previewUrl,
 				'SHOW_FILE_URL' => $showFileUrl,
@@ -461,6 +466,12 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 			unset($attachedObject);
 		}
 
+		$syncConflictOriginal = $this->getSyncConflictOriginal($this->file);
+		if ($syncConflictOriginal)
+		{
+			$this->arResult['SYNC_CONFLICT_ORIGINAL'] = $syncConflictOriginal;
+		}
+
 		$this->fillUserFieldForFile();
 
 		$this->arParams['STATUS_BIZPROC'] = $this->storage->isEnabledBizProc() && Loader::includeModule("bizproc");
@@ -508,6 +519,40 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 		}
 
 		$this->includeComponentTemplate($this->arParams['SUBTEMPLATE_NAME'] ?? '');
+	}
+
+	/**
+	 * The original of a conflict copy the desktop made, if the user may read it.
+	 *
+	 * @return array{NAME: string, URL: string}|null
+	 */
+	private function getSyncConflictOriginal(\Bitrix\Disk\File $copy): ?array
+	{
+		$original = (new ConflictCopyLinker())->findOriginalOf($copy);
+		if (!$original || $original->isDeleted())
+		{
+			return null;
+		}
+
+		$securityContext = $original->getStorage()?->getCurrentUserSecurityContext();
+		if (!$securityContext || !$original->canRead($securityContext))
+		{
+			return null;
+		}
+
+		return [
+			'NAME' => (string)$original->getName(),
+			'URL' => (string)Driver::getInstance()->getUrlManager()->getPathFileDetail($original),
+		];
+	}
+
+	/**
+	 * Drives the badge of the card only: with the flag of the badge off the card is told nothing.
+	 */
+	private function isFilePasswordProtected(): bool
+	{
+		// A link answers with the state of its original
+		return $this->file->isPasswordProtected() && Feature::isEnabled(PasswordProtectedBadgeFlag::class);
 	}
 
 	protected function getViewerHtml(string $uls)

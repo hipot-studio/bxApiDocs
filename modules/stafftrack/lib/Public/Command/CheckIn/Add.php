@@ -9,7 +9,6 @@ use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Error;
 use Bitrix\Main\LoaderException;
-use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
 use Bitrix\StaffTrack\Internal\Integration\Disk\FileSaver;
 use Bitrix\StaffTrack\Internal\Integration\Disk\UploadedFileSet;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
@@ -18,9 +17,11 @@ use Bitrix\StaffTrack\Internal\Entity\CheckInType;
 use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
 use Bitrix\StaffTrack\Internal\Integration\Pull;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
-use Bitrix\Main\Text\Emoji;
 use Bitrix\StaffTrack\Internal\Geo\Geohash;
 use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionCodec;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionWriter;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\ManualCheckInPersistence;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\PreparedCheckInFiles;
 use Bitrix\StaffTrack\Internal\Service\Office\PresenceService;
 use Bitrix\StaffTrack\Public\Services\AddressCache;
 use Bitrix\StaffTrack\Public\Services\DailyStatsUpdater;
@@ -38,9 +39,9 @@ class Add extends AbstractCommand
 	 */
 	private const ACCEPT_LOCK_WAIT_SEC = 2;
 
-	public const MAX_ATTACHMENTS = 100;
+	public const MAX_ATTACHMENTS = PreparedCheckInFiles::MAX_ATTACHMENTS;
 
-	public const ERROR_ATTACHMENT_COUNT = 'STAFFTRACK_CHECK_IN_ATTACHMENT_COUNT_EXCEEDED';
+	public const ERROR_ATTACHMENT_COUNT = PreparedCheckInFiles::ERROR_ATTACHMENT_COUNT;
 
 	private array $addDelta = [];
 
@@ -78,21 +79,14 @@ class Add extends AbstractCommand
 			return $result->addError($geoEncryptionError);
 		}
 
-		$this->checkInDto = clone $checkInDto;
-		$this->checkInDto->setId(0);
+		$persistence = new ManualCheckInPersistence($this->mapper, $this->acceptanceService);
+		$prepared = $persistence->prepare($checkInDto);
+		if (!$prepared->isSuccess())
+		{
+			return $prepared;
+		}
 
-		try
-		{
-			$this->checkInDto->validateAdd();
-		}
-		catch (InvalidDtoException $e)
-		{
-			// The same code the batch path answers a point of its own with: one point in the request means
-			// its refusal is the refusal of the whole call, but the client classifies both the same way.
-			return $result->addError(
-				new Error($e->getMessage(), PointAcceptanceService::CODE_INVALID_POINT),
-			);
-		}
+		$this->checkInDto = $prepared->getData()['dto'];
 
 		$fileSet = UploadedFileSet::fromRaw($uploadedFiles);
 		if (count($fileSet->getAttachmentTokens()) > self::MAX_ATTACHMENTS)
@@ -129,16 +123,10 @@ class Add extends AbstractCommand
 			// deduplication, which the single path has no retry to collapse. The decision is taken before
 			// any side effect of the write path: a point the server will not store must not upload files
 			// and must not put a message into the chat.
-			$acceptance = $this->acceptanceService->accept(
-				$this->checkInDto->userId,
-				$this->checkInDto->userTimezone,
-				[$this->checkInDto],
-			);
-			if (!empty($acceptance['rejected']))
+			$accepted = $persistence->accept($this->checkInDto);
+			if (!$accepted->isSuccess())
 			{
-				return $result->addError(
-					new Error('Check-in point was not accepted', $acceptance['rejected'][0]['code']),
-				);
+				return $accepted;
 			}
 
 			$this->normalizeFileIds();
@@ -159,9 +147,9 @@ class Add extends AbstractCommand
 				$this->checkInDto->messageIds = $sendResult->getData()['messageIds'];
 			}
 
-			$this->checkInDto->description = Emoji::encode($this->checkInDto->description);
+			$persistence->encodeDescription($this->checkInDto);
 
-			$saveResult = $this->saveCheckIn();
+			$saveResult = $this->saveCheckIn($persistence);
 			if (!$saveResult->isSuccess())
 			{
 				return $result->addErrors($saveResult->getErrors());
@@ -196,7 +184,11 @@ class Add extends AbstractCommand
 
 		if (!$this->checkInDto->skipDialogSelectionSave)
 		{
-			MessageService::saveLastSelectedDialogId($this->checkInDto->userId, $this->checkInDto->dialogIds);
+			(new DialogSelectionWriter())->save(
+				$this->checkInDto->userId,
+				$this->checkInDto->dialogIds,
+				$this->checkInDto->id,
+			);
 		}
 
 		if (
@@ -204,7 +196,9 @@ class Add extends AbstractCommand
 			&& !$this->checkInDto->skipWorkDayStart
 		)
 		{
-			WorkDayService::startWorkDay();
+			// The point of the check-in is the place of the start: outside the offices the ban of the start keeps the
+			// day closed, while the check-in stays sent and its answer the same (AC-054).
+			WorkDayService::startWorkDay($this->checkInDto->latitude, $this->checkInDto->longitude);
 		}
 		$this->sendPushToDepartment(Pull\PushCommand::CHECK_IN_ADD, $this->addDelta);
 
@@ -324,7 +318,7 @@ class Add extends AbstractCommand
 		}
 	}
 
-	private function saveCheckIn(): Result
+	private function saveCheckIn(ManualCheckInPersistence $persistence): Result
 	{
 		$result = new Result();
 
@@ -335,15 +329,13 @@ class Add extends AbstractCommand
 
 		// Resolving the rollout flags can walk the department tree, so it is done before the transaction.
 		$isDeltaNeeded = $this->isDeltaNeededByRecipients($this->checkInDto->userId);
-		$statsUpdater = new DailyStatsUpdater();
 
 		$connection = Application::getConnection();
 		$connection->startTransaction();
 
 		try
 		{
-			$checkIn = $this->mapper->createEntityFromDto($this->checkInDto);
-			$saveResult = $checkIn->save();
+			$saveResult = $persistence->writePrepared($this->checkInDto, $connection);
 			if (!$saveResult->isSuccess())
 			{
 				$connection->rollbackTransaction();
@@ -351,8 +343,8 @@ class Add extends AbstractCommand
 				return $result->addErrors($saveResult->getErrors());
 			}
 
-			$this->checkInDto->id = (int)$saveResult->getId();
-			$addState = $this->applyDailyStats($statsUpdater);
+			$this->checkInDto->id = $saveResult->getData()['checkInId'];
+			$addState = $saveResult->getData()['addState'];
 			$connection->commitTransaction();
 
 			if ($addState['localDate'] instanceof Date)
@@ -386,26 +378,10 @@ class Add extends AbstractCommand
 		// after the commit: the transaction holds no day-wide read or aggregation.
 		if ($isDeltaNeeded)
 		{
-			$this->addDelta = $statsUpdater->buildAddDelta($addState);
+			$this->addDelta = (new DailyStatsUpdater())->buildAddDelta($addState);
 		}
 
 		return $result;
-	}
-
-	private function applyDailyStats(DailyStatsUpdater $statsUpdater): array
-	{
-		$timestamp = $this->checkInDto->dateCreate?->getTimestamp() ?? time();
-
-		return $statsUpdater->applyAdd(
-			$this->checkInDto->userId,
-			$this->checkInDto->id,
-			$this->checkInDto->entityType,
-			(string)($this->checkInDto->description ?? ''),
-			(int)($this->checkInDto->userTimezone ?? 0),
-			$timestamp,
-			$this->checkInDto->latitude,
-			$this->checkInDto->longitude,
-		);
 	}
 
 	/**

@@ -73,14 +73,26 @@ readonly class UnifiedLinkAccessService
 
 	public function checkFreshUnifiedLinkSource(BaseObject $baseObject, int $userId): UnifiedLinkAccessLevel
 	{
+		return $this->checkFreshUnifiedLinkSourceWithLockedStorage($baseObject, $userId)[0];
+	}
+
+	/** @return array{UnifiedLinkAccessLevel, int|null} Access and the storage ID if the object row was locked. */
+	public function checkFreshUnifiedLinkSourceWithLockedStorage(BaseObject $baseObject, int $userId): array
+	{
 		$pool = Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
 		try
 		{
 			$bypassOuterRepeatableRead = DocumentStateRepository::hasOpenTransaction()
 				&& !DocumentStateRepository::hasFreshDocumentTransaction();
-			$snapshot = UnifiedLinkAccessRepository::sourceSnapshot([(int)$baseObject->getId()], $bypassOuterRepeatableRead);
-			return $this->accessCheckHandlerFactory->getForUnifiedLink($userId, fresh: true, snapshot: $snapshot)->check($baseObject);
+			$objectId = (int)$baseObject->getId();
+			$snapshot = UnifiedLinkAccessRepository::sourceSnapshot([$objectId], $bypassOuterRepeatableRead);
+			$level = $this->accessCheckHandlerFactory
+				->getForUnifiedLink($userId, fresh: true, snapshot: $snapshot)
+				->check($baseObject)
+			;
+
+			return [$level, $snapshot['lockedStorageIds'][$objectId] ?? null];
 		}
 		finally { $pool->useMasterOnly(false); }
 	}

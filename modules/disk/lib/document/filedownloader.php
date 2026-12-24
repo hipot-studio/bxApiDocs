@@ -3,6 +3,7 @@
 namespace Bitrix\Disk\Document;
 
 use Bitrix\Main\Error;
+use Bitrix\Main\IO;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Random;
 use Bitrix\Main\Web\Http\Method;
@@ -31,47 +32,75 @@ final class FileDownloader
 		$tmpFile = $this->getTempPath();
 
 		$result = new Result();
-		do
+		// The path reaches the caller only on success; any other exit, an exception included, removes it here.
+		$downloaded = false;
+		try
 		{
-			if ($this->exponentialBackoffCounter > 0)
+			do
 			{
-				$rand = random_int(0, (int)$this->wait/2);
-				usleep($rand + (2 ** $this->exponentialBackoffCounter) * $this->wait);
-			}
+				if ($this->exponentialBackoffCounter > 0)
+				{
+					$rand = random_int(0, (int)$this->wait/2);
+					usleep($rand + (2 ** $this->exponentialBackoffCounter) * $this->wait);
+				}
 
-			if (!$this->httpClient->download($this->downloadUrl, $tmpFile, $method, $entityBody))
-			{
-				$this->exponentialBackoffCounter++;
+				if (!$this->httpClient->download($this->downloadUrl, $tmpFile, $method, $entityBody))
+				{
+					$this->exponentialBackoffCounter++;
 
-				continue;
-			}
+					continue;
+				}
 
-			$status = $this->httpClient->getStatus();
-			if ($status === 200)
-			{
-				$result->setData([
-					'file' => $tmpFile,
-				]);
+				$status = $this->httpClient->getStatus();
+				if ($status === 200)
+				{
+					$result->setData([
+						'file' => $tmpFile,
+					]);
+					$downloaded = true;
+
+					return $result;
+				}
+
+				if ($status > 501 && $status < 505)
+				{
+					$this->exponentialBackoffCounter++;
+
+					continue;
+				}
+
+				$result->addError(new Error("Could not download file. Getting {$status}."));
 
 				return $result;
 			}
+			while ($this->exponentialBackoffCounter <= self::MAX_BACKOFF_COUNTER);
 
-			if ($status > 501 && $status < 505)
-			{
-				$this->exponentialBackoffCounter++;
-
-				continue;
-			}
-
-			$result->addError(new Error("Could not download file. Getting {$status}."));
+			$result->addError(new Error("Could not download file."));
 
 			return $result;
 		}
-		while ($this->exponentialBackoffCounter <= self::MAX_BACKOFF_COUNTER);
+		finally
+		{
+			if (!$downloaded)
+			{
+				$this->removeTempPath($tmpFile);
+			}
+		}
+	}
 
-		$result->addError(new Error("Could not download file."));
+	/**
+	 * A failed download does not hand its path to the caller, so the file and the directory of its own
+	 * that CTempFile gave it are removed here, not at the end of a possibly long-running process.
+	 */
+	private function removeTempPath(string $tmpFile): void
+	{
+		IO\File::deleteFile($tmpFile);
 
-		return $result;
+		$directory = dirname($tmpFile);
+		if ($directory !== rtrim(\CTempFile::GetAbsoluteRoot(), '/') && is_dir($directory))
+		{
+			@rmdir($directory);
+		}
 	}
 
 	private function getTempPath(): string

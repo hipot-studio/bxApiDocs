@@ -12,6 +12,8 @@ abstract class Base extends BIConnector\DataSource\BIBuilderDataset
 	/** @var BIConnector\ExternalSource\Internal\ExternalDatasetField[]|null Fields read for many datasets at once. */
 	private ?array $loadedFields = null;
 
+	private bool $publishFieldDescriptions = false;
+
 	/**
 	 * @return Main\Result
 	 */
@@ -71,6 +73,9 @@ abstract class Base extends BIConnector\DataSource\BIBuilderDataset
 	protected function getFields(): array
 	{
 		$result = [];
+		$this->publishFieldDescriptions = Main\Config\Feature::isEnabled(
+			BIConnector\Public\Features\AgentDataConnect::class,
+		);
 
 		$fields = $this->loadedFields
 			?? BIConnector\ExternalSource\DatasetManager::getDatasetFieldsById($this->getDataset()->getId())
@@ -102,10 +107,23 @@ abstract class Base extends BIConnector\DataSource\BIBuilderDataset
 			default => new BIConnector\DataSource\Field\StringField($name),
 		};
 
-		$filed->setDescription($datasetField->getName());
+		$filed->setDescription($this->getFieldDescription($datasetField));
 		$filed->setDescriptionFull($datasetField->getName());
 
 		return $filed;
+	}
+
+	protected function getFieldDescription(
+		BIConnector\ExternalSource\Internal\ExternalDatasetField $datasetField,
+	): string
+	{
+		$description = $datasetField->getDescription();
+		if ($this->publishFieldDescriptions && $description !== null && trim($description) !== '')
+		{
+			return $description;
+		}
+
+		return $datasetField->getName();
 	}
 
 	protected function getTableDescription(): string

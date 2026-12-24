@@ -14,6 +14,7 @@ class Filter extends AbstractFilter
 		private readonly ?array $userIds = null,
 		private readonly ?int $dateFrom = null,
 		private readonly ?int $dateTo = null,
+		private readonly ?FilterGroup $filterGroup = null,
 	)
 	{
 	}
@@ -47,7 +48,17 @@ class Filter extends AbstractFilter
 			$result->where('RECORDED_START_TIMESTAMP', '<=', $this->dateTo);
 		}
 
+		if ($this->filterGroup !== null)
+		{
+			$result->where($this->filterGroup->prepareFilter());
+		}
+
 		return $result;
+	}
+
+	public function getFilterGroup(): ?FilterGroup
+	{
+		return $this->filterGroup;
 	}
 
 	public function getUserId(): ?int

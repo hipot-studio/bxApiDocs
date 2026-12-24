@@ -3,6 +3,7 @@
 namespace Bitrix\Intranet\Settings;
 
 use Bitrix\Disk\Driver;
+use Bitrix\Intranet\Internal\Integration\Im\PortalAllowedReactions;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Configuration;
 use Bitrix\Disk\Public\Command\ChangeDefaultViewerServiceCommand;
@@ -32,6 +33,7 @@ class CommunicationSettings extends AbstractSettings
 	private bool $isDiskConverted;
 	private array $diskLimitPerFile;
 	private bool $isNewProjectsOn;
+	private PortalAllowedReactions $portalAllowedReactions;
 
 	public function __construct(array $data = [])
 	{
@@ -49,6 +51,7 @@ class CommunicationSettings extends AbstractSettings
 		];
 		Loader::includeModule('im');
 
+		$this->portalAllowedReactions = new PortalAllowedReactions();
 		$this->isNewProjectsOn = (Option::get('socialnetwork', 'new_projects', 'N') === 'Y');
 	}
 
@@ -117,6 +120,20 @@ class CommunicationSettings extends AbstractSettings
 				'video_note_download_available',
 				$this->data['video_note_download_available'] !== 'N' ? 'Y' : 'N',
 			);
+		}
+
+		if (
+			isset($this->data['portal_allowed_reactions'])
+			&& $this->portalAllowedReactions->isAvailable()
+		)
+		{
+			$reactionsResult = $this->portalAllowedReactions->save(
+				(array)$this->data['portal_allowed_reactions'],
+			);
+			if (!$reactionsResult->isSuccess())
+			{
+				return $reactionsResult;
+			}
 		}
 
 		if (isset($this->data["url_preview_enable"]) && $this->data["url_preview_enable"] <> 'N')
@@ -614,6 +631,29 @@ class CommunicationSettings extends AbstractSettings
 					],
 				);
 			}
+
+			if ($this->portalAllowedReactions->isAvailable())
+			{
+				$data['sectionReactions'] = new Section(
+					'settings-communication-section-reactions',
+					Loc::getMessage('INTRANET_SETTINGS_SECTION_TITLE_REACTIONS') ?? '',
+					'ui-icon-set --smile',
+					false
+				);
+
+				$data['portal_allowed_reactions'] = [
+					'id' => 'settings-communication-field-allowed-reactions',
+					'inputName' => 'portal_allowed_reactions[]',
+					'reactions' => $this->portalAllowedReactions->getVisibleReactions(),
+					'current' => $this->portalAllowedReactions->getReactions(),
+					'locked' => $this->portalAllowedReactions->getMandatoryReactions(),
+					'label' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_ALLOWED_REACTIONS'),
+					'allReactionsLabel' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_ALLOWED_REACTIONS_ALL'),
+					'hint' => Loc::getMessage('INTRANET_SETTINGS_FIELD_HINT_ALLOWED_REACTIONS'),
+					'restoreHint' => Loc::getMessage('INTRANET_SETTINGS_FIELD_HINT_ALLOWED_REACTIONS_RESTORE_NOTE') ?? '',
+					'lockedHint' => Loc::getMessage('INTRANET_SETTINGS_FIELD_HINT_ALLOWED_REACTIONS_LOCKED'),
+				];
+			}
 		}
 
 		$data['url_preview_enable'] = new Switcher(
@@ -946,6 +986,13 @@ class CommunicationSettings extends AbstractSettings
 		{
 			$index['general_chat_message_invite'] = Loc::getMessage(
 				'INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_INVITE',
+			);
+		}
+
+		if ($this->portalAllowedReactions->isAvailable())
+		{
+			$index['settings-communication-section-reactions'] = Loc::getMessage(
+				'INTRANET_SETTINGS_FIELD_LABEL_ALLOWED_REACTIONS',
 			);
 		}
 

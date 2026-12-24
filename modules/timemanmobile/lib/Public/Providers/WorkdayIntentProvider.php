@@ -15,6 +15,7 @@ use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\V2\Public\Command\RecordIntent\RegisterOutcomeCommand;
 use Bitrix\Timeman\V2\Public\Command\RecordIntent\RegisterShowCommand;
 use Bitrix\Timeman\V2\Public\Command\RecordIntent\SuppressPeriodCommand;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
 use Bitrix\Timeman\V2\Public\Dto\RecordIntent\RecordIntentSchedule;
 use Bitrix\Timeman\V2\Public\Dto\Schedule\Schedule;
 use Bitrix\Timeman\V2\Public\Dto\Shift\Shift;
@@ -199,6 +200,7 @@ class WorkdayIntentProvider
 		return WorkdayIntentBoxDto::make([
 			'canOpen' => true,
 			'checkedAt' => $now,
+			'supportsStartLocationRetry' => property_exists(StartContext::class, 'supportsStartLocationRetry'),
 			'intentList' => $intentList,
 			'shifts' => $this->getNearestShifts(),
 			'preselectedIntentId' => $this->resolvePreselectedIntentId($intentList),

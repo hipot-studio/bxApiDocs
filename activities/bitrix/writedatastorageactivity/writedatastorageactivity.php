@@ -13,6 +13,7 @@ use Bitrix\Bizproc\Internal\Entity\StorageItem\StorageItem;
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\ContentBlockScopeConsumerInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\ActivityControlsBuilder;
 use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Public\Command\StorageItem\AddStorageItemCommand;
 use Bitrix\Bizproc\Public\Command\StorageItem\DeleteStorageItemCommand;
@@ -802,6 +803,8 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 				'Type' => FieldType::ENTITYSELECTOR,
 				'Settings' => [
 					'entity' => ['id' => 'bizproc-storage'],
+					// The renderer of the node takes the dialog of the server by its id.
+					ActivityControlsBuilder::KEEP_SERVER_RENDERING_SETTING => true,
 					'dialogOptions' => [
 						'width' => 445,
 						'height' => 300,
@@ -835,7 +838,6 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			'DynamicFilterFields' => [
 				'Name' => Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_FILTER_FIELDS_PROPERTY'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => [
 						'StorageId' => ['Kind' => 'id', 'FieldName' => 'storage_id', 'Default' => 0],
 						'StorageCode' => ['Kind' => 'string', 'FieldName' => 'StorageCode', 'Default' => ''],

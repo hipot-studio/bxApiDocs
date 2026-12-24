@@ -39,6 +39,39 @@ final class SessionManager extends BaseSessionManager
 	}
 
 	/**
+	 * The sessions of the board and of all its versions in the given statuses: the still active ones first, in the
+	 * order they were started, then the ones waiting for a repeated kick, whatever the waiting status: those not tried
+	 * yet first, then those tried longer ago, see DocumentSessionTable::markDropAttempted().
+	 *
+	 * @param int[] $statuses
+	 * @return DocumentSession[]
+	 * @throws ArgumentException
+	 */
+	public function findSessionsOfAllVersions(array $statuses): array
+	{
+		$filter = $this->buildFilter();
+		unset($filter['USER_ID'], $filter['VERSION_ID'], $filter['STATUS']);
+		$filter['@STATUS'] = $statuses;
+
+		$sessions = DocumentSession::getModelList([
+			'select' => ['*'],
+			'filter' => $filter,
+			'order' => ['CREATE_TIME' => 'ASC', 'ID' => 'ASC'],
+		]);
+		$active = array_filter(
+			$sessions,
+			static fn (DocumentSession $session): bool => $session->getStatus() === DocumentSession::STATUS_ACTIVE,
+		);
+
+		$waiting = array_values(array_diff_key($sessions, $active));
+		// stable: the sessions tried at the same time, or never, keep the order they were started in
+		$triedAt = static fn (DocumentSession $session): int => $session->getDropAttemptTime()?->getTimestamp() ?? 0;
+		usort($waiting, static fn (DocumentSession $a, DocumentSession $b): int => $triedAt($a) <=> $triedAt($b));
+
+		return [...array_values($active), ...$waiting];
+	}
+
+	/**
 	 * The registered user editing under the hash: the preferred one when that user has an active editing
 	 * session of the hash, otherwise the one with the latest such session; null when no registered user does.
 	 *

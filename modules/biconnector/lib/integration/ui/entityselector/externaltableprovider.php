@@ -5,10 +5,9 @@ namespace Bitrix\BIConnector\Integration\UI\EntitySelector;
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\ExternalSource;
-use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\EO_ExternalSource;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
-use Bitrix\Main\Application;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
@@ -22,7 +21,7 @@ class ExternalTableProvider extends BaseProvider
 
 	private ?EO_ExternalSource $externalSource;
 
-	public function __construct(array $options = [])
+	public function __construct(array $options = [], private readonly ?ExternalSource\RemoteTableCatalog $catalog = null)
 	{
 		parent::__construct();
 
@@ -93,43 +92,23 @@ class ExternalTableProvider extends BaseProvider
 			return [];
 		}
 
-		// the list is read with the stored credentials and cached for everybody, so the access goes first
-		$accessError = SourceAccessGuard::checkUse($this->externalSource->getId());
-		if ($accessError)
+		$queryResult = ($this->catalog ?? new ExternalSource\RemoteTableCatalog())->search(
+			(int)CurrentUser::get()->getId(),
+			$type,
+			$this->externalSource->getId(),
+			$searchString,
+		);
+		if (!$queryResult->isSuccess())
 		{
-			$dialog->addError(new EntityError(self::ENTITY_ID, $accessError->getMessage(), $accessError->getCode()));
+			foreach ($queryResult->getErrors() as $error)
+			{
+				$dialog->addError(new EntityError(self::ENTITY_ID, $error->getMessage(), $error->getCode()));
+			}
 
 			return [];
 		}
 
-		$cacheKey = "biconnector_external_tables_query_{$this->externalSource->getId()}_{$searchString}";
-		$cacheManager = Application::getInstance()->getManagedCache();
-
-		if ($cacheManager->read(3600, $cacheKey))
-		{
-			$tables = $cacheManager->get($cacheKey);
-		}
-		else
-		{
-			$source = ExternalSource\Source\Factory::getSource($type, $this->externalSource->getId());
-			$queryResult = $source->getEntityList($searchString);
-			$tables = [];
-			if ($queryResult->isSuccess())
-			{
-				$tables = $queryResult->getData();
-
-				$cacheManager->set($cacheKey, $tables);
-			}
-			else
-			{
-				foreach ($queryResult->getErrors() as $error)
-				{
-					$dialog->addError(new EntityError(self::ENTITY_ID, $error->getMessage(), $error->getCode()));
-				}
-			}
-		}
-
-		foreach ($tables as $table)
+		foreach ($queryResult->getData() as $table)
 		{
 			$result[] = $this->makeItem($table);
 		}

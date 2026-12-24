@@ -25,6 +25,39 @@ class PushSender
 		);
 	}
 
+	/**
+	 * @param int[] $userIds
+	 */
+	public static function sendToUsers(array $userIds, PushCommand $command, array $params): void
+	{
+		if (empty($userIds) || !static::isAvailable())
+		{
+			return;
+		}
+
+		\Bitrix\Pull\Event::add(
+			$userIds,
+			[
+				'module_id' => self::MODULE_NAME,
+				'command' => $command->value,
+				'params' => $params,
+			],
+		);
+	}
+
+	/**
+	 * @return list<int>
+	 */
+	public static function usersByTag(string $tag): array
+	{
+		if (!static::isAvailable())
+		{
+			return [];
+		}
+
+		return array_values(array_map('intval', \CPullWatch::getUsersByTag($tag)));
+	}
+
 	public static function subscribeToTag(string $tag): void
 	{
 		if (!static::isAvailable())

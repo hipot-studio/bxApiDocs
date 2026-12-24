@@ -23,6 +23,7 @@ use Bitrix\Location\Service\AddressService;
 use Bitrix\Location\Infrastructure\Service\ErrorService;
 use Bitrix\Location\Service\FormatService;
 use Bitrix\Location\Service\LocationService;
+use Bitrix\Location\Service\RoutingService;
 use Bitrix\Location\Service\StaticMapService;
 use Bitrix\Main\Config\Option;
 
@@ -107,6 +108,11 @@ class Factory implements IFactory
 				];
 				break;
 
+			case RoutingService::class:
+				$result = ['source' => static::loadSource()];
+
+				break;
+
 			case LocationService::class:
 				$result = [
 					'repository' => static::createLocationRepository(
@@ -173,10 +179,15 @@ class Factory implements IFactory
 			return $result;
 		}
 
-		$result = (new Repository\SourceRepository(new Source\OrmConverter()))
-			->findByCode(SourceCodePicker::getSourceCode())
-		;
+		$result = static::loadSource();
 
 		return $result && $result->isAvailable() ? $result : null;
+	}
+
+	protected static function loadSource(): ?Source
+	{
+		return (new Repository\SourceRepository(new Source\OrmConverter()))
+			->findByCode(SourceCodePicker::getSourceCode())
+		;
 	}
 }

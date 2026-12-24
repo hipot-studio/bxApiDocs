@@ -8,6 +8,7 @@ final class PrepareParametersRequest
 		public readonly array $templateParameters,
 		public readonly array $requestParameters,
 		public readonly array $complexDocumentType,
+		public readonly bool $shieldSystemParameters = true,
 	)
 	{}
 }

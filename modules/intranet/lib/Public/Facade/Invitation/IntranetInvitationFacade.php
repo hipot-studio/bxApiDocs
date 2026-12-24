@@ -3,13 +3,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Intranet\Public\Facade\Invitation;
 
+use Bitrix\HumanResources;
+use Bitrix\HumanResources\Type\NodeEntityType;
 use Bitrix\Intranet\Entity\Collection\DepartmentCollection;
 use Bitrix\Intranet\Exception\InvitationFailedException;
 use Bitrix\Intranet\Public\Type\EmailInvitation;
 use Bitrix\Intranet\Entity\User;
+use Bitrix\Intranet\Entity\Department;
 use Bitrix\Intranet\Enum\InvitationType;
 use Bitrix\Intranet\Internal\Util\TransferUser;
 use Bitrix\Intranet\Integration\HumanResources\DepartmentAssigner;
+use Bitrix\Intranet\Integration\HumanResources\PermissionInvitation;
 use Bitrix\Intranet\Repository\UserRepository;
 use Bitrix\Intranet\Public\Service\InvitationService;
 use Bitrix\Intranet\Public\Service\RegistrationService;
@@ -19,20 +23,25 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
+use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
 
 class IntranetInvitationFacade extends InvitationFacade
 {
+	private readonly DepartmentCollection $departmentCollection;
+
 	/**
 	 * @throws ArgumentException
 	 */
 	public function __construct(
-		private readonly DepartmentCollection $departmentCollection,
+		DepartmentCollection $departmentCollection,
 		private readonly array $groupIds = [],
 	)
 	{
+		$this->departmentCollection = $this->resolveDepartmentCollection($departmentCollection);
+
 		parent::__construct(new InvitationService(
 			new UserRepository(),
 			RegistrationService::createByIntranet(),
@@ -77,6 +86,44 @@ class IntranetInvitationFacade extends InvitationFacade
 			'onSendInviteUser',
 			[$this, 'sendInvitation'],
 		);
+	}
+
+	private function resolveDepartmentCollection(DepartmentCollection $selection): DepartmentCollection
+	{
+		$selection = clone $selection;
+
+		if ($selection->empty() || !Loader::includeModule('humanresources'))
+		{
+			return $selection;
+		}
+
+		$nodes = HumanResources\Public\Service\Container::getNodeService()->findAllByIds(
+			nodeIds: $selection->map(static fn(Department $department): ?int => $department->getId()),
+			nodeTypes: [NodeEntityType::DEPARTMENT, NodeEntityType::TEAM],
+		);
+		$hasTeams = !$nodes->filter(
+			static fn(HumanResources\Item\Node $node): bool => $node->type === NodeEntityType::TEAM,
+		)->empty();
+		$hasDepartments = !$nodes->filter(
+			static fn(HumanResources\Item\Node $node): bool => $node->type === NodeEntityType::DEPARTMENT,
+		)->empty();
+
+		if (!$hasTeams || $hasDepartments)
+		{
+			return $selection;
+		}
+
+		$defaultDepartment = PermissionInvitation::createByCurrentUser()->findFirstPossibleAvailableDepartment();
+		if ($defaultDepartment === null)
+		{
+			throw new InvitationFailedException(new ErrorCollection([
+				new Error('No department is available for the invitation.', 'department_unavailable'),
+			]));
+		}
+
+		$selection->add($defaultDepartment);
+
+		return $selection;
 	}
 
 	public function sendInvitation(Event $event): void

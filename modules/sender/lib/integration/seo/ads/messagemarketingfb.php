@@ -488,7 +488,8 @@ class MessageMarketingFb
 	private function getCampaignErrorMessage(array $response): ?string
 	{
 		$hasResult = isset($response['RESULT']);
-		if (!$hasResult && empty($response['error']))
+		// no campaignId means failure: seo answers with an empty array when it or socialservices cannot be used
+		if (!$hasResult && empty($response['error']) && !empty($response['campaignId']))
 		{
 			return null;
 		}

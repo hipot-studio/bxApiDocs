@@ -17,6 +17,7 @@ use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Helper\Dto\MailboxConnect\CrmOptions;
 use Bitrix\Mail\Helper\MailboxSearchIndexHelper;
 use Bitrix\Mail\Integration\Im\Notification;
+use Bitrix\Mail\Integration\Intranet\UserService;
 use Bitrix\Mail\Internal\Service\Mailbox\MailboxEmailOccupancy;
 use Bitrix\Mail\Internal\Service\Mailbox\SettingsWriteCoordinator;
 use Bitrix\Mail\Internal\Service\Mailbox\GeneralSettingsService;
@@ -32,6 +33,7 @@ use Bitrix\Mail\Internal\Service\SourceGeneration\TargetFolderCreator;
 use Bitrix\Mail\Internal\Service\Mailbox\MailboxEmailOccupancyService;
 use Bitrix\Mail\Internal\Service\SenderCacheCleaner;
 use Bitrix\Mail\MailServicesTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactShareCopy;
 use Bitrix\Main;
 use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\Option;
@@ -40,7 +42,9 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Mail\Address;
+use Bitrix\Main\Mail\Sender\AuthStateService;
 use Bitrix\Main\Mail\Sender\UserSenderDataProvider;
+use Bitrix\Main\Mail\Smtp\AuthCheckResult;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\SystemException;
@@ -100,6 +104,38 @@ final class MailboxConnector
 	private ?MailboxConnectDTO $mailboxConnectDTO = null;
 
 	private ?LoggerInterface $logger = null;
+
+	private \Closure $oauthRecoveryEnabled;
+	private \Closure $oauthRecoveryClock;
+	private OAuthRecoveryAnalytics $oauthRecoveryAnalytics;
+
+	private readonly ?\Closure $smtpValidator;
+
+	private readonly ?AuthStateService $authStateService;
+	private ?Main\Mail\Smtp\PublicEndpointResolver $endpointResolver = null;
+
+	private ?\Closure $imapValidator = null;
+
+	// Set for the duration of connectHostedMailbox() only
+	private bool $isHostedConnect = false;
+
+	public function __construct(
+		?\Closure $smtpValidator = null,
+		?AuthStateService $authStateService = null,
+		?callable $oauthRecoveryEnabled = null,
+		?callable $oauthRecoveryClock = null,
+		?OAuthRecoveryAnalytics $oauthRecoveryAnalytics = null,
+	)
+	{
+		$this->smtpValidator = $smtpValidator;
+		$this->authStateService = $authStateService
+			?? (class_exists(AuthStateService::class) ? new AuthStateService() : null);
+		$this->oauthRecoveryEnabled = \Closure::fromCallable($oauthRecoveryEnabled ?? static fn(): bool =>
+			Main\Config\Feature::isEnabled(Mail\Public\Features\OAuthRecoveryNotificationsFeature::class));
+		$this->oauthRecoveryClock = \Closure::fromCallable($oauthRecoveryClock ?? static fn(): int => time());
+		$this->oauthRecoveryAnalytics = $oauthRecoveryAnalytics ?? new OAuthRecoveryAnalytics();
+		$this->endpointResolver = Mail\Helper\SmtpEndpointCapability::createResolver();
+	}
 
 	public function setMailboxConnectDTO(MailboxConnectDTO $mailboxConnectDTO): void
 	{
@@ -475,6 +511,19 @@ final class MailboxConnector
 
 	public static function isValidMailHost(string $host): bool
 	{
+		return self::checkMailHost($host, Mail\Helper\SmtpEndpointCapability::createResolver());
+	}
+
+	/**
+	 * @param Main\Mail\Smtp\PublicEndpointResolver|null $resolver Null when the main module has no resolver
+	 */
+	private static function checkMailHost(string $host, $resolver): bool
+	{
+		if ($resolver !== null)
+		{
+			return !$resolver->isEnforced() || $resolver->resolvePublicEndpoint($host)->isSuccess();
+		}
+
 		if (\Bitrix\Main\ModuleManager::isModuleInstalled('bitrix24'))
 		{
 			// Private addresses can't be used in the cloud
@@ -591,12 +640,21 @@ final class MailboxConnector
 		}
 
 		$mailboxConnectDTO->service = $connectionData['service'];
-		$mailboxConnectDTO->site = $connectionData['site'];
+		$mailboxConnectDTO->site = $this->isHostedConnect && $mailboxConnectDTO->site !== null
+			? $mailboxConnectDTO->site
+			: $connectionData['site'];
 		$mailboxConnectDTO->login = $connectionData['login'];
 		$mailboxConnectDTO->password = $connectionData['password'];
 		$isOAuth = $connectionData['isOAuth'];
 
 		$mailboxData = $this->buildMailboxData($mailboxConnectDTO);
+		if (
+			empty($mailboxConnectDTO->service['SERVER'])
+			&& !$this->validatePublicEndpoint((string)$mailboxData['SERVER'])
+		)
+		{
+			return [];
+		}
 
 		if (!$this->validateImapConnection($mailboxData, $isOAuth))
 		{
@@ -648,6 +706,32 @@ final class MailboxConnector
 			$mailboxConnectDTO->shareAccess ?? [],
 			$this->resolveSmtpFallbackUserPrincipalName($mailboxConnectDTO, $isOAuth),
 		);
+	}
+
+	/** Replaces the live IMAP login check: the closure takes the data of the mailbox and answers whether it passed. */
+	public function withImapValidator(\Closure $imapValidator): self
+	{
+		$this->imapValidator = $imapValidator;
+
+		return $this;
+	}
+
+	/**
+	 * Connects a mailbox of our mail hosting with the kit the hosting issued for it. The only way onto a
+	 * service whose credentials come from outside: the ban of validateConnectionPrerequisites() is lifted
+	 * for this call alone. The site of the mailbox is the one the DTO names, a background call has none.
+	 */
+	public function connectHostedMailbox(MailboxConnectDTO $mailboxConnectDTO): array
+	{
+		$this->isHostedConnect = true;
+		try
+		{
+			return $this->connectMailboxAndSaveIndex($mailboxConnectDTO);
+		}
+		finally
+		{
+			$this->isHostedConnect = false;
+		}
 	}
 
 	public function getMailboxConnectionData(MailboxConnectDTO $mailboxConnectDTO): ?array
@@ -721,9 +805,9 @@ final class MailboxConnector
 			would be locked for editing the moment the mailbox is saved. Leaving the tile of such a
 			service out of the showcase only keeps the form from offering it - this is the ban itself,
 			and it holds for every way in: the connect form, a mass connect and a passwordless request
-			all come through here.
+			all come through here. The one exception is connectHostedMailbox(), which brings the kit.
 		*/
-		if (Mail\MailServicesTable::hasExternalCredentials($service))
+		if (!$this->isHostedConnect && Mail\MailServicesTable::hasExternalCredentials($service))
 		{
 			throw new \Exception(self::EXTERNAL_CREDENTIALS_SERVICE_ERROR_KEY);
 		}
@@ -1173,7 +1257,7 @@ final class MailboxConnector
 
 			$smtpConfig['server'] = $hostname;
 
-			if (!self::isValidMailHost($smtpConfig['server']))
+			if (!self::checkMailHost($smtpConfig['server'], $this->endpointResolver))
 			{
 				$this->addSmtpConnectionError(
 					Loc::getMessage('MAIL_MAILBOX_CONNECTOR_SMTP_SERVER_BAD'),
@@ -1348,6 +1432,12 @@ final class MailboxConnector
 				$accessState['currentAccess'],
 				(int)Main\Engine\CurrentUser::get()->getId(),
 				(int)$mailboxData['USER_ID'],
+			);
+			ContactShareCopy::scheduleForAccessChange(
+				(int)$mailboxId,
+				(int)$mailboxData['USER_ID'],
+				$accessState['previousAccess'],
+				$accessState['currentAccess'],
 			);
 		}
 
@@ -2237,6 +2327,18 @@ final class MailboxConnector
 
 	private function validateImapConnection(array $mailboxData, bool $isOAuth): bool
 	{
+		if ($this->imapValidator !== null)
+		{
+			if (($this->imapValidator)($mailboxData) === true)
+			{
+				return true;
+			}
+
+			$this->addErrorWithMessage();
+
+			return false;
+		}
+
 		$unseen = Mail\Helper::getImapUnseen($mailboxData, 'inbox', $error, $errors);
 		if ($unseen === false)
 		{
@@ -2253,6 +2355,29 @@ final class MailboxConnector
 		}
 
 		return true;
+	}
+
+	private function validatePublicEndpoint(string $host, ?string $errorMessage = null): bool
+	{
+		if ($this->endpointResolver === null || !$this->endpointResolver->isEnforced())
+		{
+			return true;
+		}
+
+		$result = $this->endpointResolver->resolvePublicEndpoint($host);
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		$this->addError(
+			$errorMessage
+				?? Loc::getMessage('MAIL_MAILBOX_CONNECTOR_IMAP_SERVER_BAD')
+				?? 'Mail server address is invalid',
+			self::SERVER_RESPONSE_ERROR_KEY,
+		);
+
+		return false;
 	}
 
 	private function appendMailboxSettingsConfig(array $mailboxData): array
@@ -2417,6 +2542,12 @@ final class MailboxConnector
 			'periodCheck' => (int)$mailbox['PERIOD_CHECK'],
 			'lastMailCheck' => $this->getLastMailCheckData($mailboxId, (int)$mailbox['USER_ID']),
 			'providerRestriction' => $providerRestriction,
+			'oauthRecovery' => (new OAuthNotificationProvider(enabled: $this->oauthRecoveryEnabled))->getSettings(
+				(int)Main\Engine\CurrentUser::get()->getId(),
+				OAuthNotificationProvider::sessionScope(),
+				$mailboxId,
+				($this->oauthRecoveryClock)(),
+			),
 			'options' => $options,
 		];
 	}
@@ -2935,6 +3066,7 @@ final class MailboxConnector
 	}
 
 	/**
+	 * @param int|null $expectedSenderId Require this linked sender before validation and within the write transaction.
 	 * @return array{
 	 *     id: int,
 	 *     email: string,
@@ -2947,6 +3079,7 @@ final class MailboxConnector
 		bool $hasExpectedSourceGenerationId = false,
 		?array $requestedFields = null,
 		?AvatarChange $avatar = null,
+		?int $expectedSenderId = null,
 	): array
 	{
 		if (!MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId))
@@ -3060,6 +3193,7 @@ final class MailboxConnector
 			$crmDenied,
 			$service,
 			$avatar,
+			$expectedSenderId,
 		): Main\Result {
 			$existingSender = self::getMailboxSender(
 				$mailboxId,
@@ -3067,8 +3201,17 @@ final class MailboxConnector
 				$existingData['userId'],
 				readOnly: true,
 			);
-			$prepared = $this->prepareSettingsConnection($mailboxId, $requested, $existingData, $existingSender);
-			if ($prepared === null)
+			if ($expectedSenderId !== null && !$this->matchesAdministrativeSender(
+				$expectedSenderId, $mailboxId, $existingSender,
+			))
+			{
+				return $this->settingsConflict('SMTP_SENDER_CHANGED');
+			}
+			$recoveryEnabled = ($this->oauthRecoveryEnabled)();
+			$isRecovery = $recoveryEnabled && $requested->oauthRecoveryContext !== null;
+			$prepared = $isRecovery ? null
+				: $this->prepareSettingsConnection($mailboxId, $requested, $existingData, $existingSender);
+			if (!$isRecovery && $prepared === null)
 			{
 				if ($this->getErrors() === [])
 				{
@@ -3081,6 +3224,7 @@ final class MailboxConnector
 			}
 
 			$coordinator = new SettingsWriteCoordinator();
+			$ownsRootTransaction = OAuthTransactionState::isActive(Main\Application::getConnection()) === false;
 
 			return $coordinator->execute(
 				$mailboxId,
@@ -3098,6 +3242,10 @@ final class MailboxConnector
 					$coordinator,
 					$avatar,
 					$resourceId,
+					$recoveryEnabled,
+					$isRecovery,
+					$ownsRootTransaction,
+					$expectedSenderId,
 				): Main\Result {
 					$mailbox = $state['mailbox'];
 					if ($avatar !== null)
@@ -3121,6 +3269,12 @@ final class MailboxConnector
 						readOnly: true,
 						lockedSenders: $senderRows,
 					);
+					if ($expectedSenderId !== null && !$this->matchesAdministrativeSender(
+						$expectedSenderId, $mailboxId, $sender, $mailbox,
+					))
+					{
+						return $this->settingsConflict('SMTP_SENDER_CHANGED');
+					}
 					$fresh = $existingData;
 					$decodedMailbox = $mailbox;
 					$decodedMailbox['PASSWORD'] = SettingsWriteCoordinator::decodeStoredField(
@@ -3130,6 +3284,17 @@ final class MailboxConnector
 					$fresh['smtp'] = $this->getSmtpData($mailboxId, $mailbox, $senderRows);
 					$fresh['userId'] = (int)$mailbox['USER_ID'];
 					$fresh['options'] = $mailbox['OPTIONS'];
+					$recoveryContext = null;
+					if ($isRecovery)
+					{
+						$checked = $this->validateOAuthRecovery($decodedMailbox, $requested);
+						if (!$checked->isSuccess() || $checked->getData()['duplicate'])
+						{
+							return $checked;
+						}
+						$recoveryContext = $checked->getData()['context'];
+					}
+
 					$connectionChanged = $this->hasMigrationConnectionSettingsChanged($requested, $fresh);
 					$protectedChanged = $this->hasProtectedChanges($requested, $fresh);
 					$operations = $state['operations'];
@@ -3163,6 +3328,23 @@ final class MailboxConnector
 						return (new Main\Result())->addErrors($this->getErrors());
 					}
 
+					if ($isRecovery)
+					{
+						$verified = clone $requested;
+						$verified->skipConnectionValidation = false;
+						$prepared = $this->prepareSettingsConnection($mailboxId, $verified, $fresh, $sender);
+						if ($prepared === null)
+						{
+							return $this->getErrors() === []
+								? $this->settingsConflict('OAUTH_RECOVERY_CONFLICT')
+								: (new Main\Result())->addErrors($this->getErrors());
+						}
+						if (Mail\Helper\OAuth::parseMeta((string)$prepared['mailbox']['PASSWORD']) === null)
+						{
+							return $this->settingsConflict('OAUTH_RECOVERY_CONFLICT');
+						}
+					}
+
 					$ownerChanged = $requested->userIdToConnect !== null
 						&& $requested->userIdToConnect !== (int)$mailbox['USER_ID'];
 					$generalPatch = $patch;
@@ -3183,6 +3365,10 @@ final class MailboxConnector
 						return $refreshed;
 					}
 					$current = $refreshed->getData()['mailbox'];
+					// The UID was checked against the row read before the lock; the guards above
+					// have just confirmed that row, so the change is still the one IMAP accepted.
+					$reauthorized = !$recoveryEnabled && $prepared['verifiedOAuthUidChanged']
+						&& (string)$requested->storageOauthUid !== (string)($fresh['imap']['oauthUid'] ?? '');
 					$written = $this->writeProtectedSettings(
 						$current,
 						$requested,
@@ -3191,10 +3377,51 @@ final class MailboxConnector
 						$senderRows,
 						$patch,
 						$afterCommit,
+						clearSyncBackoff: $reauthorized || $isRecovery,
 					);
 					if (!$written->isSuccess())
 					{
 						return $written;
+					}
+					if ($isRecovery)
+					{
+						$marked = (new OAuthEpisodeService(enabled: $this->oauthRecoveryEnabled))
+							->markRecoveringWithinTransaction(
+								$mailboxId, $recoveryContext['episodeKey'], $recoveryContext['credentialEpoch'],
+								($this->oauthRecoveryClock)(),
+							);
+						if (!$marked->isSuccess())
+						{
+							return $marked;
+						}
+						if ($ownsRootTransaction && $marked->getData()['changed'])
+						{
+							$meta = Mail\Helper\OAuth::parseMeta((string)$prepared['mailbox']['PASSWORD']);
+							$event = [
+								'episodeKey' => $recoveryContext['episodeKey'],
+								'category' => 'reconnect',
+								'provider' => $meta['service'] ?? 'unknown',
+								'role' => 'owner',
+								'action' => 'reconnect',
+								'event' => 'recovery',
+							];
+							$eventKey = 'recovery:' . $recoveryContext['episodeKey']
+								. ':' . ($recoveryContext['credentialEpoch'] + 1);
+							$afterCommit[] = fn () => $this->oauthRecoveryAnalytics->send($eventKey, $event);
+						}
+						if (!(new ProblemMailboxStateService())->clearConnectionProblem($mailboxId)['cleared'])
+						{
+							return $this->settingsConflict('OAUTH_RECOVERY_CONFLICT');
+						}
+					}
+					elseif ($recoveryEnabled
+						&& ($requested->password !== null
+							|| ($requested->storageOauthUid !== null && $requested->storageOauthUid !== ''))
+						&& (Mail\Helper\OAuth::parseMeta((string)$prepared['mailbox']['PASSWORD']) !== null
+							|| Mail\Helper\OAuth::parseMeta((string)$decodedMailbox['PASSWORD']) !== null))
+					{
+						(new OAuthEpisodeService(enabled: $this->oauthRecoveryEnabled))
+							->advanceCredentialEpochWithinTransaction($mailboxId);
 					}
 					$afterCommit[] = static function () use ($mailboxId): void {
 						Mail\MailboxTable::cleanCachesByMailboxId($mailboxId);
@@ -3211,7 +3438,19 @@ final class MailboxConnector
 							}
 						}
 					};
-					if ($requested->syncAfterConnection)
+					if ($reauthorized)
+					{
+						$recoveryOwnerId = $requested->userIdToConnect ?? (int)$current['USER_ID'];
+						$recoveryUid = (string)$requested->storageOauthUid;
+						$afterCommit[] = static function () use ($mailboxId, $recoveryOwnerId, $recoveryUid): void {
+							(new MailboxSyncManager($recoveryOwnerId))->recoverAfterReauthorization(
+								$mailboxId,
+								$recoveryUid,
+							);
+						};
+					}
+					// A verified re-authorization asks for one sync, whatever the flag of the request.
+					if ($requested->syncAfterConnection || $reauthorized || $isRecovery)
 					{
 						$afterCommit[] = fn () => $this->syncMailbox($mailboxId);
 					}
@@ -3241,6 +3480,37 @@ final class MailboxConnector
 		return $result->isSuccess() ? $this->settingsResponse($mailboxId) + $result->getData() : [];
 	}
 
+	private function matchesAdministrativeSender(
+		int $senderId,
+		int $mailboxId,
+		?array $sender,
+		?array $mailbox = null,
+	): bool
+	{
+		if ($senderId <= 0 || (int)($sender['ID'] ?? 0) !== $senderId
+			|| ($sender['PARENT_MODULE_ID'] ?? '') !== 'mail'
+			|| (int)($sender['PARENT_ID'] ?? 0) !== $mailboxId)
+		{
+			return false;
+		}
+		if ($mailbox !== null)
+		{
+			if ($mailbox['ACTIVE'] !== MailboxStatus::Active->value
+				|| (int)$sender['USER_ID'] !== (int)$mailbox['USER_ID'])
+			{
+				return false;
+			}
+			$owner = Main\UserTable::query()->setSelect(['ID'])
+				->where('ID', (int)$mailbox['USER_ID'])->where('ACTIVE', 'Y')->fetch();
+			if (!$owner)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	private function retainRequestedSettings(MailboxConnectDTO $dto, ?array $fields): MailboxConnectDTO
 	{
 		$requested = clone $dto;
@@ -3260,6 +3530,7 @@ final class MailboxConnector
 			'uploadOutgoing' => ['upload_outgoing'], 'shareAccess' => ['share_access', 'access'],
 			'useSenderName' => ['use_sender_name'], 'userPrincipalName' => ['user_principal_name'],
 			'link' => [], 'serviceConfig' => [], 'syncAfterConnection' => [],
+			'oauthRecoveryContext' => ['oauth_recovery_context'],
 		];
 		foreach ($aliases as $key => $legacyKeys)
 		{
@@ -3384,7 +3655,7 @@ final class MailboxConnector
 			'email', 'login', 'password', 'serviceId', 'server', 'port', 'ssl', 'storageOauthUid',
 			'useSmtp', 'serverSmtp', 'portSmtp', 'sslSmtp', 'loginSmtp', 'passwordSMTP',
 			'useLimitSmtp', 'limitSmtp', 'userIdToConnect', 'messageMaxAge', 'serviceConfig',
-			'uploadOutgoing', 'userPrincipalName',
+			'uploadOutgoing', 'userPrincipalName', 'oauthRecoveryContext',
 		] as $key)
 		{
 			if ($dto->$key !== null)
@@ -3433,6 +3704,7 @@ final class MailboxConnector
 			return true;
 		}
 		if ($newOwnerId <= 0 || !MailboxAccess::hasCurrentUserAccessToChangeMailboxOwner($mailboxId)
+			|| !UserService::isActiveEmployee($newOwnerId)
 			|| !self::checkConnectionLimits($newOwnerId))
 		{
 			$this->addErrorWithMessage();
@@ -3447,6 +3719,43 @@ final class MailboxConnector
 		}
 
 		return true;
+	}
+
+	private function validateOAuthRecovery(array $mailbox, MailboxConnectDTO $requested): Main\Result
+	{
+		$userId = (int)Main\Engine\CurrentUser::get()->getId();
+		try
+		{
+			$context = (new OAuthNotificationSnapshot())->verifyRecoveryContext(
+				$userId, OAuthNotificationProvider::sessionScope(),
+				(string)$requested->oauthRecoveryContext, ($this->oauthRecoveryClock)(),
+			);
+		}
+		catch (\UnexpectedValueException)
+		{
+			return $this->settingsConflict('OAUTH_RECOVERY_CONFLICT');
+		}
+		$state = (new OAuthEpisodeStore())->read((int)$mailbox['ID']);
+		$meta = Mail\Helper\OAuth::parseMeta((string)$mailbox['PASSWORD']);
+		if ($userId !== (int)$mailbox['USER_ID'] || $context['mailboxId'] !== (int)$mailbox['ID']
+			|| $context['episodeKey'] !== $state['episodeKey']
+			|| $requested->storageOauthUid === null || $requested->storageOauthUid === ''
+			|| ($requested->userIdToConnect !== null && $requested->userIdToConnect !== $userId))
+		{
+			return $this->settingsConflict('OAUTH_RECOVERY_CONFLICT');
+		}
+		if ($state['recovering'] && $state['credentialEpoch'] === $context['credentialEpoch'] + 1)
+		{
+			return (new Main\Result())->setData(['id' => (int)$mailbox['ID'], 'duplicate' => true]);
+		}
+		if ($state['category'] !== 'reconnect' || $state['credentialEpoch'] !== $context['credentialEpoch']
+			|| $state['recovering'] || $meta === null
+			|| !hash_equals($context['credentialIdentity'], hash('sha256', $meta['service'] . ':' . $meta['key'])))
+		{
+			return $this->settingsConflict('OAUTH_RECOVERY_CONFLICT');
+		}
+
+		return (new Main\Result())->setData(['duplicate' => false, 'context' => $context]);
 	}
 
 	private function prepareSettingsConnection(
@@ -3487,10 +3796,22 @@ final class MailboxConnector
 			|| ($requested->ssl !== null && $requested->ssl !== ($existing['imap']['ssl'] === 'Y'))
 			|| ($requested->storageOauthUid !== null
 				&& $requested->storageOauthUid !== ($existing['imap']['oauthUid'] ?? ''));
-		if ($imapChanged && !$dto->skipConnectionValidation && !$this->validateImapConnection($mailboxData, $isOAuth))
+		if (
+			$imapChanged
+			&& empty($dto->service['SERVER'])
+			&& !$this->validatePublicEndpoint((string)$mailboxData['SERVER'])
+		)
 		{
 			return null;
 		}
+		if (($imapChanged || (($this->oauthRecoveryEnabled)() && $requested->oauthRecoveryContext !== null))
+			&& !$dto->skipConnectionValidation && !$this->validateImapConnection($mailboxData, $isOAuth))
+		{
+			return null;
+		}
+		$verifiedOAuthUidChanged = $imapChanged
+			&& !$dto->skipConnectionValidation
+			&& $this->isNewOffice365OAuthUid($requested, $existing, $mailboxData);
 		if ($imapChanged && $dto->skipConnectionValidation && !self::isValidMailHost($mailboxData['SERVER']))
 		{
 			$this->addError(Loc::getMessage('MAIL_PASSWORDLESS_ERROR_INVALID_HOST') ?? '', self::SERVER_RESPONSE_ERROR_KEY);
@@ -3499,6 +3820,7 @@ final class MailboxConnector
 		}
 		$this->setIsSmtpAvailable();
 		$senderFields = $this->hasSmtpSettings($requested) ? $this->prepareSmtpSender($mailboxData, $dto) : null;
+		$smtpAuthObservation = null;
 		if ($this->hasErrors())
 		{
 			return null;
@@ -3530,13 +3852,25 @@ final class MailboxConnector
 					$senderFields,
 					$this->resolveSmtpFallbackUserPrincipalName($dto, $isOAuth),
 					$mailboxId,
-					static function (array $fields): array {
+					function (array $fields) use ($existingSender): array {
 						$smtp = $fields['OPTIONS']['smtp'];
-						$result = Main\Mail\Sender::prepareSmtpConfigForSender($smtp);
+						$senderId = (int)($existingSender['ID'] ?? 0);
+						$generation = $senderId > 0
+							? self::getSmtpGeneration($existingSender['OPTIONS'])
+							: null;
+						$baseline = $this->authStateService?->captureNativeSaveBaseline($senderId, $generation);
+						$observed = $this->authStateService !== null ? AuthCheckResult::Unknown : null;
+						$result = $this->smtpValidator !== null
+							? ($this->smtpValidator)($smtp, $observed)
+							: Mail\Helper\SmtpEndpointCapability::prepareMailboxSmtpConfig(
+								$smtp,
+								$observed,
+								$this->authStateService !== null,
+							);
 						$fields['OPTIONS']['smtp'] = $smtp;
 
 						return $result->isSuccess()
-							? ['confirmed' => true, 'fields' => $fields]
+							? ['confirmed' => true, 'fields' => $fields, 'outcome' => $observed, 'baseline' => $baseline]
 							: ['confirmed' => false, 'errors' => $result->getErrorCollection()];
 					},
 				);
@@ -3547,11 +3881,44 @@ final class MailboxConnector
 					return null;
 				}
 				$smtp = $checked['fields']['OPTIONS']['smtp'];
+				if ($checked['baseline'] !== null && $checked['outcome'] === AuthCheckResult::Success)
+				{
+					$smtpAuthObservation = [
+						'outcome' => $checked['outcome'],
+						'baseline' => $checked['baseline'],
+					];
+				}
 			}
 			$senderFields['OPTIONS']['smtp'] = $smtp;
 		}
 
-		return ['mailbox' => $mailboxData, 'sender' => $senderFields, 'dto' => $dto];
+		return [
+			'mailbox' => $mailboxData,
+			'sender' => $senderFields,
+			'dto' => $dto,
+			'verifiedOAuthUidChanged' => $verifiedOAuthUidChanged,
+			'smtpAuthObservation' => $smtpAuthObservation,
+		];
+	}
+
+	/**
+	 * Whether the save brings a new UID of an Office 365 authorization to the mailbox. The provider
+	 * is taken from the password the save packs, not only from the name of the service, and the
+	 * packed UID must be the requested one.
+	 */
+	private function isNewOffice365OAuthUid(MailboxConnectDTO $requested, array $existing, array $mailboxData): bool
+	{
+		$uid = (string)$requested->storageOauthUid;
+		if ($uid === '' || $uid === (string)($existing['imap']['oauthUid'] ?? ''))
+		{
+			return false;
+		}
+
+		$meta = Mail\Helper\OAuth::parseMeta((string)($mailboxData['PASSWORD'] ?? ''));
+
+		return ($meta['type'] ?? null) === 'oauthb'
+			&& ($meta['service'] ?? null) === Mail\Helper\OAuth\Office365::getServiceName()
+			&& ($meta['key'] ?? null) === $uid;
 	}
 
 	private function writeProtectedSettings(
@@ -3562,6 +3929,7 @@ final class MailboxConnector
 		array $senderRows,
 		GeneralSettingsPatch $patch,
 		array &$afterCommit,
+		bool $clearSyncBackoff = false,
 	): Main\Result
 	{
 		$mailboxId = (int)$mailbox['ID'];
@@ -3593,6 +3961,11 @@ final class MailboxConnector
 		{
 			$updated = $this->applySyncFromOnUpdate(['OPTIONS' => $options], $options, $requested->messageMaxAge);
 			$options = $updated['OPTIONS'];
+		}
+		if ($clearSyncBackoff)
+		{
+			// The delay grew with the failures of the old authorization, which is gone now.
+			unset($options['sync_errors'], $options['next_sync']);
 		}
 		$ownerId = (int)$mailbox['USER_ID'];
 		$newOwnerId = $requested->userIdToConnect ?? $ownerId;
@@ -3635,6 +4008,13 @@ final class MailboxConnector
 				$access['currentAccess'],
 				$userId,
 			);
+			// The contacts collected from this mailbox are in the book of the previous owner.
+			$afterCommit[] = static fn () => ContactShareCopy::scheduleForAccessChange(
+				$mailboxId,
+				$ownerId,
+				$access['previousAccess'],
+				$access['currentAccess'],
+			);
 		}
 		$senderFields = $prepared['sender'];
 		$smtpRequested = $this->hasSmtpSettings($requested);
@@ -3668,6 +4048,7 @@ final class MailboxConnector
 					if (($row['PARENT_MODULE_ID'] === 'mail' && (int)$row['PARENT_ID'] === $mailboxId)
 						|| (int)$row['ID'] === (int)($sender['ID'] ?? 0))
 					{
+						$this->authStateService?->forgetDeletedSender((int)$row['ID']);
 						$connection->queryExecute(sprintf(
 							'DELETE FROM %s WHERE ID = %u',
 							Main\Mail\Internal\SenderTable::getTableName(),
@@ -3679,8 +4060,15 @@ final class MailboxConnector
 			}
 			elseif ($senderFields !== null)
 			{
-				$senderOptions = $sender['OPTIONS'] ?? ['source' => 'mail.client.config'];
-				$senderOptions['smtp'] = $senderFields['OPTIONS']['smtp'];
+				$senderOptions = self::mergeSenderSmtpOptions(
+					$sender['OPTIONS'] ?? ['source' => 'mail.client.config'],
+					$senderFields['OPTIONS']['smtp'],
+				);
+				$writtenGeneration = self::getSmtpGeneration($senderOptions);
+				$generationChanged = $sender === null
+					|| $writtenGeneration !== (
+						self::getSmtpGeneration($sender['OPTIONS'])
+					);
 				if (array_key_exists('useSenderName', $options))
 				{
 					$senderOptions['useSenderName'] = $options['useSenderName'];
@@ -3710,6 +4098,26 @@ final class MailboxConnector
 						return (new Main\Result())->addError(new Error('The SMTP sender was not saved', self::SMTP_SENDER_ERROR_KEY));
 					}
 					$sender = ['ID' => $senderId, 'EMAIL' => $mailbox['EMAIL']];
+				}
+				$observation = $prepared['smtpAuthObservation'] ?? null;
+				if ($generationChanged && $observation !== null)
+				{
+					$writtenSenderId = (int)$sender['ID'];
+					$validatedSmtp = $senderOptions['smtp'];
+					$afterCommit[] = function () use (
+						$writtenSenderId,
+						$writtenGeneration,
+						$validatedSmtp,
+						$observation,
+					): void {
+						$this->authStateService->recordNativeSave(
+							$writtenSenderId,
+							$writtenGeneration,
+							$validatedSmtp,
+							$observation['outcome'],
+							$observation['baseline'],
+						);
+					};
 				}
 				$this->scheduleSenderCache($sender, $mailboxId, $afterCommit);
 			}
@@ -3783,6 +4191,28 @@ final class MailboxConnector
 		}
 
 		return false;
+	}
+
+	private static function getSmtpGeneration(array $options): ?string
+	{
+		return $options['smtpGeneration']
+			?? (class_exists(AuthStateService::class) ? AuthStateService::LEGACY_GENERATION : null);
+	}
+
+	private static function mergeSenderSmtpOptions(array $options, array $smtp): array
+	{
+		$currentSmtp = $options['smtp'] ?? null;
+		$normalizedCurrent = is_array($currentSmtp) ? $currentSmtp : [];
+		$normalizedNew = $smtp;
+		ksort($normalizedCurrent);
+		ksort($normalizedNew);
+		$options['smtp'] = $smtp;
+		if (!is_array($currentSmtp) || $normalizedCurrent !== $normalizedNew)
+		{
+			$options['smtpGeneration'] = bin2hex(random_bytes(16));
+		}
+
+		return $options;
 	}
 
 	private function writeSettingsFields(string $entity, int $id, array $fields): void
@@ -4263,7 +4693,7 @@ final class MailboxConnector
 	}
 
 	/**
-	 * Only personal U-codes are enumerated; department codes are not expanded into members.
+	 * Department revocation checks every label owner with data in this mailbox, including global bindings.
 	 *
 	 * @param string[] $previousAccess
 	 * @param string[] $currentAccess
@@ -4276,11 +4706,6 @@ final class MailboxConnector
 		?int $currentOwnerId = null,
 	): void
 	{
-		if (!Mail\Helper\Label\LabelsFeature::isEnabled())
-		{
-			return;
-		}
-
 		if ($refreshAccess)
 		{
 			$result = (new SettingsWriteCoordinator())->execute(
@@ -4313,6 +4738,17 @@ final class MailboxConnector
 		if ($lostAccessCodes === [] || !$this->mailboxHasLabelData($mailboxId))
 		{
 			return;
+		}
+
+		if ($this->hasNonPersonalAccessCode($lostAccessCodes))
+		{
+			// Expand only members with label data: users without labels have nothing to detach.
+			$users = Mail\Internal\Service\Label\LabelAccessCleanup::getMailboxLabelUserIds($mailboxId);
+			foreach ($users as $userId)
+			{
+				$lostAccessCodes[] = 'U' . $userId;
+			}
+			$lostAccessCodes = array_unique($lostAccessCodes);
 		}
 
 		// With department codes around access is re-checked per user; otherwise the only remaining

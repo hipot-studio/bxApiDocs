@@ -12,16 +12,19 @@ use Bitrix\HumanResources\Service\Container;
 use Bitrix\HumanResources\Service\HcmLink\CompanyDisconnectService;
 use Bitrix\HumanResources\Service\HcmLink\ExclusionService;
 use Bitrix\HumanResources\Service\HcmLink\PinService;
+use Bitrix\HumanResources\Service\HcmLink\SalaryVacationRecoveryService;
 use Bitrix\HumanResources\Type\HcmLink\FieldEntityType;
 use Bitrix\HumanResources\Type\HcmLink\FieldType;
 use Bitrix\HumanResources\Type\HcmLink\JobStatus;
 use Bitrix\HumanResources\Type\HcmLink\JobType;
+use Bitrix\HumanResources\Type\HcmLink\PayrollType;
 use Bitrix\HumanResources\Type\HcmLink\PlacementType;
 use Bitrix\HumanResources\Type\HcmLink\RestEventType;
 use Bitrix\Main\Application;
 use Bitrix\Rest\Exceptions\ArgumentException;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Rest\AccessException;
 use Bitrix\Rest\AuthTypeException;
@@ -704,22 +707,28 @@ class HcmLink extends IRestService
 		$data = $query['data'] ?? null;
 
 		$job = null;
+		$callbackConnection = Application::getConnection();
+		$callbackTransaction = false;
+		$pinNotifications = [];
+		$ownedState = null;
 		try
 		{
 			if (is_numeric($query['job']['id'] ?? null))
 			{
 				$job = $jobRepository->getById((int)$query['job']['id']);
 			}
+			if (in_array($job?->type, [JobType::PIN_REQUEST, JobType::SALARY_VACATION_REQUEST], true))
+			{
+				$callbackConnection->startTransaction();
+				$callbackTransaction = true;
+				$job = $jobRepository->getByIdForUpdate((int)$job->id);
+				$ownedState = self::readActivePayrollCallbackState($job);
+			}
 
-			$shouldDeferJobUpdate
-				= is_array($query['job'] ?? null)
-				&& in_array(
-					$job?->type,
-					[JobType::PIN_REQUEST, JobType::SALARY_VACATION_REQUEST],
-					true,
-				);
+			$isPayrollJob = in_array($job?->type, [JobType::PIN_REQUEST, JobType::SALARY_VACATION_REQUEST], true);
+			$shouldDeferJobUpdate = $isPayrollJob && ($ownedState === null || isset($query['job']['fields']));
 
-			if (is_array($query['job'] ?? null) && !$shouldDeferJobUpdate)
+			if (is_array($query['job'] ?? null) && !$isPayrollJob)
 			{
 				if ($job === null)
 				{
@@ -781,6 +790,18 @@ class HcmLink extends IRestService
 			}
 
 			$salaryVacationEmployee = null;
+			$snapshotValues = [];
+			$rejectedPinField = null;
+			$payrollErrorCode = null;
+			$status = $query['job']['fields']['status'] ?? null;
+			$isCanceledPayroll = $isPayrollJob
+				&& is_string($status) && strtoupper($status) === JobStatus::CANCELED->name;
+			$isCanceledDocument = $isCanceledPayroll && $job->type === JobType::SALARY_VACATION_REQUEST;
+			if ($isCanceledDocument && $job->status->isFinished()
+				&& ($ownedState['state'] ?? null) !== 'REPORT_PENDING')
+			{
+				throw new ArgumentException('Payroll job is no longer active');
+			}
 			foreach ($data as $i => $fieldValue)
 			{
 				$fieldCode = $fieldValue['field'] ?? '';
@@ -793,19 +814,22 @@ class HcmLink extends IRestService
 				}
 				$employeeCode = $fieldValue['employee'] ?? '';
 				$employee = $employeeRepository->getByUnique($company->id, $employeeCode);
+				$isPinRequest = $job?->type === JobType::PIN_REQUEST;
+				$isRequestedEmployee = $job === null || ($employee !== null
+					&& in_array($employee->code, (array)($job->outputData['employees'] ?? []), true));
+				if ($isPinRequest && !$isRequestedEmployee && $field->field === PinService::FIELD_CODE)
+				{
+					$rejectedPinField = $field;
+				}
 				if (is_null($employee))
 				{
 					$errors[] = "Item #{$i} employee '{$employeeCode}' not found for company '{$company->id}'";
 					continue;
 				}
 
-				$isRequestedEmployee =
-					$job === null
-					|| in_array($employee->code, (array)($job->outputData['employees'] ?? []), true);
 				$isRequestedField =
 					$job === null
 					|| in_array($field->field, (array)($job->outputData['fields'] ?? []), true);
-				$isPinRequest = $job?->type === JobType::PIN_REQUEST;
 				$isSalaryVacationRequest = $job?->type === JobType::SALARY_VACATION_REQUEST;
 				if (
 					$isPinRequest
@@ -827,8 +851,36 @@ class HcmLink extends IRestService
 					continue;
 				}
 
+				if ($isCanceledDocument)
+				{
+					if ($companyUuid !== '' && count($data) === 1)
+					{
+						$payrollErrorCode = self::readPayrollErrorCode($fieldValue['value'] ?? null, (int)$job->id);
+					}
+
+					continue;
+				}
+
+				if ($isCanceledPayroll && $ownedState !== null)
+				{
+					continue;
+				}
+
 				$uniqueId = $employee->id;
 				$jobSlotId = $job?->settingsData?->documentIdByEmployeeId[$employee->id] ?? null;
+				if ($isSalaryVacationRequest && $jobSlotId === 0)
+				{
+					// Keep the first response in its job so another report cannot replace it.
+					$receivedAt = time();
+					$snapshotValues[$employee->id][$field->id] ??= [
+						'value' => (string)($fieldValue['value'] ?? ''),
+						'createdAt' => $receivedAt,
+						'expiredAt' => $receivedAt + $field->ttl,
+					];
+					$salaryVacationEmployee = $employee;
+
+					continue;
+				}
 				if ($isPinRequest || $isSalaryVacationRequest)
 				{
 					// Results of these jobs are isolated per job and are accepted only into its slot.
@@ -847,36 +899,63 @@ class HcmLink extends IRestService
 				}
 
 				$savedFieldValue = $fieldValueRepository->getByUnique($uniqueId, $field->id);
+				$isPinField = $field->field === PinService::FIELD_CODE;
+				$receivedAt = new DateTime();
+				$expiresAt = DateTime::createFromTimestamp($receivedAt->getTimestamp() + $field->ttl);
+				if ($isPinField)
+				{
+					$expiresAt = DateTime::createFromTimestamp(PinService::getExpiresAt(new FieldValue(
+						entityId: $uniqueId, fieldId: $field->id, value: '',
+						createdAt: $receivedAt, expiredAt: $expiresAt,
+					), $job));
+				}
+				if ($isPinRequest && $ownedState !== null
+					&& ((string)($fieldValue['value'] ?? '') === '' || $expiresAt->getTimestamp() <= time()))
+				{
+					$errors[] = "Item #{$i} PIN for job '{$job->id}' is invalid or expired";
+
+					continue;
+				}
+
 				if ($savedFieldValue === null)
 				{
-					$fieldValueRepository->add(
+					$savedFieldValue = $fieldValueRepository->add(
 						new FieldValue(
 							entityId: $uniqueId,
 							fieldId: $field->id,
 							value: $fieldValue['value'] ?? '',
-							createdAt: new DateTime(),
-							expiredAt: DateTime::createFromTimestamp(time() + $field->ttl),
+							createdAt: $receivedAt,
+							expiredAt: $expiresAt,
 						),
 					);
 				}
 				else
 				{
-					$savedFieldValue->value = $fieldValue['value'] ?? '';
-					$savedFieldValue->expiredAt = DateTime::createFromTimestamp(time() + $field->ttl);
-					$fieldValueRepository->update($savedFieldValue);
+					if ((!$isPinRequest || $job->settingsData?->salaryVacationRecovery === null)
+						&& (!$isPinField || !hash_equals($savedFieldValue->value, (string)($fieldValue['value'] ?? ''))))
+					{
+						$savedFieldValue->value = $fieldValue['value'] ?? '';
+						$savedFieldValue->expiredAt = $expiresAt;
+						if ($isPinField)
+						{
+							$savedFieldValue->createdAt = $receivedAt;
+						}
+						$fieldValueRepository->update($savedFieldValue);
+					}
 				}
 				// 1C returns the PIN as a field value with the PinService::FIELD_CODE code.
 				// Deliver it immediately instead of exposing it in the common field values response.
 				if (
 					$field->field === PinService::FIELD_CODE
 					&& $isPinRequest
+					&& PinService::getExpiresAt($savedFieldValue, $job) > time()
 				)
 				{
-					Container::getHcmLinkPinService()->deliver(
-						$employee,
-						(string)($fieldValue['value'] ?? ''),
-						$job?->id,
-					);
+					if (empty($job->settingsData?->salaryVacationRecovery['pinReservedAt'])
+						&& empty($job->settingsData?->salaryVacationRecovery['documentJobId']))
+					{
+						$pinNotifications[] = [$employee, (string)($savedFieldValue?->value ?? $fieldValue['value'] ?? '')];
+					}
 				}
 				elseif ($isSalaryVacationRequest)
 				{
@@ -884,6 +963,22 @@ class HcmLink extends IRestService
 					$salaryVacationEmployee = $employee;
 				}
 
+			}
+
+			$jobFields = $query['job']['fields'] ?? null;
+			$cancelRejectedPin = $rejectedPinField !== null && $companyUuid !== '' && count($data) === 1
+				&& is_array($data[0]) && is_array($jobFields)
+				&& self::isDefinitivePinRejection($job, $rejectedPinField, $data[0], $jobFields)
+			;
+			if ($cancelRejectedPin)
+			{
+				$job = $jobRepository->applySalaryVacationResult((int)$job->id, [], JobStatus::CANCELED);
+			}
+			elseif (!empty($snapshotValues))
+			{
+				$outputData = $job->outputData;
+				$job = $jobRepository->applySalaryVacationResult((int)$job->id, $snapshotValues);
+				$job->outputData = $outputData;
 			}
 
 			if ($shouldDeferJobUpdate && empty($errors))
@@ -902,16 +997,38 @@ class HcmLink extends IRestService
 
 			if ($shouldDeferJobUpdate && empty($errors))
 			{
-				$jobResult = self::updateLoadedJob($job, $query['job']);
+				$jobResult = self::updateLoadedJob($job, $query['job'], $payrollErrorCode, $ownedState);
 				if ($jobResult !== true)
 				{
 					return $jobResult;
+				}
+				$job = $jobRepository->getById((int)$job->id);
+			}
+			if ($callbackTransaction)
+			{
+				$callbackConnection->commitTransaction();
+				$callbackTransaction = false;
+			}
+			if ($job?->type === JobType::PIN_REQUEST && $job->settingsData?->salaryVacationRecovery !== null)
+			{
+				if (!$cancelRejectedPin && !$isCanceledPayroll)
+				{
+					Container::getHcmLinkSalaryVacationPinNotificationService()->deliverInitial((int)$job->id);
+				}
+			}
+			else
+			{
+				foreach ($pinNotifications as [$employee, $pin])
+				{
+					Container::getHcmLinkPinService()->deliver($employee, $pin, $job?->id);
 				}
 			}
 
 			if (
 				$salaryVacationEmployee !== null
 				&& $job?->status === JobStatus::DONE
+				&& ($ownedState['state'] ?? null) !== 'REPORT_READY'
+				&& ($ownedState === null || self::isCompleteJobResponse($job))
 			)
 			{
 				Container::getHcmLinkPinService()->deliverDocument($salaryVacationEmployee, (int)$job->id);
@@ -921,6 +1038,13 @@ class HcmLink extends IRestService
 		{
 			$errors[] = $e->getMessage();
 		}
+		finally
+		{
+			if ($callbackTransaction)
+			{
+				$callbackConnection->rollbackTransaction();
+			}
+		}
 
 		return [
 			'status' => $errors
@@ -928,6 +1052,79 @@ class HcmLink extends IRestService
 				: 'ok',
 			'errors' => $errors,
 		];
+	}
+
+	private static function readPayrollErrorCode(mixed $value, int $jobId): ?int
+	{
+		if (!is_string($value))
+		{
+			return null;
+		}
+
+		$payload = json_decode($value, true, 8);
+		$requestId = $payload['requestId'] ?? null;
+		$code = $payload['error']['code'] ?? null;
+		if (($requestId !== $jobId && $requestId !== (string)$jobId)
+			|| (!is_string($code) && !is_int($code))
+			|| !preg_match('/^(?:[1-9]|1[0-3])$/D', (string)$code))
+		{
+			return null;
+		}
+
+		return (int)$code;
+	}
+
+	private static function isDefinitivePinRejection(Job $job, Field $field, array $entry, array $jobFields): bool
+	{
+		$status = $jobFields['status'] ?? null;
+		if ($job->status->isFinished() || !is_string($status) || strtoupper($status) !== JobStatus::DONE->name)
+		{
+			return false;
+		}
+		if (isset($jobFields['sent'], $jobFields['total'])
+			&& (!is_numeric($jobFields['sent']) || !is_numeric($jobFields['total'])
+				|| (int)$jobFields['sent'] < (int)$jobFields['total']))
+		{
+			return false;
+		}
+		$employeeCode = $entry['employee'] ?? null;
+		$value = $entry['value'] ?? null;
+		if ((!is_string($employeeCode) && !is_int($employeeCode)) || (string)$employeeCode === ''
+			|| (!is_string($value) && !is_int($value)) || (string)$value === '')
+		{
+			return false;
+		}
+
+		$metadata = $job->settingsData?->salaryVacationRecovery;
+		$employeeId = $metadata['scope']['employeeId'] ?? null;
+		$ownerUserId = $metadata['ownerUserId'] ?? null;
+		if (($metadata['version'] ?? null) !== 1 || ($metadata['pinJobId'] ?? null) !== $job->id
+			|| ($metadata['scope']['period'] ?? null) !== null || ($metadata['pinReservedAt'] ?? null) !== null
+			|| ($metadata['documentJobId'] ?? null) !== null || !is_int($employeeId) || !is_int($ownerUserId)
+			|| ($job->settingsData->documentIdByEmployeeId[$employeeId] ?? null) !== $job->id)
+		{
+			return false;
+		}
+		$type = match ($metadata['scope']['type'] ?? null)
+		{
+			'salary' => PayrollType::SALARY,
+			'vacation' => PayrollType::VACATION,
+			default => null,
+		};
+		if ($type === null || $field->id === null)
+		{
+			return false;
+		}
+		$recovery = new SalaryVacationRecoveryService();
+		$context = $recovery->resolveContext($ownerUserId, $job->companyId, $employeeId, $type, allowMissingPeriod: true);
+
+		return is_array($context) && $recovery->matchesIdentity($metadata, $context)
+			&& $context['pinFieldId'] === $field->id
+			&& ($job->outputData['type'] ?? null) === $context['scope']['type']
+			&& ($job->outputData['employees'] ?? null) === [$context['mapping']['employeeCode']]
+			&& (string)$employeeCode !== $context['mapping']['employeeCode']
+			&& (string)($recovery->getPinValue($job, $context)?->value ?? '') === ''
+		;
 	}
 
 	/**
@@ -943,26 +1140,134 @@ class HcmLink extends IRestService
 		self::checkAuth($restServer);
 
 		$jobId = (int)($query['id'] ?? 0);
+		$jobs = Container::getHcmLinkJobRepository();
+		$connection = Application::getConnection();
+		$transactionStarted = false;
+		$reportEmployee = null;
+		$ownedState = null;
 		try
 		{
-			$job = Container::getHcmLinkJobRepository()->getById($jobId);
+			$job = $jobs->getById($jobId);
 			if ($job === null)
 			{
 				throw new ArgumentException("Job not found");
+			}
+			if (in_array($job->type, [JobType::PIN_REQUEST, JobType::SALARY_VACATION_REQUEST], true))
+			{
+				$connection->startTransaction();
+				$transactionStarted = true;
+				$job = $jobs->getByIdForUpdate($jobId);
+				$ownedState = self::readActivePayrollCallbackState($job);
+			}
+
+			$result = self::updateLoadedJob($job, $query, ownedState: $ownedState);
+			if ($transactionStarted)
+			{
+				if ($result !== true)
+				{
+					return $result;
+				}
+				if (($ownedState['state'] ?? null) === 'REPORT_PENDING'
+					&& $job->status === JobStatus::DONE && self::isCompleteJobResponse($job))
+				{
+					$employeeId = $ownedState['scope']['employeeId'];
+					$reportEmployee = Container::getHcmLinkEmployeeRepository()->getByUnique(
+						$job->companyId, (string)($job->outputData['employees'][0] ?? ''),
+					);
+					if ($reportEmployee?->id !== $employeeId)
+					{
+						$reportEmployee = null;
+					}
+				}
+				$connection->commitTransaction();
+				$transactionStarted = false;
 			}
 		}
 		catch (Exception $e)
 		{
 			return self::formatException($e);
 		}
+		finally
+		{
+			if ($transactionStarted)
+			{
+				$connection->rollbackTransaction();
+			}
+		}
 
-		return self::updateLoadedJob($job, $query);
+		if ($result === true && $job->type === JobType::PIN_REQUEST
+			&& is_string($query['fields']['status'] ?? null)
+			&& strtoupper($query['fields']['status']) !== JobStatus::CANCELED->name
+			&& $job->settingsData?->salaryVacationRecovery !== null)
+		{
+			Container::getHcmLinkSalaryVacationPinNotificationService()->deliverInitial($jobId);
+		}
+		elseif ($reportEmployee !== null)
+		{
+			Container::getHcmLinkPinService()->deliverDocument($reportEmployee, $jobId);
+		}
+
+		return $result;
 	}
 
-	private static function updateLoadedJob(Job $job, array $query): bool|array
+	/** Validates ownership and the acceptance window against the locked payroll row. */
+	private static function readActivePayrollCallbackState(?Job $job): ?array
+	{
+		if ($job === null || in_array($job->status, [JobStatus::CANCELED, JobStatus::EXPIRED], true))
+		{
+			throw new ArgumentException('Payroll job is no longer active');
+		}
+		$metadata = $job->settingsData?->salaryVacationRecovery;
+		if (!is_array($metadata) || ($metadata['version'] ?? null) !== 1)
+		{
+			if (!$job->status->isFinished() && SalaryVacationRecoveryService::isLegacyPayrollExpired($job->updatedAt))
+			{
+				throw new ArgumentException('Payroll job is no longer active');
+			}
+
+			return null;
+		}
+
+		$type = match ($metadata['scope']['type'] ?? null)
+		{
+			'salary' => PayrollType::SALARY,
+			'vacation' => PayrollType::VACATION,
+			default => null,
+		};
+		$ownerUserId = $metadata['ownerUserId'] ?? null;
+		$employeeId = $metadata['scope']['employeeId'] ?? null;
+		if ($type === null || !is_int($ownerUserId) || !is_int($employeeId))
+		{
+			throw new ArgumentException('Payroll job has no current mapping');
+		}
+		$recovery = new SalaryVacationRecoveryService();
+		$context = $recovery->resolveContext(
+			$ownerUserId, $job->companyId, $employeeId, $type,
+			$metadata['scope']['period']['month'] ?? null, $metadata['scope']['period']['year'] ?? null,
+			allowMissingPeriod: $job->type === JobType::PIN_REQUEST,
+		);
+		if ($context instanceof Result)
+		{
+			throw new ArgumentException('Payroll job has no current mapping');
+		}
+		$state = $recovery->stateByJob($job, $context);
+		if (!in_array($state['state'], ['PIN_PENDING', 'PIN_READY', 'REPORT_PENDING', 'REPORT_READY'], true))
+		{
+			throw new ArgumentException('Payroll job is no longer active');
+		}
+
+		return $state;
+	}
+
+	private static function updateLoadedJob(
+		Job $job,
+		array $query,
+		?int $payrollErrorCode = null,
+		?array $ownedState = null,
+	): bool|array
 	{
 		$request
-			= is_array($query['fields'])
+			= is_array($query['fields'] ?? null)
 				? $query['fields']
 				: [];
 		$total
@@ -981,6 +1286,19 @@ class HcmLink extends IRestService
 			= isset($request['data']) && is_array($request['data'])
 				? $request['data']
 				: [];
+		unset($inputData['payrollErrorCode']);
+		if (
+			$job->type === JobType::SALARY_VACATION_REQUEST
+			&& ($status === JobStatus::CANCELED || in_array(0, $job->settingsData?->documentIdByEmployeeId ?? [], true))
+		)
+		{
+			// Report snapshots and verified error codes are server-owned.
+			$inputData = $job->inputData;
+			if ($payrollErrorCode !== null)
+			{
+				$inputData['payrollErrorCode'] = $payrollErrorCode;
+			}
+		}
 
 		$jobService = Container::getHcmLinkJobService();
 
@@ -989,6 +1307,19 @@ class HcmLink extends IRestService
 			if (!$status?->isActual())
 			{
 				throw new ArgumentException("Invalid job status");
+			}
+
+			if ($status === JobStatus::CANCELED && $job->status === JobStatus::DONE && $ownedState !== null)
+			{
+				if (in_array($ownedState['state'], ['PIN_PENDING', 'REPORT_PENDING'], true))
+				{
+					Container::getHcmLinkJobRepository()->cancelIncompleteSalaryVacationJob(
+						$job->id, $payrollErrorCode,
+					);
+					$job->status = JobStatus::CANCELED;
+				}
+
+				return true;
 			}
 
 			$job->done = $done ?? $job->done;
@@ -1032,6 +1363,15 @@ class HcmLink extends IRestService
 			foreach ($fieldCodes as $fieldCode)
 			{
 				$field = Container::getHcmLinkFieldRepository()->getByUnique($job->companyId, $fieldCode);
+				if ($entityId === 0 && $job->type === JobType::SALARY_VACATION_REQUEST)
+				{
+					if ($field === null || !isset($job->inputData['fieldValues'][$employee->id][$field->id]))
+					{
+						return false;
+					}
+
+					continue;
+				}
 				if (
 					$field === null
 					|| Container::getHcmLinkFieldValueRepository()->getByUnique($entityId, $field->id) === null

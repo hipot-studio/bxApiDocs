@@ -13,13 +13,17 @@ use Bitrix\Bizproc\Internal\Config\ConsultationFormFeature;
 use Bitrix\Bizproc\Internal\Config\SimilarTasksSuggestionFeature;
 use Bitrix\Bizproc\Internal\Service\Approval\AvailabilityService;
 use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
+use Bitrix\Bizproc\Internal\Grid\Filter\EmployeeSelectorEntities;
 use Bitrix\Bizproc\Internal\Integration\UI\ConsultationButtonFactory;
 use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationFormConfigProvider;
 use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationSource;
 use Bitrix\Bizproc\Internal\Service\Approval\RuleChainCoverage;
 use Bitrix\Bizproc\Internal\Service\Approval\RuleChainProvider;
 use Bitrix\Bizproc\Internal\Service\TaskSuggestion\SuggestionPreferenceService;
+use Bitrix\Bizproc\Public\Provider\Approval\RunStatus;
+use Bitrix\Bizproc\Public\Provider\Approval\RunStatusProvider;
 use Bitrix\Bizproc\Public\Service\Approval\RuleSetAccessService;
+use Bitrix\Bizproc\UI\WorkflowUserGridView;
 use Bitrix\Lists\Api\Service\ServiceFactory\ProcessService;
 use Bitrix\Lists\Api\Service\ServiceFactory\ServiceFactory;
 use Bitrix\Main\Engine\Contract\Controllerable;
@@ -53,6 +57,8 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	private int $targetUserId;
 
 	private ?RuleChainProvider $ruleChain = null;
+
+	private ?RunStatusProvider $runStatusProvider = null;
 
 	/** Whether the rows of this list may carry the mark of automatic approval, once it has been asked for. */
 	private ?bool $isAutoApprovalAvailable = null;
@@ -858,26 +864,23 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		{
 			(new WorkflowCommentService())->primeUnreadCounters($workflowStates->getIdList(), $userId);
 		}
-		$autoApprovedWorkflows = $this->isAutoApprovalAvailable()
-			? $this->readAutoApprovedWorkflows($workflowStates)
-			: []
-		;
 
+		$rowViews = [];
 		foreach ($workflowStates as $workflowState)
 		{
 			$workflowId = $workflowState->getId();
 
-			$workflowView = new \Bitrix\Bizproc\UI\WorkflowUserGridView(
-				$workflowState,
-				$userId,
-				isset($autoApprovedWorkflows[$workflowId]),
-			);
-			$workflowView
+			$rowViews[$workflowId] = (new WorkflowUserGridView($workflowState, $userId))
 				->setUsedColumns(array_intersect($usedColumns, $allColumns))
 				->setModified($workflows->getUserModified($workflowId))
 				->putRunningTaskFirst($rowTaskIds)
 			;
+		}
 
+		$this->fillAutoRun($rowViews, $workflowStates);
+
+		foreach ($rowViews as $workflowView)
+		{
 			$workflowViews[] = $workflowView->toArray();
 		}
 
@@ -885,12 +888,73 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	}
 
 	/**
-	 * Whether the rows of this page may carry the mark of automatic approval. The answer comes from the
-	 * chain of rule sets of the employee - the same source the automatic run of a task selects by - so a
-	 * set the run would pass by gives no mark. Counted once for a shown list, so no row of it pays for
-	 * the answer.
+	 * Hands each row the state of the review of its approval tasks by the automation: the mark while a task
+	 * is queued for a chain that has a rule for the type of the process, the outcome once the automation left
+	 * the task to the person. The page pays for it once: the statuses of all its waiting approval tasks are
+	 * read by one query, and the coverage of the types - the templates of the page and the chain - only when
+	 * a task of the page is queued, and only for the processes holding one.
 	 *
-	 * A list opened for somebody else never carries the mark: the tasks shown there are decided by the
+	 * @param array<string, WorkflowUserGridView> $rowViews by the id of the process
+	 * @param iterable<\Bitrix\Bizproc\Workflow\WorkflowState> $workflowStates
+	 */
+	private function fillAutoRun(array $rowViews, iterable $workflowStates): void
+	{
+		if (!$rowViews || !$this->isAutoApprovalAvailable())
+		{
+			return;
+		}
+
+		$taskIds = [];
+		foreach ($rowViews as $workflowView)
+		{
+			array_push($taskIds, ...$workflowView->getWaitingApprovalTaskIds());
+		}
+
+		if (!$taskIds)
+		{
+			return;
+		}
+
+		$statuses = $this->getRunStatusProvider()->getForUser($this->getTargetUserId(), $taskIds);
+		if (!$statuses)
+		{
+			return;
+		}
+
+		$queuedStates = [];
+		foreach ($workflowStates as $workflowState)
+		{
+			$workflowView = $rowViews[$workflowState->getId()] ?? null;
+			foreach ($workflowView?->getWaitingApprovalTaskIds() ?? [] as $taskId)
+			{
+				if (($statuses[$taskId] ?? null) === RunStatus::Queued)
+				{
+					$queuedStates[] = $workflowState;
+
+					break;
+				}
+			}
+		}
+
+		$coveredWorkflows = $queuedStates ? $this->readAutoApprovedWorkflows($queuedStates) : [];
+
+		foreach ($rowViews as $workflowId => $workflowView)
+		{
+			$workflowView->setAutoRun($statuses, isset($coveredWorkflows[$workflowId]));
+		}
+	}
+
+	private function getRunStatusProvider(): RunStatusProvider
+	{
+		return $this->runStatusProvider ??= new RunStatusProvider();
+	}
+
+	/**
+	 * Whether the rows of this page may carry the mark of automatic approval or the outcome of the review. A
+	 * task is queued for the automation only when the chain of the person has a rule set, so the chain is not
+	 * read here: the statuses of the page answer that. Counted once for a shown list.
+	 *
+	 * A list opened for somebody else never carries either: the tasks shown there are decided by the
 	 * rules of that person, and the reader of the list is not asked about them.
 	 */
 	private function isAutoApprovalAvailable(): bool
@@ -900,13 +964,9 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 
 	private function readAutoApprovalAvailability(): bool
 	{
-		$targetUserId = $this->getTargetUserId();
-		if ($targetUserId !== $this->getCurrentUserId())
-		{
-			return false;
-		}
-
-		return $this->getRuleChainProvider()->hasChain($targetUserId);
+		return $this->getTargetUserId() === $this->getCurrentUserId()
+			&& (new AvailabilityService())->isEnabledForPortal()
+		;
 	}
 
 	/**
@@ -1340,15 +1400,7 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 					'multiple' => 'N',
 					'dialogOptions' => [
 						'context' => 'filter',
-						'entities' => [
-							[
-								'id' => 'user',
-								'options' => [
-									'intranetUsersOnly' => true,
-									'inviteEmployeeLink' => false,
-								],
-							],
-						],
+						'entities' => EmployeeSelectorEntities::get(),
 					],
 				],
 			],

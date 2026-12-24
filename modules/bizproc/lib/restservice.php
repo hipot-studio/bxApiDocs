@@ -5,6 +5,9 @@ namespace Bitrix\Bizproc;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Automation\Engine\ExternalModifiedTemplateGuard;
 use Bitrix\Bizproc\BaseType\File;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\Button;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ButtonCollection;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ResponseField;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
 use Bitrix\Bizproc\Internal\Service\Pilot\StartFormParameters;
@@ -64,8 +67,14 @@ class RestService extends \IRestService
 		'ReviewActivity',
 		'ApproveActivity',
 		'RequestInformationActivity',
-		'RequestInformationOptionalActivity'
+		'RequestInformationOptionalActivity',
+		self::TASK_NODE_ACTIVITY,
 	];
+
+	// the task node is answered by the id of its button (C-ANSWER), the activity code is CBPTaskNode::ACTIVITY
+	private const TASK_NODE_ACTIVITY = 'TaskNode';
+	// the control the task node reads the pressed button from (CBPTaskNode::CONTROL_BUTTON)
+	private const TASK_NODE_BUTTON_CONTROL = 'bptn_button';
 
 	public static function onRestServiceBuildDescription()
 	{
@@ -1587,6 +1596,13 @@ class RestService extends \IRestService
 		$filter = static::getFilter($params['FILTER'], $fields, array('MODIFIED', 'WORKFLOW_STARTED', 'OVERDUE_DATE'));
 		$order = static::getOrder($params['ORDER'], $fields, array('ID' => 'DESC'));
 
+		// the buttons of a task node are told by the activity of the task, which is read for them alone
+		$isActivityReadForParameters = in_array('PARAMETERS', $select, true) && !in_array('ACTIVITY', $select, true);
+		if ($isActivityReadForParameters)
+		{
+			$select[] = 'ACTIVITY';
+		}
+
 		$currentUserId = self::getCurrentUserId();
 		$isAdmin = static::isAdmin();
 
@@ -1625,6 +1641,11 @@ class RestService extends \IRestService
 			if (isset($row['PARAMETERS']) && is_array($row['PARAMETERS']))
 			{
 				$row['PARAMETERS'] = static::prepareTaskParameters($row['PARAMETERS'], $row);
+			}
+
+			if ($isActivityReadForParameters)
+			{
+				unset($row['ACTIVITY']);
 			}
 
 			$result[] = $row;
@@ -1666,7 +1687,34 @@ class RestService extends \IRestService
 			$filtered['Fields'] = self::externalizeRequestFields($task, $filtered['Fields']);
 		}
 
+		if (($task['ACTIVITY'] ?? null) === self::TASK_NODE_ACTIVITY)
+		{
+			$filtered['Buttons'] = array_map(
+				static fn(Button $button) => [
+					'Id' => $button->id,
+					'Title' => $button->title,
+					'Status' => $button->decision()->userStatus(),
+				],
+				self::taskNodeButtons($parameters)->inDisplayOrder(),
+			);
+		}
+
 		return $filtered;
+	}
+
+	private static function taskNodeButtons(array $parameters): ButtonCollection
+	{
+		$buttons = new ButtonCollection();
+		foreach ((array)($parameters['Buttons'] ?? []) as $rawButton)
+		{
+			$button = Button::tryFromArray($rawButton);
+			if ($button !== null)
+			{
+				$buttons->add($button);
+			}
+		}
+
+		return $buttons;
 	}
 
 	private static function externalizeRequestFields($task, array $fields): array
@@ -1728,7 +1776,10 @@ class RestService extends \IRestService
 					);
 				}
 
-				$result[$property['Name']] = $fieldTypeObject->internalizeValue(FieldType::VALUE_CONTEXT_REST, $values[$property['Name']]);
+				$result[$fieldName] = $fieldTypeObject->internalizeValue(
+					FieldType::VALUE_CONTEXT_REST,
+					$values[$fieldName]
+				);
 			}
 		}
 		return $result;
@@ -1754,17 +1805,8 @@ class RestService extends \IRestService
 			throw new RestException('Incorrect task type', self::ERROR_TASK_TYPE);
 		}
 
-		if (!empty($params['FIELDS']))
-		{
-			$params['FIELDS'] = self::internalizeRequestFields($task, $params['FIELDS']);
-		}
-
 		$errors = array();
-		$request = array(
-			'INLINE_USER_STATUS' => \CBPTaskUserStatus::resolveStatus($params['STATUS']),
-			'task_comment' => !empty($params['COMMENT']) && is_string($params['COMMENT']) ? $params['COMMENT'] : null,
-			'fields' => $params['FIELDS'] ?? null,
-		);
+		$request = self::buildCompleteTaskRequest($task, $params);
 
 		if (!\CBPDocument::postTaskForm($task, $userId, $request, $errors))
 		{
@@ -1772,6 +1814,117 @@ class RestService extends \IRestService
 		}
 
 		return true;
+	}
+
+	/**
+	 * The answer the task form is posted: a task node is answered by the id of its button, and a status given
+	 * beside it must be the meaning of that button; the other activities are answered by the status alone.
+	 *
+	 * @throws RestException
+	 */
+	private static function buildCompleteTaskRequest(array $task, array $params): array
+	{
+		$status = !empty($params['STATUS']) ? \CBPTaskUserStatus::resolveStatus($params['STATUS']) : null;
+		$comment = !empty($params['COMMENT']) && is_string($params['COMMENT']) ? $params['COMMENT'] : null;
+
+		if ($task['ACTIVITY'] === self::TASK_NODE_ACTIVITY)
+		{
+			return self::buildTaskNodeRequest($task, $params, $status, $comment);
+		}
+
+		if ($status === null)
+		{
+			throw new RestException('incorrect STATUS', self::ERROR_TASK_VALIDATION);
+		}
+
+		$fields = $params['FIELDS'] ?? null;
+		if (!empty($fields) && !is_array($fields))
+		{
+			throw new RestException('incorrect FIELDS', self::ERROR_TASK_VALIDATION);
+		}
+
+		return [
+			'INLINE_USER_STATUS' => $status,
+			'task_comment' => $comment,
+			'fields' => !empty($fields) ? self::internalizeRequestFields($task, $fields) : null,
+		];
+	}
+
+	/**
+	 * @throws RestException
+	 */
+	private static function buildTaskNodeRequest(array $task, array $params, ?int $status, ?string $comment): array
+	{
+		$request = [
+			'task_comment' => $comment,
+			'fields' => !empty($params['FIELDS']) ? self::internalizeTaskNodeFields($task, $params['FIELDS']) : null,
+		];
+
+		$buttonId = self::readButtonId($params);
+		if ($buttonId !== null)
+		{
+			// a button the task does not know is refused by the task node itself
+			$button = self::taskNodeButtons((array)($task['PARAMETERS'] ?? []))->findById($buttonId);
+			if ($button !== null && $status !== null && $status !== $button->decision()->userStatus())
+			{
+				throw new RestException('STATUS contradicts BUTTON_ID', self::ERROR_TASK_VALIDATION);
+			}
+
+			$request[self::TASK_NODE_BUTTON_CONTROL] = $buttonId;
+		}
+
+		if ($status !== null)
+		{
+			$request['INLINE_USER_STATUS'] = $status;
+		}
+
+		return $request;
+	}
+
+	private static function readButtonId(array $params): ?string
+	{
+		$buttonId = $params['BUTTON_ID'] ?? null;
+
+		return is_scalar($buttonId) && (string)$buttonId !== '' ? (string)$buttonId : null;
+	}
+
+	/**
+	 * Values of the response fields of a task node by the ids of the fields. A file is given in the form of the
+	 * task only, so a file field is not taken here.
+	 */
+	private static function internalizeTaskNodeFields(array $task, mixed $values): array
+	{
+		if (!is_array($values))
+		{
+			return [];
+		}
+
+		$documentService = \CBPRuntime::GetRuntime(true)->getDocumentService();
+		$result = [];
+
+		foreach ((array)($task['PARAMETERS']['ResponseFields'] ?? []) as $rawField)
+		{
+			$field = ResponseField::tryFromArray($rawField);
+			if ($field === null || $field->type === FieldType::FILE || !array_key_exists($field->id, $values))
+			{
+				continue;
+			}
+
+			$fieldTypeObject = $documentService->getFieldTypeObject(
+				$task['PARAMETERS']['DOCUMENT_TYPE'] ?? [],
+				FieldType::normalizeProperty($field->toArray()),
+			);
+			if ($fieldTypeObject)
+			{
+				$fieldTypeObject->setDocumentId($task['PARAMETERS']['DOCUMENT_ID'] ?? null);
+				$result[$field->id] = $fieldTypeObject->internalizeValue(
+					FieldType::VALUE_CONTEXT_REST,
+					$values[$field->id],
+				);
+			}
+		}
+
+		return $result;
 	}
 
 	public static function delegateTask($params, $n, $server)
@@ -1816,7 +1969,11 @@ class RestService extends \IRestService
 		{
 			throw new RestException('empty TASK_ID', self::ERROR_TASK_VALIDATION);
 		}
-		if (empty($params['STATUS']) || \CBPTaskUserStatus::resolveStatus($params['STATUS']) === null)
+		// the status is needed unless the button is named, and the button tells it then (a task node)
+		if (
+			(empty($params['STATUS']) && self::readButtonId($params) === null)
+			|| (!empty($params['STATUS']) && \CBPTaskUserStatus::resolveStatus($params['STATUS']) === null)
+		)
 		{
 			throw new RestException('incorrect STATUS', self::ERROR_TASK_VALIDATION);
 		}

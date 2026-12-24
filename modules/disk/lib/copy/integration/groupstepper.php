@@ -5,18 +5,11 @@ use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
-use Bitrix\Disk\Internal\Service\Audit\AuditActionContextResolver;
-use Bitrix\Disk\Internal\Service\Audit\AuditCaptureService;
-use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
-use Bitrix\Disk\Internal\Service\Audit\AuditRightsChangeAuditService;
-use Bitrix\Disk\Internal\Service\Audit\AuditRightsEventProducer;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
-use Bitrix\Disk\Public\Event\Audit\AuditRightsEvent;
 use Bitrix\Disk\SystemUser;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
-use Bitrix\Main\Result;
 use Bitrix\Main\Update\Stepper;
 
 class GroupStepper extends Stepper
@@ -102,13 +95,6 @@ class GroupStepper extends Stepper
 				$queueOption['errorBatchesStored'] = true;
 				unset($queueOption['failedFileIds']);
 			}
-			if (empty($queueOption['auditOperationId']))
-			{
-				$queueOption['auditOperationId'] = AuditOperationContextStack::createOperationId();
-				$queueOption['mapIdsCopiedFiles'] = $mapIdsCopiedFiles;
-				$this->saveQueueOption($queueOption);
-			}
-
 			$roleIdMap = $queueOption['roleIdMap'] ?? [];
 			$roleIdMap = is_array($roleIdMap) ? $roleIdMap : [];
 			$accessCodeMapper = new GroupAccessCodeMapper($groupId, $copiedGroupId, $roleIdMap);
@@ -151,7 +137,10 @@ class GroupStepper extends Stepper
 					$folderId = $this->getFolderId($file);
 					$targetFolderId = $mapFolderIds[$folderId] ?? 0;
 					$targetFolder = Folder::loadById($targetFolderId);
-					$copiedFile = $targetFolder ? $file->copyTo($targetFolder, $executiveUserId) : null;
+					$copiedFile = $targetFolder
+						? AuditOperationContextStack::runWithoutAudit(fn() => $file->copyTo($targetFolder, $executiveUserId))
+						: null
+					;
 					if (!$copiedFile || $file->getErrors())
 					{
 						$queueOption['errorOffset'] = ++$errorOffset;
@@ -160,10 +149,7 @@ class GroupStepper extends Stepper
 					}
 					else
 					{
-						$this->setFileRights(
-							$groupId, $copiedGroupId, $file, $copiedFile,
-							$queueOption['auditOperationId'], $executiveUserId, $accessCodeMapper,
-						);
+						$this->setFileRights($file, $copiedFile, $accessCodeMapper);
 						$mapIdsCopiedFiles[$fileId] = (int)$copiedFile->getId();
 					}
 				}
@@ -270,16 +256,11 @@ class GroupStepper extends Stepper
 	}
 
 	private function setFileRights(
-		int $groupId,
-		int $copiedGroupId,
 		BaseObject $sourceFile,
 		BaseObject $copiedFile,
-		?string $operationId = null,
-		?int $executiveUserId = null,
-		?GroupAccessCodeMapper $accessCodeMapper = null,
+		GroupAccessCodeMapper $accessCodeMapper,
 	): void
 	{
-		$accessCodeMapper ??= new GroupAccessCodeMapper($groupId, $copiedGroupId);
 		$rightsManager = Driver::getInstance()->getRightsManager();
 
 		$sourceRights = $rightsManager->getSpecificRights($sourceFile);
@@ -302,48 +283,14 @@ class GroupStepper extends Stepper
 			$newRights[] = $right;
 		}
 
-		AuditTransaction::run(static function (AuditTransaction $owner) use (
-			$rightsManager, $copiedFile, $newRights, $operationId, $executiveUserId, $groupId, $copiedGroupId,
-		): bool {
-			$audit = new AuditRightsChangeAuditService(producer: new AuditRightsEventProducer(
-				sender: static function (AuditRightsEvent $event) use ($groupId, $copiedGroupId): Result {
-					$event = new AuditRightsEvent(
-						eventCode: $event->eventCode, operationId: $event->operationId, source: $event->source,
-						actionContext: $event->actionContext, targetType: $event->targetType, targetId: $event->targetId,
-						targetObject: $event->targetObject, subject: $event->subject,
-						details: $event->details + ['sourceGroupId' => $groupId, 'targetGroupId' => $copiedGroupId],
-						occurredAt: $event->occurredAt,
-						objectSnapshot: $event->objectSnapshot,
-					);
-
-					return (new AuditRightsEventProducer())->publishEvents([$event]);
-				},
-			));
-			$before = $audit->capture($copiedFile);
-			$context = null;
-			AuditCaptureService::runFailOpen(static function () use (
-				$operationId, $executiveUserId, $copiedGroupId, &$context,
-			): Result {
-				$context = AuditOperationContext::create(
-					operationId: $operationId,
-					actionContext: (new AuditActionContextResolver())->resolveForSystemActor($executiveUserId, [
-						'type' => 'system', 'entityType' => 'group_copy', 'entityId' => $copiedGroupId,
-					]),
-				);
-
-				return new Result();
-			});
-			if (!$rightsManager->set($copiedFile, $newRights, $owner, isServiceEdit: true))
-			{
-				return false;
-			}
-			if ($context !== null)
-			{
-				$audit->schedule($copiedFile, $before, $context, $owner);
-			}
-
-			return true;
-		});
+		AuditTransaction::run(
+			static fn(AuditTransaction $owner): bool => $rightsManager->set(
+				$copiedFile,
+				$newRights,
+				$owner,
+				isServiceEdit: true,
+			),
+		);
 	}
 
 	private function getOffset(?Folder $targetRootFolder): int

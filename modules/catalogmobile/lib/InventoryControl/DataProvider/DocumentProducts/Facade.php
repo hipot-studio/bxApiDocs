@@ -7,6 +7,7 @@ use Bitrix\Catalog\Store\EnableWizard\TariffChecker;
 use Bitrix\Catalog\StoreDocumentTable;
 use Bitrix\Catalog\Access\AccessController;
 use Bitrix\Catalog\StoreTable;
+use Bitrix\Catalog\v2\Sku\BaseSku;
 use Bitrix\CatalogMobile\Catalog;
 use Bitrix\CatalogMobile\PermissionsProvider;
 use Bitrix\CatalogMobile\Repository\MeasureRepository;
@@ -74,18 +75,26 @@ class Facade
 		];
 	}
 
-	public static function loadProductModel(int $productId, ?int $documentId = null, ?string $documentType = null): DocumentProductRecord
+	/**
+	 * @param BaseSku|null $variation the variation of the product when the caller has already read it,
+	 *                                so that the assembly does not read it a second time
+	 */
+	public static function loadProductModel(int $productId, ?int $documentId = null, ?string $documentType = null, ?BaseSku $variation = null): DocumentProductRecord
 	{
 		if ($documentType === StoreDocumentTable::TYPE_SALES_ORDERS)
 		{
-			return RealizationProduct::loadProductModel($productId, $documentId, $documentType);
+			return RealizationProduct::loadProductModel($productId, $documentId, $documentType, $variation);
 		}
 
-		return StoreProduct::loadProductModel($productId, $documentId, $documentType);
+		return StoreProduct::loadProductModel($productId, $documentId, $documentType, $variation);
 	}
 
-	public static function buildProductModelFromWizard(ProductFromWizard $product, ?int $documentId = null, ?string $documentType = null): DocumentProductRecord
+	/**
+	 * @param BaseSku|null $variation the variation of the product when the caller has already read it,
+	 *                                so that the assembly does not read it a second time
+	 */
+	public static function buildProductModelFromWizard(ProductFromWizard $product, ?int $documentId = null, ?string $documentType = null, ?BaseSku $variation = null): DocumentProductRecord
 	{
-		return Wizard::buildProductModel($product, $documentId, $documentType);
+		return Wizard::buildProductModel($product, $documentId, $documentType, $variation);
 	}
 }

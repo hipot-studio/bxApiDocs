@@ -3,6 +3,7 @@
 namespace Bitrix\Socialservices\OAuth;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Context;
 use Bitrix\Main\Data\LocalStorage\SessionLocalStorage;
 use Bitrix\Main\Web\Json;
@@ -23,6 +24,14 @@ final class StateService
 	private function saveState(string $state, array $payload): void
 	{
 		$this->storage->set($state, $payload);
+
+		$limit = (int)Option::get('socialservices', 'oauth_state_limit');
+
+		if ($limit > 0 && count($this->storage) > $limit)
+		{
+			$states = array_filter($this->storage->getData(), 'is_array');
+			$this->storage->setData(array_slice($states, -$limit, null, true));
+		}
 	}
 
 	#region public api
@@ -68,7 +77,7 @@ final class StateService
 	public function createState(
 		array $payload,
 		bool $appendTimestamp = true,
-		Context $context = null,
+		?Context $context = null,
 		?array $additionalInfo = null,
 	): string
 	{
@@ -105,6 +114,11 @@ final class StateService
 
 	public function getPayload(string $state): ?array
 	{
+		if (!isset($this->storage[$state]))
+		{
+			return null;
+		}
+
 		$payload = $this->storage->get($state);
 		if (is_array($payload))
 		{

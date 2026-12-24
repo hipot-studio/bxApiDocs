@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Api\Response\WorkflowTemplateService;
 
+use Bitrix\Bizproc\Api\Enum\Template\TemplateActivationBlock;
 use Bitrix\Bizproc\Internal\Service\Analytics\TemplatePublicationFacts;
 use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublication;
 use Bitrix\Bizproc\Result;
@@ -11,6 +12,8 @@ final class SaveTemplateResponse extends Result
 	// Kept beside the data: the editors hand the data of the response over to the client as it is.
 	private ?TemplatePublicationFacts $publicationFacts = null;
 	private ?TemplatePublication $publication = null;
+	private ?bool $active = null;
+	private ?TemplateActivationBlock $activationBlock = null;
 
 	public function getTemplateId(): int
 	{
@@ -69,6 +72,33 @@ final class SaveTemplateResponse extends Result
 	public function setPublication(?TemplatePublication $publication): self
 	{
 		$this->publication = $publication;
+
+		return $this;
+	}
+
+	/**
+	 * Whether the template is put to work after the write; null when the request did not ask to activate it.
+	 */
+	public function isActive(): ?bool
+	{
+		return $this->active;
+	}
+
+	/**
+	 * Why the requested activation was left undone: the activity of the copy belongs to its own flow.
+	 */
+	public function getActivationBlock(): ?TemplateActivationBlock
+	{
+		return $this->activationBlock;
+	}
+
+	/**
+	 * @internal the activation is put by the writer of the module only
+	 */
+	public function setActivation(?bool $isActive, ?TemplateActivationBlock $block = null): self
+	{
+		$this->active = $isActive;
+		$this->activationBlock = $block;
 
 		return $this;
 	}

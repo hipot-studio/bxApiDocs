@@ -12,12 +12,17 @@ use Bitrix\Timeman\V2\Public\Dto\Report\RecordReportType;
 
 class UpsertCommand extends AbstractCommand
 {
+	/**
+	 * @param ?string $baseReportText The marked up text the report text was edited from as plain text.
+	 * The untouched lines get their markup back from it; without it the text is saved as sent.
+	 */
 	public function __construct(
 		public readonly int $recordId,
 		public readonly int $userId,
 		public readonly string $reportText,
 		public readonly string $type = RecordReportType::REPORT,
 		public readonly bool $scheduleAiReport = true,
+		public readonly ?string $baseReportText = null,
 	)
 	{
 	}

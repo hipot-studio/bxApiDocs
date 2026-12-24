@@ -11,16 +11,20 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Main\UI\Filter\Options;
 use Bitrix\Main\Grid;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\Web\Json;
 use Bitrix\Rest\Internal\Integration\UI\CopilotService;
 use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
+use Bitrix\Rest\Internal\Service\Integration\IntegrationProblemPresenter;
 use Bitrix\Rest\Preset\Data\Placement;
 use Bitrix\Rest\Preset\Data\Webhook;
 use Bitrix\Rest\Preset\IntegrationTable;
 use Bitrix\Rest\Preset\Provider;
 use Bitrix\Rest\AppLangTable;
+use Bitrix\Rest\AppTable;
 use Bitrix\Rest\Marketplace\Url;
 
 Loc::loadMessages(__FILE__);
@@ -253,6 +257,22 @@ class RestIntegrationGridComponent extends CBitrixComponent implements Controlle
 			'select' => [
 				'*',
 				'USER_DATA_' => 'USER',
+				'PASSWORD_DATA_ID' => 'PASSWORD.ID',
+				'PASSWORD_DATA_ACTIVE' => 'PASSWORD.ACTIVE',
+				'PASSWORD_DATA_DATE_EXPIRE' => 'PASSWORD.DATE_EXPIRE',
+				'APPLICATION_DATA_ID' => 'APPLICATION_DATA.ID',
+				'APPLICATION_DATA_ACTIVE' => 'APPLICATION_DATA.ACTIVE',
+				'APPLICATION_DATA_INSTALLED' => 'APPLICATION_DATA.INSTALLED',
+				'APPLICATION_DATA_URL_INSTALL' => 'APPLICATION_DATA.URL_INSTALL',
+				'APPLICATION_DATA_INSTALL_COMPLETION_MODE' => 'APPLICATION_DATA.INSTALL_COMPLETION_MODE',
+			],
+			'runtime' => [
+				new Reference(
+					'APPLICATION_DATA',
+					AppTable::class,
+					Join::on('this.APP_ID', 'ref.ID'),
+					['join_type' => Join::TYPE_LEFT],
+				),
 			],
 			'count_total' => true,
 		];
@@ -312,11 +332,17 @@ class RestIntegrationGridComponent extends CBitrixComponent implements Controlle
 		$tariffAccessService = new TariffAccessService();
 		$mapper = new Bitrix\Rest\Model\Mapper\Integration();
 		$items = [];
+		$problemsByIntegration = [];
 
 		foreach ($itemList as $item)
 		{
 			$integrationEntity = $mapper->mapArrayToEntity($item);
 			$item['TITLE'] = htmlspecialcharsbx($item['TITLE']);
+			$problems = IntegrationProblemPresenter::getMessages($item);
+			if (!empty($problems))
+			{
+				$problemsByIntegration[$item['ID']] = $problems;
+			}
 			$owner = [];
 			foreach (['ID', 'TITLE', 'NAME', 'LAST_NAME', 'SECOND_NAME', 'LOGIN', 'EMAIL'] as $field)
 			{
@@ -444,6 +470,7 @@ class RestIntegrationGridComponent extends CBitrixComponent implements Controlle
 		$this->arResult['FILTER'] = $this->getGridFilterHeader();
 		$this->arResult['GRID_HEADERS'] = $this->getGridHeader();
 		$this->arResult['GRID_ITEMS'] = $items;
+		$this->arResult['PROBLEMS'] = $problemsByIntegration;
 		$this->arResult['NAV_OBJECT'] = $nav;
 	}
 

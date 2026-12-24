@@ -5,6 +5,7 @@ namespace Bitrix\Rest\V3\Dto\Meta;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Validation\Rule\PropertyValidationAttributeInterface;
+use Bitrix\Rest\V3\Attribute\Filterable;
 use Bitrix\Rest\V3\Dto\DtoField;
 use Bitrix\Rest\V3\Dto\DtoFieldRelation;
 
@@ -42,6 +43,8 @@ final class FieldMeta implements FieldMetaInterface
 		private readonly ?string $elementType,
 		null|array|DtoFieldRelation $relation,
 		private readonly ?string $dynamicEnumProvider,
+		private readonly bool $likeFilterable,
+		private readonly int $likeMaxLength,
 	)
 	{
 		if (!in_array($type, self::SUPPORTED_TYPES, true))
@@ -86,6 +89,8 @@ final class FieldMeta implements FieldMetaInterface
 			elementType: $data['elementType'] ?? null,
 			relation: $data['relation'] ?? null,
 			dynamicEnumProvider: $data['dynamicEnumProvider'] ?? null,
+			likeFilterable: $data['likeFilterable'] ?? false,
+			likeMaxLength: $data['likeMaxLength'] ?? Filterable::LIKE_MAX_LENGTH,
 		);
 	}
 
@@ -111,6 +116,8 @@ final class FieldMeta implements FieldMetaInterface
 			elementType: $this->elementType,
 			relation: $this->relation,
 			dynamicEnumProvider: $this->dynamicEnumProvider,
+			likeFilterable: $this->likeFilterable,
+			likeMaxLength: $this->likeMaxLength,
 		);
 	}
 
@@ -162,6 +169,16 @@ final class FieldMeta implements FieldMetaInterface
 		return $this->filterable;
 	}
 
+	public function isLikeFilterable(): bool
+	{
+		return $this->likeFilterable;
+	}
+
+	public function getLikeMaxLength(): int
+	{
+		return $this->likeMaxLength;
+	}
+
 	public function isSortable(): bool
 	{
 		return $this->sortable;
@@ -210,6 +227,8 @@ final class FieldMeta implements FieldMetaInterface
 			'elementType' => $this->elementType,
 			'relation' => $this->relation?->toArray(),
 			'dynamicEnumProvider' => $this->dynamicEnumProvider,
+			'likeFilterable' => $this->likeFilterable,
+			'likeMaxLength' => $this->likeMaxLength,
 		];
 	}
 }

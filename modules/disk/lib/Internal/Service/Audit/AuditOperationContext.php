@@ -28,6 +28,8 @@ final class AuditOperationContext
 		public readonly ?AuditActionContext $actionContext = null,
 		public readonly ?string $cascadeRootTargetId = null,
 		public readonly array $selectedTargetIds = [],
+		public readonly bool $skipAudit = false,
+		public readonly bool $suppressObjectEvents = false,
 	)
 	{
 		$this->assertNotEmpty($operationId, 'operationId');
@@ -58,6 +60,8 @@ final class AuditOperationContext
 		?AuditActionContext $actionContext = null,
 		?string $cascadeRootTargetId = null,
 		array $selectedTargetIds = [],
+		bool $skipAudit = false,
+		bool $suppressObjectEvents = false,
 	): self
 	{
 		return new self(
@@ -67,6 +71,8 @@ final class AuditOperationContext
 			actionContext: $actionContext,
 			cascadeRootTargetId: $cascadeRootTargetId,
 			selectedTargetIds: array_map('strval', $selectedTargetIds),
+			skipAudit: $skipAudit,
+			suppressObjectEvents: $suppressObjectEvents,
 		);
 	}
 
@@ -97,12 +103,14 @@ final class AuditOperationContext
 		}
 
 		return new self(
-			operationId: $boundary->operationId,
+			operationId: $this->suppressObjectEvents ? $this->operationId : $boundary->operationId,
 			actionKind: $this->actionKind,
 			channel: $boundaryChannel ?? $nestedChannel,
 			actionContext: $actionContext,
 			cascadeRootTargetId: $this->cascadeRootTargetId,
 			selectedTargetIds: $this->selectedTargetIds,
+			skipAudit: $this->skipAudit || $boundary->skipAudit,
+			suppressObjectEvents: $this->suppressObjectEvents || $boundary->suppressObjectEvents,
 		);
 	}
 

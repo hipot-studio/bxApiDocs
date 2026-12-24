@@ -24,6 +24,7 @@ use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Launch\LaunchService;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApp\OpenAppPayloadBuilder;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApp\OpenAppSettings;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Preview\BlackholeAppLinkDetector;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatOnDemandService;
 
 final class OpenAppLayoutService
@@ -48,10 +49,11 @@ final class OpenAppLayoutService
 		private readonly PortalNavigation $portalNavigation = new PortalNavigation(),
 		private readonly IconStorageService $iconStorage = new IconStorageService(),
 		private readonly ?string $userAgent = null,
+		private readonly BlackholeAppLinkDetector $appLinkDetector = new BlackholeAppLinkDetector(),
 	) {
 	}
 
-	public function renderLayout(int $catalogItemId, int $userId): OpenAppLayoutDto
+	public function renderLayout(int $catalogItemId, int $userId, string $targetUrl = ''): OpenAppLayoutDto
 	{
 		if (!$this->settings->isOpenInIframeEnabled())
 		{
@@ -64,7 +66,7 @@ final class OpenAppLayoutService
 			return $this->createErrorLayout($item);
 		}
 
-		$payload = $this->buildPayload($item, $userId);
+		$payload = $this->buildPayload($item, $userId, targetUrl: $this->resolveTargetUrl($item, $targetUrl));
 		if (is_string($payload))
 		{
 			return $this->createErrorLayout($payload);
@@ -80,13 +82,18 @@ final class OpenAppLayoutService
 			errorCode: '',
 			iconUrl: $iconFileId === null ? null : $this->iconStorage->getPublicUrl($iconFileId),
 			color: $item->getColor(),
+			viewUrl: $this->resolveViewUrl($item),
 		);
 	}
 
-	public function renderPageResponse(int $catalogItemId, int $userId, array $placementFields = []): HttpResponse
-	{
+	public function renderPageResponse(
+		int $catalogItemId,
+		int $userId,
+		array $placementFields = [],
+		string $targetUrl = '',
+	): HttpResponse {
 		$topLevel = Browser::detect($this->userAgent)->getName() === self::MOBILE_APP_BROWSER;
-		$response = $this->renderResponse($catalogItemId, $userId, $topLevel, $placementFields);
+		$response = $this->renderResponse($catalogItemId, $userId, $topLevel, $placementFields, $targetUrl);
 		if ($topLevel)
 		{
 			$response->addHeader('X-Frame-Options', 'DENY');
@@ -96,8 +103,13 @@ final class OpenAppLayoutService
 		return $response;
 	}
 
-	private function renderResponse(int $catalogItemId, int $userId, bool $topLevel, array $placementFields): HttpResponse
-	{
+	private function renderResponse(
+		int $catalogItemId,
+		int $userId,
+		bool $topLevel,
+		array $placementFields,
+		string $targetUrl,
+	): HttpResponse {
 		$item = $this->resolveAccessibleItem($catalogItemId, $userId);
 		if (is_string($item))
 		{
@@ -114,7 +126,7 @@ final class OpenAppLayoutService
 			);
 		}
 
-		$response = $this->openApp($item, $userId, $topLevel, $embeddingFields);
+		$response = $this->openApp($item, $userId, $topLevel, $embeddingFields, $this->resolveTargetUrl($item, $targetUrl));
 		if (is_string($response))
 		{
 			return $this->createHtmlResponse(
@@ -131,12 +143,17 @@ final class OpenAppLayoutService
 		return $response;
 	}
 
-	private function openApp(CatalogItem $item, int $userId, bool $topLevel, array $embeddingFields): HttpResponse|string
-	{
+	private function openApp(
+		CatalogItem $item,
+		int $userId,
+		bool $topLevel,
+		array $embeddingFields,
+		?string $targetUrl,
+	): HttpResponse|string {
 		$signed = $topLevel || $this->settings->isOpenInIframeEnabled();
 		if (!$signed || trim((string)$item->getExternalId()) === '')
 		{
-			$viewUrl = $this->resolveViewUrl($item);
+			$viewUrl = $targetUrl ?? $this->resolveViewUrl($item);
 			if ($viewUrl !== null)
 			{
 				$response = new Redirect($viewUrl);
@@ -148,7 +165,7 @@ final class OpenAppLayoutService
 			return $signed ? OpenAppException::CODE_EXTERNAL_ID_MISSING : self::ERROR_DISABLED;
 		}
 
-		$payload = $this->buildPayload($item, $userId, $embeddingFields);
+		$payload = $this->buildPayload($item, $userId, $embeddingFields, $targetUrl);
 		if (is_string($payload))
 		{
 			return $payload;
@@ -237,8 +254,17 @@ final class OpenAppLayoutService
 		return $item;
 	}
 
-	private function buildPayload(CatalogItem $item, int $userId, array $embeddingFields = []): OpenAppPayload|string
-	{
+	private function buildPayload(
+		CatalogItem $item,
+		int $userId,
+		array $embeddingFields = [],
+		?string $targetUrl = null,
+	): OpenAppPayload|string {
+		if ($targetUrl !== null)
+		{
+			$embeddingFields['TARGET_URL'] = $targetUrl;
+		}
+
 		try
 		{
 			return $this->payloadBuilder->build($item, $userId, $embeddingFields);
@@ -329,6 +355,28 @@ final class OpenAppLayoutService
 		}
 
 		return $viewUrl;
+	}
+
+	private function resolveTargetUrl(CatalogItem $item, string $targetUrl): ?string
+	{
+		if (preg_match('~^https?://[^\x00-\x20\x7f]+$~iD', $targetUrl) !== 1)
+		{
+			return null;
+		}
+
+		$target = new Uri($targetUrl);
+		$view = new Uri((string)$item->getViewUrl());
+		if (
+			$target->getScheme() !== $view->getScheme()
+			|| $target->getAuthority() !== $view->getAuthority()
+			|| preg_match('~(?:^|/)(?:\.|%2e){1,2}(?:/|$)~i', $target->getPath()) === 1
+			|| $this->appLinkDetector->findCatalogItemId($targetUrl) !== $item->getId()
+		)
+		{
+			return null;
+		}
+
+		return str_replace('|', '%7C', $targetUrl);
 	}
 
 	/**

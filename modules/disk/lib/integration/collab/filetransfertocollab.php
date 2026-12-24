@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Integration\Collab;
 
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\Storage;
 use Bitrix\Disk\SystemUser;
 use Bitrix\Main\Localization\Loc;
@@ -50,33 +51,39 @@ class FileTransferToCollab
 
 	public function transferToFolderForUploadedFilesInCollab(): void
 	{
-		if ($this->transferToSpecificFolderInCollab(Folder::CODE_FOR_UPLOADED_FILES))
-		{
-			$this->cleanUpPersonalSpecificFolder(Folder::CODE_FOR_UPLOADED_FILES);
-		}
+		AuditOperationContextStack::runWithoutAudit(function (): void {
+			if ($this->transferToSpecificFolderInCollab(Folder::CODE_FOR_UPLOADED_FILES))
+			{
+				$this->cleanUpPersonalSpecificFolder(Folder::CODE_FOR_UPLOADED_FILES);
+			}
+		});
 	}
 
 	public function transferToFolderForCreatedFilesInCollab(): void
 	{
-		if ($this->transferToSpecificFolderInCollab(Folder::CODE_FOR_CREATED_FILES))
-		{
-			$this->cleanUpPersonalSpecificFolder(Folder::CODE_FOR_CREATED_FILES);
-		}
+		AuditOperationContextStack::runWithoutAudit(function (): void {
+			if ($this->transferToSpecificFolderInCollab(Folder::CODE_FOR_CREATED_FILES))
+			{
+				$this->cleanUpPersonalSpecificFolder(Folder::CODE_FOR_CREATED_FILES);
+			}
+		});
 	}
 
 	public function copyToFolderForUploadedFilesInCollab(): ?File
 	{
-		$collabFile = $this->copyToCollab($this->collabStorage?->getFolderForUploadedFiles());
+		return AuditOperationContextStack::runWithoutAudit(function (): ?File {
+			$collabFile = $this->copyToCollab($this->collabStorage?->getFolderForUploadedFiles());
 
-		if ($collabFile)
-		{
-			$newName = Loc::getMessage('DISK_FILE_TRANSFER_TO_COLLAB_NEW_FILE_IN_COLLAB', [
-				'#NAME#' => $this->file->getName()
-			]);
-			$collabFile->rename($newName, true);
-		}
+			if ($collabFile)
+			{
+				$newName = Loc::getMessage('DISK_FILE_TRANSFER_TO_COLLAB_NEW_FILE_IN_COLLAB', [
+					'#NAME#' => $this->file->getName()
+				]);
+				$collabFile->rename($newName, true);
+			}
 
-		return $collabFile;
+			return $collabFile;
+		});
 	}
 
 	/**

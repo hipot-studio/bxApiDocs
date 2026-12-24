@@ -25,7 +25,13 @@ final class FactoryProvider
 	}
 
 	/**
-	 * @return Factory[]
+	 * @return list<array{
+	 *     entityTypeId: int,
+	 *     entityTypeName: string,
+	 *     title: string,
+	 *     supported: bool,
+	 *     restricted: bool,
+	 * }>
 	 */
 	public static function getFactoriesMetaData(
 		array $categories = [],
@@ -195,7 +201,7 @@ final class FactoryProvider
 		return (
 		$entityTypeId === \CCrmOwnerType::Contact
 			|| $entityTypeId === \CCrmOwnerType::Company
-				? $factory->getDefaultCategory()->getId()
+				? $factory->getDefaultCategory()?->getId()
 				: null
 		);
 	}

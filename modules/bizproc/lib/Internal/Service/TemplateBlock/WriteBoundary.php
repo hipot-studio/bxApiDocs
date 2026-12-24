@@ -18,12 +18,15 @@ final class WriteBoundary
 	 * verified the row with it; the boundary then takes no lock of its own.
 	 * $keepsBody - the operation does not write the body of the template, so the stored body is not read up front:
 	 * the operation gets null instead of it unless the draft has one, and {@see self::read()} reads it on demand.
+	 * $sharesDraft - the operation writes no draft of the template before it opens a nested boundary for it, so the
+	 * nested boundary takes the draft of this snapshot instead of reading it again.
 	 */
 	public function withinLockedTemplate(
 		int $templateId,
 		\Closure $operation,
 		bool $rowLocked = false,
 		bool $keepsBody = false,
+		bool $sharesDraft = false,
 	): Result
 	{
 		$connection = Application::getConnection();
@@ -38,13 +41,29 @@ final class WriteBoundary
 					\Bitrix\Bizproc\Api\Enum\ErrorMessage::TEMPLATE_NOT_FOUND->getCodedError(['#ID#' => $templateId]),
 				);
 			}
-			$draft = $templateId > 0 ? WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId) : null;
+			$outer = isset(self::$lockedSnapshots[$templateId]) ? end(self::$lockedSnapshots[$templateId]) : null;
+			if ($outer !== null && $outer['sharesDraft'])
+			{
+				$draft = $outer['draft'];
+			}
+			elseif ($templateId > 0)
+			{
+				$draft = WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId);
+			}
+			else
+			{
+				$draft = null;
+			}
 			$old = $draft['TEMPLATE_DATA']['TEMPLATE'] ?? null;
 			if (!is_array($old))
 			{
 				$old = $keepsBody ? null : ($templateId > 0 ? $this->readStoredBody($templateId) : []);
 			}
-			self::$lockedSnapshots[$templateId][] = ['template' => $old, 'draft' => $draft];
+			self::$lockedSnapshots[$templateId][] = [
+				'template' => $old,
+				'draft' => $draft,
+				'sharesDraft' => $sharesDraft,
+			];
 			try
 			{
 				$result = $operation($old);

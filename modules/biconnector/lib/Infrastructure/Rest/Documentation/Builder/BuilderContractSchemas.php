@@ -183,6 +183,15 @@ final class BuilderContractSchemas
 					'published' => ['type' => 'boolean'],
 				]),
 				self::placementRecord([
+					'groups' => self::placementGroups(true),
+					'scopes' => self::placementScopes(),
+					'selectedGroupIds' => ['type' => 'array', 'items' => ['type' => 'integer', 'minimum' => 1]],
+					'canClearGroups' => ['type' => 'boolean'],
+					'canModify' => ['type' => 'boolean'],
+					'canModifyScopes' => ['type' => 'boolean'],
+					'published' => ['type' => 'boolean'],
+				]),
+				self::placementRecord([
 					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
 				]),
 				self::placementRecord([
@@ -477,6 +486,40 @@ final class BuilderContractSchemas
 		];
 	}
 
+	private static function reportSliceFields(): array
+	{
+		$date = ['type' => 'string', 'format' => 'date'];
+
+		return [
+			'effectiveSlice' => [
+				'type' => 'object', 'nullable' => true, 'additionalProperties' => false,
+				'required' => ['dashboardId', 'period', 'appliedFilters', 'urlParams'],
+				'properties' => [
+					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+					'period' => [
+						'type' => 'object', 'additionalProperties' => false, 'required' => ['from', 'to'],
+						'properties' => ['from' => $date, 'to' => $date],
+					],
+					'appliedFilters' => [
+						'type' => 'array', 'items' => [
+							'type' => 'object', 'additionalProperties' => false, 'required' => ['name', 'value'],
+							'properties' => [
+								'name' => ['type' => 'string'],
+								'value' => [
+									'type' => 'array',
+									'items' => ['anyOf' => [['type' => 'string'], ['type' => 'number']]],
+								],
+							],
+						],
+					],
+					'urlParams' => ['type' => 'object', 'additionalProperties' => ['type' => 'string']],
+				],
+			],
+			'sourceStatus' => ['type' => 'string', 'enum' => ['ready', 'unavailable']],
+			'sourceUrl' => ['type' => 'string', 'format' => 'uri'],
+		];
+	}
+
 	private static function dashboardGetResult(string $path): array
 	{
 		return [
@@ -485,6 +528,11 @@ final class BuilderContractSchemas
 				'dashboard' => [
 					'type' => 'object',
 					'properties' => [
+						...self::reportSliceFields(),
+						'periodNeedsConfirmation' => [
+							'type' => 'boolean',
+							'description' => 'The dashboard preset did not provide its actual dates.',
+						],
 						'id' => [
 							'type' => 'integer',
 						],
@@ -2236,6 +2284,7 @@ final class BuilderContractSchemas
 				'dashboard' => [
 					'type' => 'object',
 					'properties' => [
+						...self::reportSliceFields(),
 						'title' => [
 							'type' => 'string',
 						],
@@ -2317,26 +2366,47 @@ final class BuilderContractSchemas
 							],
 						],
 						'period' => [
-							'type' => 'object',
-							'properties' => [
-								'from' => [
-									'type' => 'string',
+							'oneOf' => [
+								[
+									'type' => 'object',
+									'properties' => [
+										'from' => ['type' => 'string'],
+										'to' => ['type' => 'string'],
+										'source' => ['type' => 'string', 'enum' => ['caller', 'portal']],
+									],
+									'required' => ['from', 'to', 'source'],
+									'additionalProperties' => false,
 								],
-								'to' => [
-									'type' => 'string',
+								[
+									'type' => 'object',
+									'properties' => [
+										'value' => ['type' => 'string'],
+										'source' => ['type' => 'string', 'enum' => ['dashboard']],
+									],
+									'required' => ['value', 'source'],
+									'additionalProperties' => false,
+								],
+								[
+									'type' => 'object',
+									'properties' => [
+										'value' => ['type' => 'string'],
+										'source' => ['type' => 'string', 'enum' => ['dashboard']],
+										'from' => ['type' => 'string'],
+										'to' => ['type' => 'string'],
+									],
+									'required' => ['value', 'source', 'from', 'to'],
+									'additionalProperties' => false,
 								],
 							],
-							'required' => [
-								'from',
-								'to',
-							],
-							'additionalProperties' => false,
 						],
+						'period_confirmed' => ['type' => 'boolean'],
 					],
 					'required' => [
 						'dashboard_title',
 						'total_charts',
 						'charts_has_more',
+						'period',
+						'period_confirmed',
 					],
 					'additionalProperties' => false,
 				],
@@ -2404,6 +2474,7 @@ final class BuilderContractSchemas
 				'dashboard',
 				'charts',
 				'filter_coverage',
+				'meta',
 			],
 			'additionalProperties' => false,
 		];

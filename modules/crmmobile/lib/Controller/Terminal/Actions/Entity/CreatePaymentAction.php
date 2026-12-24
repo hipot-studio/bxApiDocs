@@ -6,6 +6,7 @@ namespace Bitrix\CrmMobile\Controller\Terminal\Actions\Entity;
 
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Order\Order;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions;
@@ -28,7 +29,11 @@ class CreatePaymentAction extends Action
 		array $products,
 	): ?array
 	{
-		if (!$userPermissions->item()->canReadItem($entity))
+		if (
+			!$userPermissions->item()->canReadItem($entity)
+			// A client closed to the user is no one he receives a payment from (IS_RECEIVE_PAYMENT_CLOSED of the card).
+			|| ToRepository::closedClientTypeIds(ItemIdentifier::createByItem($entity)) !== []
+		)
 		{
 			$this->addError(new Error('Access denied'));
 

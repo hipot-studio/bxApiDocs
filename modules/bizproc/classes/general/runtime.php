@@ -14,8 +14,10 @@ use Bitrix\Bizproc\Internal\Service\Debugger\NodePropertyClassifier;
 use Bitrix\Bizproc\Internal\Service\Debugger\NodeValueIssueDetector;
 use Bitrix\Bizproc\Internal\Service\Debugger\TraceValueNormalizer;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotStartDiagnosticsWriter;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardHolder;
 use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardScope;
 use Bitrix\Bizproc\Internal\Service\ProcessControl\RunStarted\RunStartedCapture;
+use Bitrix\Bizproc\Public\Activity\Interface\MissingAdditionalResultProvider;
 use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\PilotVersionResolver;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
@@ -353,16 +355,20 @@ class CBPRuntime
 		}
 
 		// indirect starts (the automation of a document, the delayed queue) get the marker of a handler as well;
-		// a parameter of that name declared by the template is its own and is not trusted as the marker
-		$loopOrigin = LoopGuardScope::getCurrentOrigin();
-		$givenLoopOrigin = $workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] ?? null;
-		if (
-			$loopOrigin !== null
-			&& ($givenLoopOrigin === null || $givenLoopOrigin === '')
-			&& !array_key_exists(CBPDocument::PARAM_PROCESS_CONTROL_GUARD, $workflowParametersTypes)
-		)
+		// a parameter of that name declared by the chosen version is its own and is never the marker
+		$isLoopGuardDeclared = array_key_exists(CBPDocument::PARAM_PROCESS_CONTROL_GUARD, $workflowParametersTypes);
+		if ($rootActivity instanceof LoopGuardHolder)
 		{
-			$workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] = $loopOrigin;
+			$rootActivity->setLoopGuardMark($this->resolveLoopGuardMark($workflowParameters, $isLoopGuardDeclared));
+		}
+		else
+		{
+			$loopOrigin = LoopGuardScope::getCurrentOrigin();
+			$givenLoopOrigin = $workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] ?? null;
+			if ($loopOrigin !== null && ($givenLoopOrigin === null || $givenLoopOrigin === '') && !$isLoopGuardDeclared)
+			{
+				$workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] = $loopOrigin;
+			}
 		}
 
 		$workflow->initialize($rootActivity, $arDocumentId, $workflowParameters, $workflowVariablesTypes, $workflowParametersTypes, $workflowTemplateId);
@@ -462,6 +468,23 @@ class CBPRuntime
 		unset($workflowParameters[$workflowTemplateId]);
 
 		return array_replace($workflowParameters, $templateParameters);
+	}
+
+	/**
+	 * The mark of the chain of a run being created, see {@see LoopGuardHolder}: the handler at the start of the
+	 * chain, or an empty string for a run outside any chain.
+	 */
+	private function resolveLoopGuardMark(array $workflowParameters, bool $isLoopGuardDeclared): string
+	{
+		// inside the turn of a run the frame decides: a value given by the caller is not taken for the marker
+		if (LoopGuardScope::isActive())
+		{
+			return LoopGuardScope::getCurrentOrigin() ?? '';
+		}
+
+		$givenOrigin = $workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] ?? null;
+
+		return !$isLoopGuardDeclared && is_string($givenOrigin) ? $givenOrigin : '';
 	}
 
 	/**
@@ -980,9 +1003,19 @@ class CBPRuntime
 		{
 			foreach($description['ADDITIONAL_RESULT'] as $propertyKey)
 			{
-				if (isset($activity['Properties'][$propertyKey]) && is_array($activity['Properties'][$propertyKey]))
+				$additionalResult = $activity['Properties'][$propertyKey] ?? null;
+				if (!is_array($additionalResult) && is_array($activity) && is_string($propertyKey))
 				{
-					foreach ($activity['Properties'][$propertyKey] as $id => $prop)
+					$additionalResult = $this->resolveMissingAdditionalResult(
+						(string)$activity['Type'],
+						$propertyKey,
+						is_array($activity['Properties'] ?? null) ? $activity['Properties'] : [],
+					);
+				}
+
+				if (is_array($additionalResult))
+				{
+					foreach ($additionalResult as $id => $prop)
 					{
 						$props[$id] = Bizproc\FieldType::normalizeProperty($prop);
 					}
@@ -991,6 +1024,42 @@ class CBPRuntime
 		}
 
 		return $props;
+	}
+
+	private function resolveMissingAdditionalResult(string $activityType, string $propertyKey, array $properties): ?array
+	{
+		$loadedCode = Container::instance()->getActivitySearcherService()->includeActivityFile($activityType);
+		if (!is_string($loadedCode))
+		{
+			return null;
+		}
+
+		$className = 'CBP' . $loadedCode;
+		if (!class_exists($className, false) || !$this->hasMissingAdditionalResultMethod($className))
+		{
+			return null;
+		}
+
+		/** @var MissingAdditionalResultProvider $className */
+		$result = $className::getMissingAdditionalResult($propertyKey, $properties);
+
+		return is_array($result) ? $result : null;
+	}
+
+	/**
+	 * Detected by the method name rather than by the interface: activities of other modules declare the method
+	 * without `implements`, so that their file still loads with a bizproc version lacking the interface.
+	 */
+	private function hasMissingAdditionalResultMethod(string $className): bool
+	{
+		if (!method_exists($className, 'getMissingAdditionalResult'))
+		{
+			return false;
+		}
+
+		$method = new \ReflectionMethod($className, 'getMissingAdditionalResult');
+
+		return $method->isPublic() && $method->isStatic();
 	}
 
 	public function includeActivityAiDescriptionFile(string $code): bool
@@ -1225,6 +1294,7 @@ class CBPRuntime
 		$classesList[] = DebugWorkflow::class;
 		$classesList[] = Bizproc\BaseType\Value\Date::class;
 		$classesList[] = Bizproc\BaseType\Value\DateTime::class;
+		array_push($classesList, ...Bizproc\BaseType\Value\UnserializeAllowedClasses::ITERABLE_VALUES);
 		$classesList[] = Main\Type\Date::class;
 		$classesList[] = Main\Type\DateTime::class;
 		$classesList[] = Main\Web\Uri::class;

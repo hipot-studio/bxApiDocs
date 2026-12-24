@@ -8,6 +8,7 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Voximplant\Model\CallCrmEntityTable;
 use Bitrix\Voximplant\Model\CallTable;
 use Bitrix\Voximplant\Model\CallUserTable;
+use Bitrix\Voximplant\Routing\AnswerPolicy;
 use Bitrix\Voximplant\Routing\Node;
 
 class Call
@@ -333,15 +334,7 @@ class Call
 	 */
 	public function moveToUser($userId)
 	{
-		$invitedUsers = array_filter($this->users, function ($user)
-		{
-			return ($user['STATUS'] == CallUserTable::STATUS_INVITING);
-		});
-
-		if(!empty($invitedUsers))
-		{
-			$this->removeUsers(array_keys($invitedUsers));
-		}
+		$this->removeAllInvitedUsers();
 
 		$fields = [
 			'USER_ID' => $userId,
@@ -476,6 +469,35 @@ class Call
 			$fields['QUEUE_HISTORY'] = [];
 		}
 		$this->update($fields);
+	}
+
+	/**
+	 * Reads the status of the call and the statuses of its users from the database again.
+	 * Needed when another hit could have changed them after the call was loaded into this one.
+	 * @return void
+	 */
+	public function reloadStatuses(): void
+	{
+		$row = CallTable::getRow([
+			'select' => ['STATUS'],
+			'filter' => ['=ID' => $this->id],
+		]);
+		if ($row)
+		{
+			$this->status = $row['STATUS'];
+		}
+
+		$cursor = CallUserTable::getList([
+			'select' => ['USER_ID', 'STATUS'],
+			'filter' => ['=CALL_ID' => $this->callId],
+		]);
+		while ($row = $cursor->fetch())
+		{
+			if (isset($this->users[$row['USER_ID']]))
+			{
+				$this->users[$row['USER_ID']]['STATUS'] = $row['STATUS'];
+			}
+		}
 	}
 
 	/**
@@ -712,9 +734,10 @@ class Call
 	/**
 	 * @param array $users
 	 * @param bool $sendTimeout
+	 * @param array $timeoutParams Additional params of the timeout event.
 	 * @throws \Exception
 	 */
-	public function removeUsers(array $users, $sendTimeout = true)
+	public function removeUsers(array $users, $sendTimeout = true, array $timeoutParams = [])
 	{
 		foreach ($users as $userId)
 		{
@@ -729,7 +752,7 @@ class Call
 		{
 			if($sendTimeout)
 			{
-				$this->signaling->sendTimeout($users);
+				$this->signaling->sendTimeout($users, $timeoutParams);
 			}
 			foreach ($users as $userId)
 			{
@@ -755,7 +778,13 @@ class Call
 
 		if(!empty($usersToRemove))
 		{
-			$this->removeUsers($usersToRemove);
+			$this->removeUsers($usersToRemove, true, ['reason' => 'reassigned']);
+		}
+
+		$status = AnswerPolicy::statusAfterInvitesRemoved((string)$this->status);
+		if ($status !== null)
+		{
+			$this->updateStatus($status);
 		}
 	}
 

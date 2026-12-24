@@ -106,11 +106,12 @@ trait BiToolBehaviour
 	}
 
 	/**
-	 * The Superset user the tool acts for; reads that need no person without the axis take findActAsUser().
+	 * The Superset user the tool acts for; metadata reads take findActAsUser() instead.
 	 * While the table permission axis is on, the request runs as that person and there is no fallback to
 	 * the service account: a request without a person must not read BI data on behalf of the administrator.
-	 * Without the axis nothing runs as the person: the user keys the limiter and the audit of SQL Lab and owns
-	 * a created dataset, as before act-as, and a request without a person is the administrator.
+	 * Without the axis the dashboard data reads still run as the person, since the dashboard context of
+	 * the guest token is built for them; the user also keys the limiter and the audit of SQL Lab and owns
+	 * a created dataset. A request without a person is then the administrator.
 	 *
 	 * @throws McpException When the caller is unknown or has no Superset user.
 	 */
@@ -135,7 +136,7 @@ trait BiToolBehaviour
 	}
 
 	/**
-	 * The person a read of the tool runs as. While the table permission axis is on it is required, see
+	 * The person a metadata read of the tool runs as. While the table permission axis is on it is required, see
 	 * requireSupersetUser(). Without the axis there is none: the read goes under the service account and needs
 	 * no Superset user, as before act-as.
 	 *
@@ -166,7 +167,8 @@ trait BiToolBehaviour
 			return false;
 		}
 
-		if (!Feature::isBuilderEnabled())
+		// Without BI rights any employee passes all the checks: agents get no BI on such a tariff
+		if (!Feature::isBiBuilderRightsEnabled())
 		{
 			return false;
 		}

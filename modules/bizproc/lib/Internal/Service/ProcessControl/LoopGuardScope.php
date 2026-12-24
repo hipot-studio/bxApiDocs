@@ -29,6 +29,14 @@ final class LoopGuardScope
 		}
 	}
 
+	/**
+	 * Whether a run takes its turn now, one outside any chain included.
+	 */
+	public static function isActive(): bool
+	{
+		return self::$frames !== [];
+	}
+
 	public static function getCurrentOrigin(): ?string
 	{
 		return self::$frames === [] ? null : self::$frames[array_key_last(self::$frames)];

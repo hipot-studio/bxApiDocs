@@ -43,7 +43,7 @@ final class AiAgentsPresetCatalog
 			'id' => 'team_meeting_report',
 			'code' => 'TEAM_MEETING_REPORT',
 			'icon' => 's-group',
-			'agents' => [self::AGENT_COWORK, self::AGENT_EXTERNAL],
+			'agents' => [self::AGENT_BITRIX_GPT, self::AGENT_COWORK, self::AGENT_EXTERNAL],
 		],
 		[
 			'id' => 'monday_digest',

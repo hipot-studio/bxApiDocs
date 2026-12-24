@@ -4,27 +4,54 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TemplateChange;
 
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDescriptor;
+
 final class ActivitySettingTitles
 {
 	private const SERVICE_PROPERTIES = ['Title', 'EditorComment'];
 
 	private readonly ActivitySettingDescriptors $descriptors;
 
+	/** @var array<string, array<string, string>> */
+	private array $titles = [];
+
 	public function __construct(array $documentType, ?ActivitySettingDescriptors $descriptors = null)
 	{
 		$this->descriptors = $descriptors ?? new ActivitySettingDescriptors($documentType);
 	}
 
+	/**
+	 * Document fields dictionaries are named per field by {@see DocumentFieldSettings}, ahead of the provider.
+	 *
+	 * @return array<string, string>
+	 */
 	public function get(string $activityType): array
 	{
-		return self::readTitles(array_map(
-			static fn(array $descriptor): array => [
-				'Name' => $descriptor['title'],
-				'HistoryProperties' => $descriptor['historyProperties'] ?? null,
-				'Hidden' => $descriptor['hidden'] ?? false,
+		return $this->titles[$activityType] ??= $this->readDeclaredTitles($activityType);
+	}
+
+	public function titleOf(string $activityType, string $propertyKey): string
+	{
+		return $this->get($activityType)[$propertyKey] ?? $propertyKey;
+	}
+
+	private function readDeclaredTitles(string $activityType): array
+	{
+		$passportTitles = self::readTitles(array_map(
+			static fn(SettingDescriptor $descriptor): array => [
+				'Name' => $descriptor->title,
+				'HistoryProperties' => $descriptor->historyProperties,
+				'Hidden' => $descriptor->hidden,
 			],
 			$this->descriptors->get($activityType),
 		));
+
+		return $passportTitles + self::readProviderTitles($activityType);
+	}
+
+	private static function readProviderTitles(string $activityType): array
+	{
+		return self::readTitles(ActivitySettingDescriptors::readProviderMap($activityType));
 	}
 
 	private static function readTitles(mixed $map): array

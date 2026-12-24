@@ -372,6 +372,7 @@ class CBPWebHookActivity extends CBPActivity implements IBPConfigurableActivity
 				'FieldName' => 'payload',
 				'Type' => \Bitrix\Bizproc\FieldType::TEXT,
 				'Required' => false,
+				'Sensitive' => true,
 				// The block holds a map and a dialog holds text, so the three windows are handed the map
 				// serialised as one JSON object and hand it back the same way. The name is written out
 				// rather than read off the property handed in: the panel of the new editor builds its
@@ -381,6 +382,9 @@ class CBPWebHookActivity extends CBPActivity implements IBPConfigurableActivity
 				{
 					return CBPWebHookActivity::encodePayload($currentActivity['Properties']['Payload'] ?? null);
 				},
+				'Setter' => static fn($value): array => [
+					'Payload' => CBPWebHookActivity::decodePayload($value) ?? $value,
+				],
 			],
 		];
 	}

@@ -3,8 +3,9 @@
 namespace Bitrix\Intranet\Public\Facade\Invitation;
 
 use Bitrix\Intranet\Entity\Collection\DepartmentCollection;
-use Bitrix\Intranet\Entity\Collection\UserCollection;
 use Bitrix\Intranet\Entity\User;
+use Bitrix\Intranet\Entity\Department;
+use Bitrix\Intranet\Integration\HumanResources\HrUserService;
 use Bitrix\Intranet\Enum\LinkEntityType;
 use Bitrix\Intranet\Infrastructure\InvitationLinkValidator;
 use Bitrix\Intranet\Integration\HumanResources\DepartmentAssigner;
@@ -13,7 +14,8 @@ use Bitrix\Intranet\Internal\Access\InvitationLinkPermission;
 use Bitrix\Intranet\Repository\HrDepartmentRepository;
 use Bitrix\Main\AccessDeniedException;
 use Bitrix\Main\ArgumentException;
-use Bitrix\Main\Event;
+use Bitrix\Main\Error;
+use Bitrix\Main\Result;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
@@ -31,7 +33,7 @@ class DepartmentInvitationLinkFacade extends InvitationLinkFacade
 	public function __construct(mixed $payload)
 	{
 		parent::__construct($payload);
-		$this->departmentRepository = new HrDepartmentRepository();
+		$this->departmentRepository = new HrDepartmentRepository(allowTeams: true);
 		$this->permission = new PermissionInvitation($this->getInvitingUserId());
 		$this->linkPermission = new InvitationLinkPermission();
 
@@ -132,14 +134,63 @@ class DepartmentInvitationLinkFacade extends InvitationLinkFacade
 		}
 	}
 
+	public function assignUserToStructure(User $user): Result
+	{
+		$selectedNodes = $this->filteredByPermissionDepartmentCollection();
+		$departments = (new HrDepartmentRepository())->findAllByIds($selectedNodes->map(
+			static fn(Department $node): ?int => $node->getId(),
+		));
+		$departmentIds = $departments->map(static fn(Department $department): ?int => $department->getId());
+		$teams = $selectedNodes->filter(
+			static fn(Department $node): bool => !in_array($node->getId(), $departmentIds, true),
+		);
+
+		if ($departments->empty() && !(new HrUserService())->isEmployee($user))
+		{
+			$defaultDepartment = $this->permission->findFirstPossibleAvailableDepartment();
+
+			if ($defaultDepartment === null)
+			{
+				return (new Result())->addError(new Error(
+					'No department is available for the invitation.',
+					'department_unavailable',
+				));
+			}
+
+			$departmentIds[] = $defaultDepartment->getId();
+		}
+
+		return (new DepartmentAssigner($teams))->assignUserToTeamsAndDepartments($user, $departmentIds);
+	}
+
 	public function onBeforeUserRegister(array &$data): void
 	{
 		$data['SITE_ID'] = SITE_ID;
 		// iblock department ids are needed to execute CAccess::RecalculateForUser
 		// in OnAfterUserAdd method of CIntranetAuthProvider class
-		$departmentIblockIds = $this->filteredByPermissionDepartmentCollection()
-			->map(fn ($department) => $department->getIblockSectionId())
-		;
+		$departmentIblockIds = [];
+
+		foreach ($this->filteredByPermissionDepartmentCollection() as $department)
+		{
+			$iblockSectionId = $department->getIblockSectionId();
+			if ($iblockSectionId)
+			{
+				$departmentIblockIds[] = $iblockSectionId;
+			}
+		}
+
+		if ($departmentIblockIds === [])
+		{
+			$defaultDepartmentId = $this->permission->findFirstPossibleAvailableDepartment()?->getIblockSectionId();
+
+			if ($defaultDepartmentId === null)
+			{
+				throw new AccessDeniedException('No department is available for the invitation.');
+			}
+
+			$departmentIblockIds[] = $defaultDepartmentId;
+		}
+
 		$data['UF_DEPARTMENT'] = $departmentIblockIds;
 	}
 }

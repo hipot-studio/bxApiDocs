@@ -9,6 +9,7 @@ use Bitrix\BIConnector\Access\TableGroup\SystemTableGroupMap;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
+use Bitrix\BIConnector\Internal\Services\RowRule\ExternalTableTypeReader;
 use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkChangeService;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Main\Application;
@@ -1691,12 +1692,18 @@ final class TableGroupService
 	/**
 	 * Returns the whole table catalog for the selector of the popup.
 	 *
-	 * @return array<int, array{code: string, name: string, type: string}>
+	 * @param ExternalTableTypeReader|null $typeReader Source type of the tables, read once for the whole catalog.
+	 *
+	 * @return array<int, array{code: string, name: string, type: string, source: ?string}> `source` is the source
+	 *     type of an external dataset, null for a table of the product.
 	 */
-	public static function getTables(): array
+	public static function getTables(?ExternalTableTypeReader $typeReader = null): array
 	{
+		$titles = TableCatalogService::getTableTitles();
+		$sources = ($typeReader ?? new ExternalTableTypeReader())->getTypes(array_map('strval', array_keys($titles)));
+
 		$result = [];
-		foreach (TableCatalogService::getTableTitles() as $tableCode => $tableTitle)
+		foreach ($titles as $tableCode => $tableTitle)
 		{
 			// The kind of the table picks its icon, the same pair of icons the dashboard list uses.
 			$isUserTable = TableCatalogService::isUserTable($tableCode);
@@ -1705,6 +1712,7 @@ final class TableGroupService
 				'code' => $tableCode,
 				'name' => $tableTitle,
 				'type' => $isUserTable ? self::TABLE_TYPE_CUSTOM : self::TABLE_TYPE_SYSTEM,
+				'source' => ($sources[(string)$tableCode] ?? null)?->value,
 			];
 		}
 

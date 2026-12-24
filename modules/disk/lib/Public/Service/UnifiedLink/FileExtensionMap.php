@@ -34,6 +34,7 @@ enum FileExtensionMap: string
 				'board', 'flp' => self::Board,
 				'html', 'htm' => self::Html,
 				'pdf' => self::Doc,
+				'odp' => self::Pres,
 				default => null,
 			},
 		};

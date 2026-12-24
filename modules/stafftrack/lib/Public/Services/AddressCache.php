@@ -127,7 +127,7 @@ class AddressCache
 
 		try
 		{
-			return (new Cipher())?->decrypt($payload, (string)CryptoField::getDefaultKey());
+			return (new Cipher())->decrypt($payload, (string)CryptoField::getDefaultKey());
 		}
 		catch (SecurityException $e)
 		{

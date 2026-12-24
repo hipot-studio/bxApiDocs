@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\MessageService\Internal\UI\Provider\Sms;
 
+use Bitrix\Main\Context;
+use Bitrix\Main\ModuleManager;
 use Bitrix\MessageService\Internal\UI\Provider\Provider;
 use Bitrix\MessageService\Public\UI\ConnectionsSlider\Section;
 use Bitrix\MessageService\Public\UI\MessageEditor\ViewChannel;
@@ -19,6 +21,11 @@ final class SmsRu extends Provider
 	public function createConnectionsSliderSections(array $senders): array
 	{
 		[$editorViewChannels, $usedSenders] = $this->createEditorViewChannels($senders);
+		if (ModuleManager::isModuleInstalled('bitrix24') && Context::getCurrent()?->getLanguage() === 'ua')
+		{
+			return [[], $usedSenders];
+		}
+
 		if (empty($editorViewChannels))
 		{
 			return [[], $usedSenders];

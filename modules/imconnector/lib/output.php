@@ -47,13 +47,29 @@ Library::loadMessages();
  * @method static Result saveDomainSite(string $publicUrl)
  *
  * @see \Bitrix\ImConnectorServer\Connectors\Wazzup::getOauthUrl
- * @method Result getOauthUrl()
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::getOauthUrl
+ * @method Result getOauthUrl(array $params = [])
  *
  * @see \Bitrix\ImConnectorServer\Connectors\Wazzup::handleOauthCallback
  * @method Result handleOauthCallback(string $code, ?string $state = null)
  *
  * @see \Bitrix\ImConnectorServer\Connectors\Wazzup::getChannelsList
  * @method Result getChannelsList(?string $apiKey = null)
+ *
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::getBusinessAccounts
+ * @method Result getBusinessAccounts()
+ *
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::requestConnectorState
+ * @method Result requestConnectorState()
+ *
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::bindBusinessAccount
+ * @method Result bindBusinessAccount(array $params = [])
+ *
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::unbindBusinessAccount
+ * @method Result unbindBusinessAccount()
+ *
+ * @see \Bitrix\ImConnectorServer\Connectors\MaxBusiness::checkBusinessRecipient
+ * @method Result checkBusinessRecipient(array $params = [])
  *
  * @package Bitrix\ImConnector
  * @final

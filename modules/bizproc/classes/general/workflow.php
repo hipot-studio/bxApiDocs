@@ -100,6 +100,9 @@ class CBPWorkflow
 	 */
 	private ?RunStartedMessage $runStartedMessage = null;
 
+	/** Lives with the process object for the hit: a failed early write turns the next ones off. */
+	private ?Bizproc\Internal\Service\Debugger\EarlyTraceWriter $earlyTraceWriter = null;
+
 	/** The origin of the chain of the run, resolved once; the instance is stored without it, like the above. */
 	private ?string $loopOriginWorkflowId = null;
 	private bool $isLoopOriginResolved = false;
@@ -1744,6 +1747,12 @@ class CBPWorkflow
 		{
 			$this->runtime->getNodeDataCollector($this->getInstanceId())?->captureEngineInputs($activity, $startTrace);
 		}
+
+		($this->earlyTraceWriter ??= new Bizproc\Internal\Service\Debugger\EarlyTraceWriter())->writeBeforeNode(
+			$activity,
+			$this->getInstanceId(),
+			$this->runtime->getDebugSessionService(),
+		);
 	}
 
 	private function traceActivitySkip(CBPActivity $activity, string $skipReason, ?array $testRunResult = null): void

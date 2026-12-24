@@ -9,6 +9,7 @@ use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Rest\EO_Placement_Collection;
 use Bitrix\Rest\Internal\Entity\Application\Embedding\Embedding;
 use Bitrix\Rest\Internal\Entity\Application\Embedding\EmbeddingCollection;
+use Bitrix\Rest\Internal\Entity\Application\Embedding\EmbeddingLanguage;
 use Bitrix\Rest\Internal\Model\EmbeddingAccessTable;
 use Bitrix\Rest\Internal\Repository\Mapper\EmbeddingMapper;
 use Bitrix\Rest\Internal\Service\Embedding\EmbeddingAccessCodeNormalizer;
@@ -84,31 +85,32 @@ class EmbeddingRepository implements Main\Repository\RepositoryInterface
 	{
 		try
 		{
-			$fields = [
-				'USER_ID' => $targetUserId,
-				'PLACEMENT' => $placement,
-				'PLACEMENT_HANDLER' => $handler,
-				'OPTIONS' => $options,
-				'MODULE_ID' => $moduleId,
-				'ENTITY_TYPE' => $entityType,
-				'ENTITY_ID' => $entityId,
-			];
-
-			if ($iconId !== null)
+			$embedding = new Embedding(
+				placement: $placement,
+				handler: $handler,
+				userId: $targetUserId,
+				iconId: $iconId,
+				options: $options,
+				moduleId: $moduleId,
+				entityType: $entityType,
+				entityId: $entityId,
+			);
+			foreach ($languages as $language)
 			{
-				$fields['ICON_ID'] = $iconId;
+				$embedding->addLanguage(
+					new EmbeddingLanguage(
+						0,
+						$language->languageId,
+						$language->title,
+						$language->description,
+						$language->groupName,
+					),
+				);
 			}
 
-			$addResult = PlacementTable::add($fields);
-			if (!$addResult->isSuccess())
-			{
-				throw new PersistenceException(implode(', ', $addResult->getErrorMessages()));
-			}
+			$this->save($embedding);
 
-			$embeddingId = (int)$addResult->getId();
-			$this->insertLanguages($embeddingId, $languages);
-
-			return $embeddingId;
+			return (int)$embedding->getId();
 		}
 		catch (PersistenceException $exception)
 		{
@@ -118,6 +120,46 @@ class EmbeddingRepository implements Main\Repository\RepositoryInterface
 		{
 			throw new PersistenceException($exception->getMessage(), previous: $exception);
 		}
+	}
+
+	public function save(Embedding $embedding): void
+	{
+		$isNew = !$embedding->getId();
+
+		try
+		{
+			$result = $this->mapper->convertToOrm($embedding)->save();
+		}
+		catch (\Exception $exception)
+		{
+			throw new PersistenceException($exception->getMessage(), previous: $exception);
+		}
+
+		if (!$result->isSuccess())
+		{
+			throw new PersistenceException(implode(', ', $result->getErrorMessages()));
+		}
+
+		if ($isNew)
+		{
+			$embedding->setId((int)$result->getId());
+		}
+		else
+		{
+			PlacementLangTable::deleteByPlacement((int)$embedding->getId());
+		}
+
+		$languages = [];
+		foreach ($embedding->getLanguages() as $language)
+		{
+			$languages[] = new EmbeddingLanguageDto(
+				$language->getLanguageId(),
+				$language->getTitle(),
+				$language->getDescription(),
+				$language->getGroupName(),
+			);
+		}
+		$this->insertLanguages((int)$embedding->getId(), $languages);
 	}
 
 	public function deleteById(int $embeddingId): bool
@@ -150,6 +192,18 @@ class EmbeddingRepository implements Main\Repository\RepositoryInterface
 		{
 			throw new PersistenceException($exception->getMessage(), previous: $exception);
 		}
+	}
+
+	public function getPlacementsByAppId(int $appId): array
+	{
+		$rows = PlacementTable::query()
+			->setSelect(['ID', 'PLACEMENT'])
+			->where('APP_ID', $appId)
+			->setOrder(['ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_column($rows, 'PLACEMENT', 'ID');
 	}
 
 	public function getListByClientId(string $clientId, int $limit = 50, int $offset = 0, ?array $userIds = null): EmbeddingCollection

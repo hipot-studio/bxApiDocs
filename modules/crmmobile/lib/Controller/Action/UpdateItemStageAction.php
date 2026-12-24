@@ -11,7 +11,7 @@ class UpdateItemStageAction extends Action
 {
 	use PublicErrorsTrait;
 
-	public function run(int $id, int $stageId, string $entityType, array $extra = [])
+	public function run(int $id, int $stageId, string $entityType, array $extra = []): ?array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -25,6 +25,8 @@ class UpdateItemStageAction extends Action
 			$errors = $this->markErrorsAsPublic($result->getErrors());
 			$this->addErrors($errors);
 		}
+
+		return null;
 	}
 
 	private function update(int $id, int $stageId, string $entityType, array $extra = []): Result

@@ -2,9 +2,9 @@
 
 namespace Bitrix\StaffTrack\Internal\Service\Office\AccessRequest;
 
-use Bitrix\Main\UserTable;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\DepartmentProvider;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
+use Bitrix\StaffTrack\Internal\Integration\Main\ActiveUserFilter;
 
 /**
  * Who decides on a request of a person to see the staff of an office: the heads of the person, or the
@@ -76,19 +76,7 @@ class RecipientResolver
 	 */
 	protected function filterActive(array $userIds): array
 	{
-		if ($userIds === [])
-		{
-			return [];
-		}
-
-		$rows = UserTable::query()
-			->setSelect(['ID'])
-			->whereIn('ID', $userIds)
-			->where('ACTIVE', 'Y')
-			->fetchAll()
-		;
-
-		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
+		return (new ActiveUserFilter())->filter($userIds);
 	}
 
 	/**

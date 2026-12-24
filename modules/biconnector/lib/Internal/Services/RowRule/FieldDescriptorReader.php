@@ -18,7 +18,7 @@ final class FieldDescriptorReader
 
 	private readonly TableDescriptionLoaderInterface $tableLoader;
 
-	/** @var array<string, array{name: string, fields: array<string, FieldDescriptor>}|null> */
+	/** @var array<string, array{name: string, fields: array<string, FieldDescriptor>, hasUnions: bool}|null> */
 	private array $tables = [];
 
 	/**
@@ -55,9 +55,17 @@ final class FieldDescriptorReader
 	}
 
 	/**
+	 * Whether the table is built of several queries: its rows have no keys a single subquery can select.
+	 */
+	public function hasUnions(string $tableCode): bool
+	{
+		return $this->getTable($tableCode)['hasUnions'] ?? false;
+	}
+
+	/**
 	 * @param string $tableCode
 	 *
-	 * @return array{name: string, fields: array<string, FieldDescriptor>}|null
+	 * @return array{name: string, fields: array<string, FieldDescriptor>, hasUnions: bool}|null
 	 */
 	private function getTable(string $tableCode): ?array
 	{
@@ -88,6 +96,7 @@ final class FieldDescriptorReader
 		return [
 			'name' => (string)($rawTable['NAME'] ?? ''),
 			'fields' => $fields,
+			'hasUnions' => !empty($rawTable['UNIONS']),
 		];
 	}
 
@@ -126,6 +135,7 @@ final class FieldDescriptorReader
 				&& RlsFieldSupport::isApplicable($info, $groupKeys)
 				&& $this->isSupported($type, $kind, $owner, $rawFields),
 			$collation,
+			RlsFieldSupport::isLinkKey($info, $groupKeys),
 		);
 	}
 

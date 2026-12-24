@@ -5,8 +5,10 @@ namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 use Bitrix\Bizproc\Activity\ActivityDescription;
 use Bitrix\Bizproc\Activity\Dto\NodeSettings;
 use Bitrix\Bizproc\Activity\Enum\ActivityNodeType;
+use Bitrix\Bizproc\Activity\ReturnPropertiesResolver;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\AI\Agent\Generator\TemplateBuilder\ActivityRegistry;
+use Bitrix\Bizproc\Internal\Service\Activity\ActionCatalogMap;
 use Bitrix\Bizproc\Internal\Service\Activity\ComplexActivityService;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
 use Bitrix\Bizproc\Public\Service\Activity\ActivityNameGeneratorService;
@@ -25,7 +27,6 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\RuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\Activity\Complex\ConvertRuleCommand;
 use Bitrix\BizprocDesigner\Internal\Command\Activity\Complex\ConvertRuleCommandResult;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Exception\CommandValidateException;
 use Bitrix\BizprocDesigner\Internal\Entity\ActivityData;
 use Bitrix\BizprocDesigner\Internal\Entity\AgentPortDefault;
@@ -41,6 +42,7 @@ use Bitrix\BizprocDesigner\Internal\Enum\PortDirection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexConstruction;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexRule;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexRules;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnectionCollection;
@@ -61,10 +63,12 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\Validation
 use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Container;
 use Bitrix\BizprocDesigner\Internal\Service\NodeFilter\FilterSettingsBuilder;
+use Bitrix\BizprocDesigner\Internal\Service\NodeFilter\NodeFilterMetadataReader;
 use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
 use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\Security\Random;
 use Psr\Log\LoggerInterface;
@@ -92,6 +96,7 @@ final class AiAssistantDraftConverterService
 	private const LOGGER_ID = 'bizprocdesigner.aiassistant.block_catalog';
 	private const COMPLEX_OUTCOME_MATERIALIZED = 'materialized';
 	private const COMPLEX_OUTCOME_FALLBACK = 'fallback';
+	private const BASE_SETTINGS_REMOVED_KEY = 'baseSettingsRemoved';
 
 	private string $uniqueBlockSalt;
 	private ?ActivityRegistry $activityRegistry = null;
@@ -100,6 +105,7 @@ final class AiAssistantDraftConverterService
 	/** Shape of a pool the agent adds, shared with the layout that places it; read only when a graph has one. */
 	private ?NewPoolTemplate $newPoolTemplate;
 	private ?ComplexActivityService $complexActivityService = null;
+	private ?ActionCatalogMap $actionCatalogMap = null;
 	private ?ActivityNameGeneratorService $nameGeneratorService = null;
 	private ?Searcher $searcher = null;
 	private ?BlockIdentity $blockIdentity = null;
@@ -116,6 +122,8 @@ final class AiAssistantDraftConverterService
 	private array $nodeCapabilitiesCache = [];
 	/** @var array<string, list<string>> service properties of the unified panel per normalized activity code */
 	private array $panelServicePropertyNamesCache = [];
+	/** @var array<string, array|null> node filter metadata per (filter type, document type, host type) */
+	private array $filterMetadataCache = [];
 	/**
 	 * Whether the identifiers of the graph being converted were judged by the grammar on the way in
 	 * ({@see self::makeActivityId}). Read from the profile of the entry rather than from the source itself, so
@@ -161,7 +169,8 @@ final class AiAssistantDraftConverterService
 	 * @param array<string, array{
 	 *     type: string,
 	 *     presetId: string|null,
-	 *     dimensions: array{width: int|null, height: int|null}
+	 *     dimensions: array{width: int|null, height: int|null},
+	 *     unsavedSettings?: bool
 	 * }> $boundBlocks
 	 * @param array<string, PoolSnapshot> $boundPools pools of the bound graph keyed by the pool id: a pool block the
 	 *        agent sent under such an id is carried over from its snapshot rather than built from the agent input
@@ -189,6 +198,7 @@ final class AiAssistantDraftConverterService
 		$this->sourceDraftId = $draftId;
 		$this->sourceNames = null;
 		$this->sourceDraftActivities = null;
+		$this->filterMetadataCache = [];
 
 		return new Draft(
 			draftId: $draftId,
@@ -209,9 +219,6 @@ final class AiAssistantDraftConverterService
 	): BlockCollection
 	{
 		$iconMap = $this->metadataResolver->getIconMap();
-		// Read once for the whole graph and passed by value, as the normal load takes it
-		// ({@see \Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes::__construct()}).
-		$featureAvailable = Feature::instance()->areComplexNodeConnectionsAvailable();
 		$newPoolTemplate = $this->resolveNewPoolTemplate($blocks);
 		$layout = new PoolAwareLayout(registry: $this->getActivityRegistry(), newPoolTemplate: $newPoolTemplate);
 		$positions = $layout->compute($blocks, $connections, $boundPools);
@@ -274,7 +281,6 @@ final class AiAssistantDraftConverterService
 							$block->type,
 							(string)$activityType,
 							null,
-							$featureAvailable,
 						),
 					),
 				);
@@ -288,7 +294,6 @@ final class AiAssistantDraftConverterService
 				$block->type,
 				(string)$activityType,
 				$presetId,
-				$featureAvailable,
 			);
 
 			$collection->add(
@@ -321,6 +326,7 @@ final class AiAssistantDraftConverterService
 					shouldShowAuxPorts: $capabilities['shouldShowAuxPorts'],
 					relationsAvailable: $capabilities['relationsAvailable'],
 					defaultTitle: $capabilities['defaultTitle'],
+					unsavedSettings: $this->resolveUnsavedSettings($block, $activityId, $boundBlocks),
 				),
 			);
 		}
@@ -585,6 +591,26 @@ final class AiAssistantDraftConverterService
 		return ['width' => $topology->width, 'height' => $topology->height];
 	}
 
+	/**
+	 * The mark of a node the user added and never configured is taken only from the bound graph, and only for the
+	 * block that is provably the same one - the predicate {@see self::resolveBlockDimensions()} keeps sizes by.
+	 * The agent input carries no such field, so the agent can neither set nor clear it.
+	 */
+	private function resolveUnsavedSettings(AgentBlock $block, string $activityId, array $boundBlocks): bool
+	{
+		$prev = $boundBlocks[$activityId] ?? null;
+
+		return $prev !== null
+			&& ($prev['unsavedSettings'] ?? false) === true
+			&& $this->getBlockIdentity()->same(
+				(string)$prev['type'],
+				$prev['presetId'] ?? null,
+				$block->type,
+				$block->presetId,
+			)
+		;
+	}
+
 	private function getNodeTopology(AgentBlock $block): NodeSettings
 	{
 		return $this->getNodeTopologyResolver()->resolveNodeSettings(
@@ -600,7 +626,7 @@ final class AiAssistantDraftConverterService
 	/**
 	 * Capabilities of the node the editor reads off the block itself: the settings surface serving it, its aux
 	 * ports, its relations block and the title of its palette card. They are resolved from the same descriptors
-	 * and behind the same rollout gate as on the normal load of a template
+	 * as on the normal load of a template
 	 * ({@see \Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes}) - this is the one place answering
 	 * both transports of the agent, because the draft of Marta is never saved and cannot be re-read.
 	 *
@@ -611,8 +637,7 @@ final class AiAssistantDraftConverterService
 	 * The answer is fully decided by the arguments, so it is memoised per graph the way the descriptions
 	 * themselves are ({@see NodeTopologyResolver}): a graph of 256 blocks of one type resolves once. Every
 	 * argument enters the key, the activity class included - a preset carrying a class of its own would
-	 * otherwise be served the surface of the class resolved before it. The gate belongs to the key rather than
-	 * to the instance - the service lives in the container and outlives a single conversion.
+	 * otherwise be served the surface of the class resolved before it.
 	 *
 	 * @return array{
 	 *     servedByUnifiedPanel: bool,
@@ -625,13 +650,11 @@ final class AiAssistantDraftConverterService
 		string $blockType,
 		string $activityCode,
 		?string $presetId,
-		bool $featureAvailable,
 	): array
 	{
 		$cacheKey = $blockType
 			. '#' . ($presetId ?? '')
 			. '#' . $activityCode
-			. '#' . ($featureAvailable ? '1' : '0')
 		;
 		if (isset($this->nodeCapabilitiesCache[$cacheKey]))
 		{
@@ -642,20 +665,18 @@ final class AiAssistantDraftConverterService
 		$description = $presetId === null ? $baseDescription : $this->describeActivity($blockType, $presetId);
 
 		return $this->nodeCapabilitiesCache[$cacheKey] = [
-			// The provider is asked with the gate of this conversion rather than through
-			// Internal\Service\Activity\UnifiedPanelSurfaceAvailability, which reads the flag itself: one graph
-			// must be answered by one gate, and that is also how the normal load asks the same question.
+			// The provider is asked directly, the way the normal load asks the same question.
 			'servedByUnifiedPanel' => $baseDescription !== null
 				&& BizprocContainer::instance()->getUnifiedPanelDescriptorProvider()->isSurfaceAvailableForNode(
 					$activityCode,
 					$baseDescription,
-					$featureAvailable,
+					true,
 				),
 			'shouldShowAuxPorts' => $description?->getNodeSettings()?->ports?->aux !== null,
 			'relationsAvailable' => $description !== null
 				&& BizprocContainer::instance()->getCapabilityCatalogService()->getRelationsAvailabilityForNode(
 					$description,
-					$featureAvailable,
+					true,
 				),
 			'defaultTitle' => $description?->getName(),
 		];
@@ -679,6 +700,11 @@ final class AiAssistantDraftConverterService
 	private function getSearcher(): Searcher
 	{
 		return $this->searcher ??= BizprocContainer::instance()->getActivitySearcherService();
+	}
+
+	private function getActionCatalogMap(): ActionCatalogMap
+	{
+		return $this->actionCatalogMap ??= BizprocContainer::instance()->getActionCatalogMapService();
 	}
 
 	private function getBlockIdentity(): BlockIdentity
@@ -714,18 +740,28 @@ final class AiAssistantDraftConverterService
 			));
 		}
 
-		$outputNumber = 0;
-		foreach ($block->rules->getOutputPortIds() as $portId)
+		foreach ($this->makeOutputPortTitles($block->rules) as $portId => $title)
 		{
 			$ports->add(new Port(
 				id: $portId,
 				direction: PortDirection::Output,
 				position: self::PORT_POSITION,
-				title: self::COMPLEX_PORT_LABEL_OUTPUT . (++$outputNumber),
+				title: $title,
 			));
 		}
 
 		return $ports;
+	}
+
+	private function makeOutputPortTitles(AgentComplexRules $rules): array
+	{
+		$titles = [];
+		foreach ($rules->getOutputPortIds() as $index => $portId)
+		{
+			$titles[$portId] = self::COMPLEX_PORT_LABEL_OUTPUT . ($index + 1);
+		}
+
+		return $titles;
 	}
 
 	/**
@@ -749,15 +785,30 @@ final class AiAssistantDraftConverterService
 		array $documentType,
 	): ActivityData
 	{
+		$rulePropertyName = $this->resolveRulePropertyName($activityType);
+		$baseSettingsActionProperty = AiAssistantWorkflowTemplateConverterService::BASE_SETTINGS_ACTION_PROPERTY;
+		$baseSettingsAction = $this->getComplexActivityService()
+			->getActivityDescriptionByCode($activityType)
+			?->get('PROPERTIES')[$baseSettingsActionProperty]
+			?? null
+		;
 		$portRuleDtoDictionary = $this->buildPortRuleDtoDictionary(
 			$block,
 			$this->resolveSubActionDocumentType($activityType, $documentType),
+			$this->getBaselineRuleActions($activityId, $activityType, $rulePropertyName),
 		);
-
-		$rulePropertyName = $this->resolveRulePropertyName($activityType);
+		$sourceRules = $this->getPanelSourceActivity($activityId, $activityType)['Properties'][$rulePropertyName]
+			?? null
+		;
 		$properties = $this->applyNodeNaming(
 			[
-				$rulePropertyName => $this->serializePortRuleDictionary($portRuleDtoDictionary),
+				$rulePropertyName => $this->keepBaseSettingsRemovalMarks(
+					$this->serializePortRuleDictionary($portRuleDtoDictionary),
+					$sourceRules,
+				),
+				...(is_string($baseSettingsAction) && $baseSettingsAction !== ''
+					? [$baseSettingsActionProperty => $baseSettingsAction]
+					: []),
 			],
 			$block->title,
 			$block->description,
@@ -793,7 +844,10 @@ final class AiAssistantDraftConverterService
 				return $this->withRulesProperty(
 					$result->activityData,
 					$rulePropertyName,
-					$this->serializePortRuleDictionary($portRuleDtoDictionary),
+					$this->keepBaseSettingsRemovalMarks(
+						$this->serializePortRuleDictionary($portRuleDtoDictionary),
+						$sourceRules,
+					),
 				);
 			}
 
@@ -978,17 +1032,42 @@ final class AiAssistantDraftConverterService
 	 * @param array $subActionDocumentType effective document type of the container ({@see self::resolveSubActionDocumentType})
 	 * @return array<string, PortRuleDto>
 	 */
-	private function buildPortRuleDtoDictionary(AgentBlock $block, array $subActionDocumentType): array
+	private function buildPortRuleDtoDictionary(
+		AgentBlock $block,
+		array $subActionDocumentType,
+		array $baselineActions = [],
+	): array
 	{
 		$dictionary = [];
+		$outputPortTitles = $this->makeOutputPortTitles($block->rules);
+		$isBaseSettingsRule = static function (AgentComplexRule $rule): bool {
+			$types = array_column($rule->constructions, 'type');
+
+			return in_array(AgentComplexConstruction::TYPE_BASE_SETTINGS, $types, true)
+				&& array_diff(
+					$types,
+					[AgentComplexConstruction::TYPE_BASE_SETTINGS, AgentComplexConstruction::TYPE_FILTER],
+				) === []
+			;
+		};
 		foreach ($block->rules->portRules as $portId => $rules)
 		{
 			$ruleDtos = [];
-			foreach ($rules as $rule)
+			$orderedRules = [
+				...array_filter($rules, $isBaseSettingsRule),
+				...array_filter($rules, static fn(AgentComplexRule $rule): bool => !$isBaseSettingsRule($rule)),
+			];
+			foreach ($orderedRules as $rule)
 			{
 				$ruleDtos[] = new RuleDto(
 					$rule->id,
-					$this->buildRuleConstructions($rule, $block, $subActionDocumentType),
+					$this->buildRuleConstructions(
+						$rule,
+						$block,
+						$subActionDocumentType,
+						$outputPortTitles,
+						$baselineActions[$portId][$rule->id] ?? [],
+					),
 				);
 			}
 
@@ -1005,10 +1084,14 @@ final class AiAssistantDraftConverterService
 		AgentComplexRule $rule,
 		AgentBlock $block,
 		array $subActionDocumentType,
+		array $outputPortTitles,
+		array $baselineActions = [],
 	): array
 	{
 		$constructions = [];
 		$previousWasCondition = false;
+		$inheritedNames = $this->resolveInheritedActionNames($rule, $block, $baselineActions);
+		$actionPosition = 0;
 
 		foreach ($rule->constructions as $construction)
 		{
@@ -1024,17 +1107,32 @@ final class AiAssistantDraftConverterService
 				AgentComplexConstruction::TYPE_ACTION => new ConstructionDto(
 					$this->generateConstructionId(),
 					ConstructionType::ACTION,
-					$this->mapActionExpression($expression, $block, $subActionDocumentType),
+					$this->mapActionExpression(
+						$expression,
+						$block,
+						$subActionDocumentType,
+						$inheritedNames[$actionPosition++] ?? null,
+					),
+				),
+				AgentComplexConstruction::TYPE_BASE_SETTINGS => new ConstructionDto(
+					$this->generateConstructionId(),
+					ConstructionType::BASE_SETTINGS,
+					$this->mapBaseSettingsExpression(
+						$expression,
+						$block,
+						$subActionDocumentType,
+						$this->resolveInheritedBaseSettingsName($expression, $block, $baselineActions),
+					),
 				),
 				AgentComplexConstruction::TYPE_FILTER => new ConstructionDto(
 					$this->generateConstructionId(),
 					ConstructionType::FILTER,
-					$this->mapFilterExpression($expression, $subActionDocumentType),
+					$this->mapFilterExpression($expression, $subActionDocumentType, $block->type),
 				),
 				AgentComplexConstruction::TYPE_OUTPUT => new ConstructionDto(
 					$this->generateConstructionId(),
 					ConstructionType::OUTPUT,
-					$this->mapOutputExpression($expression),
+					$this->mapOutputExpression($expression, $outputPortTitles),
 				),
 				AgentComplexConstruction::TYPE_LOOP => new ConstructionDto(
 					$this->generateConstructionId(),
@@ -1117,11 +1215,13 @@ final class AiAssistantDraftConverterService
 		return $loopExpression;
 	}
 
-	private function mapOutputExpression(array $expression): OutputExpressionDto
+	private function mapOutputExpression(array $expression, array $outputPortTitles): OutputExpressionDto
 	{
+		$portId = isset($expression['portId']) ? (string)$expression['portId'] : null;
+
 		return new OutputExpressionDto(
-			isset($expression['portId']) ? (string)$expression['portId'] : null,
-			isset($expression['title']) ? (string)$expression['title'] : null,
+			$portId,
+			$portId !== null ? ($outputPortTitles[$portId] ?? null) : null,
 		);
 	}
 
@@ -1143,7 +1243,42 @@ final class AiAssistantDraftConverterService
 		array $expression,
 		AgentBlock $block,
 		array $subActionDocumentType,
+		?string $inheritedName = null,
 	): ActionExpressionDto
+	{
+		return new ActionExpressionDto(
+			...$this->buildSubActionPayload($expression, $block, $subActionDocumentType, $inheritedName),
+			rawActivityData: null,
+		);
+	}
+
+	private function mapBaseSettingsExpression(
+		array $expression,
+		AgentBlock $block,
+		array $subActionDocumentType,
+		?string $inheritedName,
+	): BaseSettingsExpressionDto
+	{
+		$payload = $this->buildSubActionPayload($expression, $block, $subActionDocumentType, $inheritedName);
+
+		return new BaseSettingsExpressionDto(
+			rawActivityData: null,
+			activityData: $payload['activityData'],
+			actionId: $payload['actionId'],
+			document: $payload['document'],
+			auxPortId: $payload['auxPortId'],
+			auxPortTitle: $payload['auxPortTitle'],
+			area: $payload['area'],
+			object: $payload['object'],
+		);
+	}
+
+	private function buildSubActionPayload(
+		array $expression,
+		AgentBlock $block,
+		array $subActionDocumentType,
+		?string $inheritedName,
+	): array
 	{
 		$activityCode = isset($expression['activityCode']) ? (string)$expression['activityCode'] : '';
 		// `document` binds the sub-action to a document via a bizproc expression `{=<sourceBlockId>:<propertyId>}`
@@ -1174,6 +1309,18 @@ final class AiAssistantDraftConverterService
 		// raw agent code only when the node-action is unresolved (an out-of-dictionary code the validator owns).
 		$actionClass = $nodeAction?->getClass() ?? $activityCode;
 
+		$area = isset($expression['area']) && is_string($expression['area']) && $expression['area'] !== ''
+			? $expression['area']
+			: null;
+		$object = isset($expression['object']) && is_string($expression['object']) && $expression['object'] !== ''
+			? $expression['object']
+			: null;
+		if ($object === null)
+		{
+			$objects = $this->getActionCatalogMap()->getAvailableClassification($actionClass)?->objects ?? [];
+			$object = count($objects) === 1 ? $objects[0]->id : null;
+		}
+
 		$settings = $this->normalizeSettings($expression['settings'] ?? null);
 
 		// The name is stamped AFTER the values the activity enforces, the order every manual save uses: the
@@ -1190,7 +1337,10 @@ final class AiAssistantDraftConverterService
 		$properties = $this->applyEnforcedSettingValues($settings, $actionClass, $subActionDocumentType);
 		$properties[self::TITLE_PROPERTY_NAME] = $title;
 
-		$childName = $this->generateChildName();
+		$childName = isset($expression['name']) && is_string($expression['name']) && $expression['name'] !== ''
+			? $expression['name']
+			: ($inheritedName ?? $this->generateChildName())
+		;
 		$properties = $this->applySubActionAdditionalResult(
 			$properties,
 			$childName,
@@ -1206,6 +1356,7 @@ final class AiAssistantDraftConverterService
 			'ReturnProperties' => [],
 			'Document' => $document,
 		];
+		$activityData['ReturnProperties'] = $this->resolveConstructionReturnProperties($activityData);
 
 		$presetId = $nodeAction?->get('PRESET_ID');
 		if (is_string($presetId) && $presetId !== '')
@@ -1213,14 +1364,125 @@ final class AiAssistantDraftConverterService
 			$activityData['PresetId'] = $presetId;
 		}
 
-		return new ActionExpressionDto(
-			actionId: $actionClass,
-			rawActivityData: null,
-			activityData: $activityData,
-			document: $document,
-			auxPortId: $auxPortId,
-			auxPortTitle: $auxPortTitle,
+		return [
+			'actionId' => $actionClass,
+			'activityData' => $activityData,
+			'document' => $document,
+			'auxPortId' => $auxPortId,
+			'auxPortTitle' => $auxPortTitle,
+			'area' => $area,
+			'object' => $object,
+		];
+	}
+
+	private function getBaselineRuleActions(
+		string $hostActivityId,
+		string $hostActivityType,
+		string $rulePropertyName,
+	): array
+	{
+		$rules = $this->getPanelSourceActivity($hostActivityId, $hostActivityType)['Properties'][$rulePropertyName]
+			?? null
+		;
+
+		$actions = [];
+		foreach (is_array($rules) ? $rules : [] as $portRule)
+		{
+			foreach (is_array($portRule['ruleCards'] ?? null) ? $portRule['ruleCards'] : [] as $ruleCard)
+			{
+				$constructions = is_array($ruleCard['constructions'] ?? null) ? $ruleCard['constructions'] : [];
+				foreach ($constructions as $construction)
+				{
+					$kind = is_array($construction) ? ($construction['type'] ?? null) : null;
+					if ($kind !== ConstructionType::ACTION->value && $kind !== ConstructionType::BASE_SETTINGS->value)
+					{
+						continue;
+					}
+
+					$activityData = $construction['expression']['activityData'] ?? null;
+					$activityData = is_array($activityData) ? $activityData : [];
+					$actions[(string)($portRule['portId'] ?? '')][(string)($ruleCard['id'] ?? '')][] = [
+						'Kind' => $kind,
+						'Type' => $this->getSearcher()->normalizeActivityCode((string)($activityData['Type'] ?? '')),
+						'Name' => is_string($activityData['Name'] ?? null) ? $activityData['Name'] : '',
+					];
+				}
+			}
+		}
+
+		return $actions;
+	}
+
+	private function resolveInheritedActionNames(
+		AgentComplexRule $rule,
+		AgentBlock $block,
+		array $baselineActions,
+	): array
+	{
+		$baselineActions = array_values(array_filter(
+			$baselineActions,
+			static fn(array $action): bool => $action['Kind'] === ConstructionType::ACTION->value,
+		));
+		if ($baselineActions === [])
+		{
+			return [];
+		}
+
+		$types = [];
+		foreach ($rule->constructions as $construction)
+		{
+			if ($construction->type === AgentComplexConstruction::TYPE_ACTION)
+			{
+				$activityCode = (string)($construction->expression['activityCode'] ?? '');
+				$types[] = $this->getSearcher()->normalizeActivityCode(
+					$this->resolveNodeActionDescription($block->type, $activityCode)?->getClass() ?? $activityCode,
+				);
+			}
+		}
+
+		$baselineTypes = array_column($baselineActions, 'Type');
+		$names = [];
+		$isPrefixIntact = true;
+		foreach ($types as $position => $type)
+		{
+			$matches = ($baselineTypes[$position] ?? null) === $type;
+			$isPrefixIntact = $isPrefixIntact && $matches;
+			$isUnique = count(array_keys($types, $type, true)) === 1
+				&& count(array_keys($baselineTypes, $type, true)) === 1
+			;
+			if ($matches && ($isPrefixIntact || $isUnique) && $baselineActions[$position]['Name'] !== '')
+			{
+				$names[$position] = $baselineActions[$position]['Name'];
+			}
+		}
+
+		return $names;
+	}
+
+	private function resolveInheritedBaseSettingsName(
+		array $expression,
+		AgentBlock $block,
+		array $baselineActions,
+	): ?string
+	{
+		$activityCode = (string)($expression['activityCode'] ?? '');
+		$type = $this->getSearcher()->normalizeActivityCode(
+			$this->resolveNodeActionDescription($block->type, $activityCode)?->getClass() ?? $activityCode,
 		);
+
+		foreach ($baselineActions as $baselineAction)
+		{
+			if (
+				$baselineAction['Kind'] === ConstructionType::BASE_SETTINGS->value
+				&& $baselineAction['Type'] === $type
+				&& $baselineAction['Name'] !== ''
+			)
+			{
+				return $baselineAction['Name'];
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -1242,7 +1504,11 @@ final class AiAssistantDraftConverterService
 	 *
 	 * @param array $documentType the container's effective document type ({@see self::resolveSubActionDocumentType})
 	 */
-	private function mapFilterExpression(array $expression, array $documentType): ActionExpressionDto
+	private function mapFilterExpression(
+		array $expression,
+		array $documentType,
+		string $hostType = '',
+	): ActionExpressionDto
 	{
 		$activityCode = isset($expression['activityCode']) ? (string)$expression['activityCode'] : '';
 		$settings = $this->applyEnforcedSettingValues(
@@ -1262,6 +1528,12 @@ final class AiAssistantDraftConverterService
 			'Properties' => $settings,
 			'ReturnProperties' => is_array($settings['ReturnProperties'] ?? null) ? $settings['ReturnProperties'] : [],
 		];
+		$activityData['ReturnProperties'] = $this->resolveConstructionReturnProperties($activityData);
+		$activityData['ReturnProperties'] = $this->withFilterDocumentReturnProperty(
+			$activityData,
+			$documentType,
+			$hostType,
+		);
 
 		return new ActionExpressionDto(
 			actionId: $activityCode,
@@ -1269,6 +1541,120 @@ final class AiAssistantDraftConverterService
 			activityData: $activityData,
 			document: null,
 		);
+	}
+
+	private function resolveConstructionReturnProperties(array $activityData): array
+	{
+		$carried = is_array($activityData['ReturnProperties'] ?? null) ? $activityData['ReturnProperties'] : [];
+		$type = (string)($activityData['Type'] ?? '');
+		if ($type === '')
+		{
+			return $carried;
+		}
+
+		\CBPRuntime::getRuntime()->includeActivityFile($type);
+		$returnProperties = ReturnPropertiesResolver::resolve($activityData);
+
+		return $returnProperties === [] && $carried !== [] ? $carried : $returnProperties;
+	}
+
+	private function withFilterDocumentReturnProperty(array $activityData, array $documentType, string $hostType): array
+	{
+		$returnProperties = $activityData['ReturnProperties'];
+		foreach ($returnProperties as $property)
+		{
+			if (
+				is_array($property)
+				&& ($property['Id'] ?? null) === 'Document'
+				&& is_array($property['Default'] ?? null)
+				&& $property['Default'] !== []
+			)
+			{
+				return $returnProperties;
+			}
+		}
+
+		$metadata = $this->readFilterMetadata((string)$activityData['Type'], $documentType, $hostType);
+		if ($metadata === null)
+		{
+			return $returnProperties;
+		}
+
+		$fixedEntityTypeId = $this->resolveFixedEntityTypeId($hostType);
+		$properties = is_array($activityData['Properties'] ?? null) ? $activityData['Properties'] : [];
+		$entityKey = is_string($properties['DynamicEntityKey'] ?? null) ? trim($properties['DynamicEntityKey']) : '';
+		if ($entityKey === '')
+		{
+			$entityTypeId = (int)($properties['DynamicTypeId'] ?? $fixedEntityTypeId);
+			$entityKey = $entityTypeId > 0 ? (string)$entityTypeId : '';
+		}
+
+		$options = $metadata['entityTypeOptions'];
+		if (!isset($options[$entityKey]))
+		{
+			$entityKey = $fixedEntityTypeId > 0
+				? (string)$fixedEntityTypeId
+				: (count($options) === 1 ? (string)array_key_first($options) : '')
+			;
+		}
+
+		if ($entityKey === '')
+		{
+			return $returnProperties;
+		}
+
+		$entityDocumentType = $metadata['documentTypeMap'][$entityKey] ?? null;
+
+		return [
+			...$returnProperties,
+			[
+				'Id' => 'Document',
+				'Name' => (string)($options[$entityKey] ?? ''),
+				'Type' => FieldType::DOCUMENT,
+				'Multiple' => false,
+				'Default' => is_array($entityDocumentType) && $entityDocumentType !== []
+					? $entityDocumentType
+					: $documentType,
+			],
+		];
+	}
+
+	private function readFilterMetadata(string $filterType, array $documentType, string $hostType): ?array
+	{
+		$key = $filterType . "\0" . serialize($documentType) . "\0" . $hostType;
+		if (!array_key_exists($key, $this->filterMetadataCache))
+		{
+			try
+			{
+				$this->filterMetadataCache[$key] = (new NodeFilterMetadataReader())->read(
+					$filterType,
+					$documentType,
+					false,
+					true,
+					$hostType !== '' ? $hostType : null,
+				);
+			}
+			catch (\Throwable)
+			{
+				$this->filterMetadataCache[$key] = null;
+			}
+		}
+
+		return $this->filterMetadataCache[$key];
+	}
+
+	private function resolveFixedEntityTypeId(string $hostType): int
+	{
+		$fixedDocumentType = $hostType === ''
+			? null
+			: $this->getComplexActivityService()->getFixedDocumentTypeForNodeAction($hostType)
+		;
+		if (($fixedDocumentType[0] ?? null) !== 'crm' || !Loader::includeModule('crm'))
+		{
+			return 0;
+		}
+
+		return \CCrmOwnerType::ResolveID((string)($fixedDocumentType[2] ?? ''));
 	}
 
 	/**
@@ -1311,6 +1697,61 @@ final class AiAssistantDraftConverterService
 		$decoded = $encoded === false ? null : json_decode($encoded, true);
 
 		return is_array($decoded) ? $decoded : [];
+	}
+
+	private function keepBaseSettingsRemovalMarks(array $rules, mixed $sourceRules): array
+	{
+		if (!is_array($sourceRules))
+		{
+			return $rules;
+		}
+
+		foreach ($rules as $portId => $portRule)
+		{
+			$sourceRecord = $sourceRules[$portId] ?? null;
+			if (
+				!is_array($portRule)
+				|| !is_array($sourceRecord)
+				|| $this->findBaseSettingsExpressions($portRule) !== []
+			)
+			{
+				continue;
+			}
+
+			$isRemoved = ($sourceRecord[self::BASE_SETTINGS_REMOVED_KEY] ?? null) === true;
+			foreach ($this->findBaseSettingsExpressions($sourceRecord) as $expression)
+			{
+				$isRemoved = $isRemoved
+					|| !BaseSettingsPayload::isFormEmpty(BaseSettingsExpressionDto::fromArray($expression))
+				;
+			}
+
+			if ($isRemoved)
+			{
+				$rules[$portId][self::BASE_SETTINGS_REMOVED_KEY] = true;
+			}
+		}
+
+		return $rules;
+	}
+
+	private function findBaseSettingsExpressions(array $portRule): array
+	{
+		$expressions = [];
+		foreach (is_array($portRule['ruleCards'] ?? null) ? $portRule['ruleCards'] : [] as $ruleCard)
+		{
+			$constructions = is_array($ruleCard['constructions'] ?? null) ? $ruleCard['constructions'] : [];
+			foreach ($constructions as $construction)
+			{
+				$type = is_array($construction) ? ($construction['type'] ?? null) : null;
+				if ($type === ConstructionType::BASE_SETTINGS->value)
+				{
+					$expressions[] = is_array($construction['expression'] ?? null) ? $construction['expression'] : [];
+				}
+			}
+		}
+
+		return $expressions;
 	}
 
 	/**

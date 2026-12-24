@@ -96,10 +96,16 @@ class Dashboard extends Controller
 			'-prefilters' => [
 				BIConstructorAccess::class
 			],
+			'+prefilters' => [
+				BIConstructorAccess::restOnly(),
+			],
 		];
 		$configureActions['getDemoEmbeddedCredentials'] = [
 			'-prefilters' => [
 				BIConstructorAccess::class,
+			],
+			'+prefilters' => [
+				BIConstructorAccess::restOnly(),
 			],
 		];
 		// Both digest setup actions change state: the first one copies and starts a template, the second
@@ -705,6 +711,9 @@ class Dashboard extends Controller
 				'embeddedUrl' => $paramsService->getEmbeddedUrl($urlParams),
 				'appId' => $dashboard->getAppId(),
 				'nativeFilters' => $dashboard->getNativeFilter(),
+				'nativeFilterIds' => $dashboard->getNativeFilterIds(),
+				'nativeFilterIdsWithDefaults' => $dashboard->getNativeFilterIds(withDefault: true),
+				'companyStructureFilterIds' => $dashboard->getNativeFilterIds('filter_company_structure'),
 				'canExport' => $canExport,
 				'canEdit' => $canEdit,
 				'canShare' => $canShare,

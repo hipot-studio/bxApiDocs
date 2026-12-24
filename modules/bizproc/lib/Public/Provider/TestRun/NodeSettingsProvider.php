@@ -8,9 +8,12 @@ use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Internal\Service\TestRun\ActivityDecisionApplicator;
 use Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision;
 use Bitrix\Bizproc\Internal\Service\TestRun\NodeDecisionBuilder;
+use Bitrix\Bizproc\Internal\Service\TestRun\NodeModePolicy;
+use Bitrix\Bizproc\Internal\Service\TestRun\NodeSettingsValidator;
 use Bitrix\Bizproc\Internal\Service\TestRun\SafetyPolicy;
 use Bitrix\Bizproc\Public\Feature\Debugger\TestRunPinFlag;
 use Bitrix\Bizproc\Public\Feature\Debugger\TestRunSideEffectsFlag;
+use Bitrix\Bizproc\Public\Service\TestRun\Dto\NodeModesDraft;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\NodeSettingsForm;
 use Bitrix\Bizproc\Public\Service\TestRun\SavedRunStorage;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
@@ -48,7 +51,10 @@ final class NodeSettingsProvider
 			? null
 			: WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId)
 		;
-		$found = $draft === null ? null : $this->findActivity($draft, $blockId, $activityName);
+		$found = $draft === null
+			? null
+			: $this->findActivity($draft['TEMPLATE_DATA']['TEMPLATE'] ?? null, $blockId, $activityName)
+		;
 		if ($found === null)
 		{
 			return null;
@@ -61,7 +67,7 @@ final class NodeSettingsProvider
 		$schema = $this->safetyPolicy->settingsSchemaOf($type, $description['SIDE_EFFECT'] ?? null);
 		$stored = $this->storage->findNodeSettings($userId, $templateId, $path);
 		$isStoredCurrent = $stored !== null && $stored['type'] === $type && $stored['schema'] === $schema;
-		$callbacks = $this->taskCallbacks();
+		$callbacks = SafetyPolicy::taskCallbacks();
 		$builder = new NodeDecisionBuilder($this->describeNode);
 		$isPinEnabled = is_array($description) && self::isPinEnabled();
 		$ports = $isPinEnabled ? $builder->portsOf($node) : null;
@@ -93,8 +99,13 @@ final class NodeSettingsProvider
 		);
 	}
 
-	/** The saved pin first, then what the last completed run of the owner returned there. */
-	private function prefillValuesOf(
+	/**
+	 * The saved pin first, then what the last completed run of the owner returned there.
+	 *
+	 * @param array<string, array>|null $lastOutputs all the last outputs of the owner where the caller has read them,
+	 *        {@see SavedRunStorage::findAllLastOutputs()}
+	 */
+	public function prefillValuesOf(
 		int $userId,
 		int $templateId,
 		array $path,
@@ -102,6 +113,7 @@ final class NodeSettingsProvider
 		array $description,
 		?array $settings,
 		array $outputs,
+		?array $lastOutputs = null,
 	): ?array
 	{
 		$values = ($settings['mode'] ?? null) === NodeDecisionBuilder::MODE_PIN
@@ -110,7 +122,10 @@ final class NodeSettingsProvider
 		;
 		if ($values === null)
 		{
-			$last = $this->storage->findLastOutputs($userId, $templateId, $path);
+			$last = $lastOutputs === null
+				? $this->storage->findLastOutputs($userId, $templateId, $path)
+				: $lastOutputs[ActivityDecision::key($path)] ?? null
+			;
 			$isLastCurrent = $last !== null
 				&& $last['type'] === strtolower($type)
 				&& $last['schema'] === ActivityDecisionApplicator::outputsSchemaOf($type, $description)
@@ -123,11 +138,13 @@ final class NodeSettingsProvider
 
 	/**
 	 * The activities the owner has pinned on the current draft, by their paths: a pin of a removed or changed
-	 * activity is not applied ({@see NodeDecisionBuilder::build()}), so it is not listed either.
+	 * activity is not applied ({@see NodeDecisionBuilder::build()}), so it is not listed either. With the node
+	 * modes a pin is checked as the plan checks it, {@see NodeSettingsValidator::validateStored()}.
 	 *
+	 * @param NodeModesDraft|null $draft the draft of the template the caller has already read
 	 * @return list<list<string>>|null null where pin is off
 	 */
-	public function findPinnedActivityPaths(int $userId, int $templateId): ?array
+	public function findPinnedActivityPaths(int $userId, int $templateId, ?NodeModesDraft $draft = null): ?array
 	{
 		if (!self::isPinEnabled())
 		{
@@ -143,34 +160,60 @@ final class NodeSettingsProvider
 			return [];
 		}
 
-		$draft = $this->documentTypeOf($templateId) === null
-			? null
-			: WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId)
+		$draft = $draft?->templateId === $templateId ? $draft : null;
+		$documentType = $draft?->getDocumentType() ?? $this->documentTypeOf($templateId);
+		$latestDraft = $draft === null && $documentType !== null
+			? WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId)
+			: null
 		;
-		$paths = [];
-		foreach ($draft === null ? [] : $pinned as $key => $item)
+		$template = $draft?->getTemplate() ?? $latestDraft['TEMPLATE_DATA']['TEMPLATE'] ?? null;
+		$found = [];
+		foreach ($template === null ? [] : $pinned as $key => $item)
 		{
 			$path = self::pathOf($key);
-			$found = $path === null
+			$activity = $path === null
 				? null
-				: $this->findActivity($draft, $path[0], count($path) > 1 ? $path[array_key_last($path)] : null)
+				: $this->findActivity($template, $path[0], count($path) > 1 ? $path[array_key_last($path)] : null)
 			;
-			$type = (string)($found[1]['Type'] ?? '');
-			if (
-				$found !== null
-				&& $found[0] === $path
-				&& $item['type'] === $type
-				&& $item['schema'] === $this->safetyPolicy->settingsSchemaOf(
-					$type,
-					($this->describeNode)($type)['SIDE_EFFECT'] ?? null,
-				)
-			)
+			if ($activity !== null && $activity[0] === $path)
+			{
+				$found[] = ['path' => $path, 'node' => $activity[1], 'item' => $item];
+			}
+		}
+
+		if (NodeModePolicy::isEnabled())
+		{
+			NodeSettingsValidator::prefetchUsersOf(array_column($found, 'node'));
+		}
+
+		$paths = [];
+		foreach ($found as ['path' => $path, 'node' => $node, 'item' => $item])
+		{
+			if ($this->isCurrentPin($userId, $item, $node, $documentType))
 			{
 				$paths[] = $path;
 			}
 		}
 
 		return $paths;
+	}
+
+	private function isCurrentPin(int $userId, array $item, array $node, array $documentType): bool
+	{
+		$type = (string)($node['Type'] ?? '');
+		$description = ($this->describeNode)($type);
+		if (!NodeModePolicy::isEnabled())
+		{
+			return $item['type'] === $type
+				&& $item['schema'] === $this->safetyPolicy->settingsSchemaOf($type, $description['SIDE_EFFECT'] ?? null)
+			;
+		}
+
+		$checked = (new NodeSettingsValidator(new NodeDecisionBuilder($this->describeNode)))
+			->validateStored($node, $description, $item, $documentType, true, $userId)
+		;
+
+		return $checked->isSuccess() && ($checked->getData()['settings']['mode'] ?? null) === NodeModePolicy::MODE_PIN;
 	}
 
 	/** @return list<string>|null */
@@ -199,17 +242,6 @@ final class NodeSettingsProvider
 		return Feature::isEnabled(TestRunSideEffectsFlag::class) && Feature::isEnabled(TestRunPinFlag::class);
 	}
 
-	private function taskCallbacks(): array
-	{
-		$callbacks = [];
-		foreach (SafetyPolicy::TASK_EVENTS as $event)
-		{
-			$callbacks[$event] = GetModuleEvents('bizproc', $event, true);
-		}
-
-		return $callbacks;
-	}
-
 	public function documentTypeOf(int $templateId): ?array
 	{
 		$template = WorkflowTemplateTable::getByPrimary(
@@ -224,9 +256,8 @@ final class NodeSettingsProvider
 	}
 
 	/** @return array{0: list<string>, 1: array}|null */
-	private function findActivity(array $draft, string $blockId, ?string $activityName): ?array
+	private function findActivity(mixed $template, string $blockId, ?string $activityName): ?array
 	{
-		$template = $draft['TEMPLATE_DATA']['TEMPLATE'] ?? null;
 		$roots = is_array($template) && array_is_list($template) ? $template : [$template];
 		foreach ($roots as $root)
 		{

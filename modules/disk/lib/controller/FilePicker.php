@@ -6,6 +6,9 @@ namespace Bitrix\Disk\Controller;
 
 use Bitrix\Disk\FilePicker\CloudSources;
 use Bitrix\Disk\FilePicker\Context;
+use Bitrix\Disk\FilePicker\External\ExternalBrowser;
+use Bitrix\Disk\FilePicker\External\ExternalImportService;
+use Bitrix\Disk\FilePicker\External\ExternalSourceProvider;
 use Bitrix\Disk\FilePicker\Filter;
 use Bitrix\Disk\FilePicker\Provider;
 use Bitrix\Disk\FilePicker\SignedConfig;
@@ -18,6 +21,7 @@ use Bitrix\Main\Engine\ActionFilter\Attribute\Rule;
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Diag\LoggerFactory;
+use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Result;
 
 class FilePicker extends Controller
@@ -401,6 +405,235 @@ class FilePicker extends Controller
 			false,
 			$startedAt,
 		);
+	}
+
+	/**
+	 * @param array|null $signedConfig
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	#[Rule\CloseSession]
+	public function listExternalSourcesAction(CurrentUser $currentUser, $signedConfig = null): ?array
+	{
+		return $this->runExternalAction(
+			$currentUser,
+			$signedConfig,
+			static fn (int $userId): Result => (new ExternalSourceProvider($userId))->listSources(),
+		);
+	}
+
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function getExternalAuthorizationUrlAction(CurrentUser $currentUser, string $provider): ?array
+	{
+		return $this->runExternalAction($currentUser, null, function (int $userId) use ($provider): Result {
+			$session = Application::getInstance()->getSession();
+			if (!$session->isStarted() && !$session->start())
+			{
+				return ExternalSourceProvider::error('oauth_initialization_failed');
+			}
+
+			try
+			{
+				return (new ExternalSourceProvider($userId))->getAuthorizationUrl($provider);
+			}
+			finally
+			{
+				$this->releaseSession();
+			}
+		});
+	}
+
+	#[Rule\DisablePrefilters([ActionFilter\Csrf::class, HttpMethod::class])]
+	#[Rule\HttpMethod([HttpMethod::METHOD_GET])]
+	public function externalOAuthReturnAction(): HttpResponse
+	{
+		$failed = $this->getRequest()->getQuery('auth_service_error') !== null;
+		$signal = $failed ? '#external-auth-error' : '#external-auth-ok';
+		$script = $this->getRequest()->getQuery('nativeGoogle') === 'Y'
+			? "if(window.opener){window.opener.location.hash='$signal';}window.close();"
+			: "window.opener?.postMessage('$signal', window.location.origin);window.close();"
+		;
+		$nonce = base64_encode(random_bytes(16));
+
+		return (new HttpResponse())
+			->addHeader('Content-Type', 'text/html; charset=UTF-8')
+			->addHeader('Cache-Control', 'no-store')
+			->addHeader('Content-Security-Policy', "default-src 'none'; script-src 'nonce-$nonce'; frame-ancestors 'none'")
+			->setContent("<!doctype html><script nonce=\"$nonce\">$script</script>")
+		;
+	}
+
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function disconnectExternalSourceAction(
+		CurrentUser $currentUser,
+		string $provider,
+		string $connectionId,
+	): ?array
+	{
+		return $this->runExternalAction(
+			$currentUser,
+			null,
+			static fn (int $userId): Result => (new ExternalImportService($userId))->disconnect($provider, $connectionId),
+		);
+	}
+
+	/**
+	 * @param array|null $signedConfig
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	#[Rule\CloseSession]
+	public function listExternalChildrenAction(
+		CurrentUser $currentUser,
+		string $provider,
+		string $connectionId,
+		?string $folderId = null,
+		?string $path = null,
+		$signedConfig = null,
+		array $allowedFileTypes = [],
+		?string $cursor = null,
+	): ?array
+	{
+		return $this->runExternalAction($currentUser, $signedConfig, function (int $userId, ?SignedConfig $config) use (
+			$provider,
+			$connectionId,
+			$folderId,
+			$path,
+			$allowedFileTypes,
+			$cursor,
+		): Result {
+			$result = Filter::create(Filter::OBJECT_TYPE_ALL, $this->getAllowedFileTypes($allowedFileTypes, $config));
+			if (!$result->isSuccess())
+			{
+				return ExternalSourceProvider::error('invalid_context');
+			}
+
+			return (new ExternalBrowser(new ExternalSourceProvider($userId)))->listChildren(
+				$provider,
+				$connectionId,
+				$folderId,
+				$path,
+				$result->getData()['filter'],
+				$cursor,
+			);
+		});
+	}
+
+	/**
+	 * @param array|null $signedConfig
+	 * @param bool|int|string $downloadFirstChunk
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function startExternalImportAction(
+		CurrentUser $currentUser,
+		string $provider,
+		string $connectionId,
+		string $externalId,
+		$signedConfig = null,
+		$downloadFirstChunk = false,
+		?string $retryToken = null,
+	): ?array
+	{
+		$downloadFirstChunk = in_array($downloadFirstChunk, [true, 1, 'true', '1'], true);
+
+		return $this->runExternalAction(
+			$currentUser,
+			$signedConfig,
+			static fn (int $userId): Result => (new ExternalImportService($userId))->start(
+				$provider,
+				$connectionId,
+				$externalId,
+				$downloadFirstChunk,
+				$retryToken,
+			),
+		);
+	}
+
+	/**
+	 * @param int|string $importId
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function uploadExternalImportChunkAction(
+		CurrentUser $currentUser,
+		string $provider,
+		string $connectionId,
+		$importId,
+	): ?array
+	{
+		return $this->runExternalAction(
+			$currentUser,
+			null,
+			fn (int $userId): Result => $this->continueExternalImport(
+				$importId,
+				static fn (int $id): Result =>
+					(new ExternalImportService($userId))->uploadChunk($provider, $connectionId, $id),
+			),
+		);
+	}
+
+	/**
+	 * @param array|null $signedConfig
+	 * @param int|string $importId
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function finishExternalImportAction(
+		CurrentUser $currentUser,
+		string $provider,
+		string $connectionId,
+		$importId,
+		$signedConfig = null,
+		?string $retryToken = null,
+	): ?array
+	{
+		return $this->runExternalAction(
+			$currentUser,
+			$signedConfig,
+			fn (int $userId, ?SignedConfig $config): Result => $this->continueExternalImport(
+				$importId,
+				static fn (int $id): Result =>
+					(new ExternalImportService($userId))->finish($provider, $connectionId, $id, $config, $retryToken),
+			),
+		);
+	}
+
+	private function continueExternalImport(mixed $importId, \Closure $operation): Result
+	{
+		$fromForm = is_string($importId) && preg_match('/\A[1-9][0-9]*\z/', $importId) === 1;
+		$id = is_int($importId) || $fromForm ? filter_var($importId, FILTER_VALIDATE_INT) : false;
+
+		return $id !== false && $id > 0
+			? $operation($id)
+			: ExternalSourceProvider::error('import_not_found')
+		;
+	}
+
+	// The engine casts an explicit null to [] for array-typed action parameters.
+	private function runExternalAction(CurrentUser $currentUser, mixed $signedConfig, \Closure $action): ?array
+	{
+		$userId = (int)$currentUser->getId();
+		if (!ExternalSourceProvider::isEnabled($userId))
+		{
+			$result = ExternalSourceProvider::error('feature_disabled');
+		}
+		elseif ($signedConfig !== null && !is_array($signedConfig))
+		{
+			$result = ExternalSourceProvider::error('invalid_context');
+		}
+		else
+		{
+			$config = $this->createSignedConfig($signedConfig, $currentUser);
+			$result = $config->isSuccess()
+				? $action($userId, $config->getData()['signedConfig'])
+				: ExternalSourceProvider::error('invalid_context')
+			;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
 	}
 
 	protected function createProvider(CurrentUser $currentUser, ?SignedConfig $signedConfig): Provider

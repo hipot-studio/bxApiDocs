@@ -12,6 +12,7 @@ final class SaveFailureDiagnostic
 	private const REASONS_BY_CODE = [
 		File::ERROR_FORMAT_RESTRICTED => 'format_restricted',
 		File::ERROR_PERSONAL_QUOTA_EXCEEDED => 'quota_exceeded',
+		File::ERROR_SIZE_RESTRICTION => 'quota_exceeded',
 		'validation' => 'validation_failed',
 		'ssrf_blocked' => 'url_rejected',
 		'download_failed' => 'download_failed',

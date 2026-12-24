@@ -22,6 +22,11 @@ abstract class Registrar implements Providers\Registrar
 		return $this->isRegistered();
 	}
 
+	public function register(array $fields): Result
+	{
+		return new Result();
+	}
+
 	public function confirmRegistration(array $fields): Result
 	{
 		return new Result();
@@ -39,7 +44,7 @@ abstract class Registrar implements Providers\Registrar
 
 	public function getCallbackUrl(): string
 	{
-		return $this->getHostUrl() . '/bitrix/tools/messageservice/callback_' . $this->providerId . '.php';
+		return Providers\CallbackAuth\Url::build($this->providerId, $this->optionManager);
 	}
 
 	public function getHostUrl(): string

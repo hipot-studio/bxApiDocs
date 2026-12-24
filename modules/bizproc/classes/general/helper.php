@@ -2051,6 +2051,28 @@ class CBPHelper
 
 		foreach ($arUsersDraft as $user)
 		{
+			if ($user instanceof \Bitrix\Bizproc\BaseType\Value\UserIterator)
+			{
+				if ($bFirst)
+				{
+					// the first user needs the steps up to the first one that names anybody, one by one
+					$chainUserId = $user->firstUserId();
+					if ($chainUserId !== null)
+					{
+						return $chainUserId;
+					}
+
+					continue;
+				}
+
+				foreach ($user->allUserIds() as $chainUserId)
+				{
+					$result[$chainUserId] = true;
+				}
+
+				continue;
+			}
+
 			if (!is_scalar($user))
 			{
 				continue;

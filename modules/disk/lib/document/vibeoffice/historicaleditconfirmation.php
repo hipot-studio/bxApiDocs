@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Document\Vibeoffice;
 
-use Bitrix\Disk\Document\Models\DocumentSessionContext;
 use Bitrix\Disk\Document\Vibeoffice\Clients\LegacyRecoveryClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\RetainedRetirementClientInterface;
@@ -16,160 +15,23 @@ use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Main\Application;
 use Bitrix\Main\Engine\CurrentUser;
-use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Sign\Signer;
 use Bitrix\Main\Web\Json;
 
+/** Consumes confirmations issued by an editor page before the staged OPEN update. */
 final class HistoricalEditConfirmation
 {
-	public const ERROR_CONFIRMATION_REQUIRED = 'vibeoffice_historical_confirmation_required';
 	public const ERROR_CLOSE_UNPROVEN = 'vibeoffice_historical_close_unproven';
 	public const ERROR_UNAVAILABLE = 'vibeoffice_historical_confirmation_unavailable';
 	public const TOKEN_FIELD = 'closedOutcomeToken';
 	private const TOKEN_SALT = 'disk_vibeoffice_historical_confirmation_v2';
 	private const TOKEN_MAX_LENGTH = 65536;
-	private const TOKEN_LIFETIME_SECONDS = 900;
 	private const RETIREMENT_WRITE_RESERVE_MS = 1200;
 
 	public function __construct(private readonly DocumentStateRepository $repository = new DocumentStateRepository())
 	{
-	}
-
-	/** @param array<string, bool> $candidates Keys and whether their saved state can be read. */
-	public function offer(
-		File $file,
-		array $candidates,
-		array $census,
-		RetainedRetirementClientInterface $client,
-		OpeningBudget $budget,
-		?array $access,
-	): ?Result
-	{
-		$objectId = (int)$file->getRealObjectId();
-		$authority = $this->repository->retirementAuthority()['authority'] ?? null;
-		if ($file->isDeleted() || $candidates === [] || $budget->remainingMs() <= 0 || $authority === null)
-		{
-			return null;
-		}
-		$editingAccess = new SharedEditingAccess();
-		if ($access === null)
-		{
-			$verified = $editingAccess->verify(new DocumentSessionContext($objectId));
-			if (!$verified->isSuccess())
-			{
-				return null;
-			}
-			$access = $verified->getData();
-		}
-		// Expiry is checked by re-reading the link when revalidating the signed source.
-		unset($access['expiresAt']);
-		if (!$editingAccess->revalidate($file, $access)->isSuccess())
-		{
-			return null;
-		}
-
-		$placements = [];
-		$blocked = false;
-		foreach ($candidates as $key => $readSavedState)
-		{
-			if ($budget->remainingMs() <= 0 || !array_key_exists($key, $census['states'])
-				|| SharedSessionScope::version($census['states'][$key]) !== 0
-				|| ($census['states'][$key] === null && $this->repository->getByKey($key) !== null))
-			{
-				return null;
-			}
-			$response = $client->getRetirementReadiness($key, $budget->deadlineForOpen());
-			if (!$response->isSuccess())
-			{
-				if (self::isTemporaryFailure($response))
-				{
-					self::logConfirmation('historical_recovery_blocked', 'readiness_failed', $key, response: $response);
-
-					return null;
-				}
-				$error = $response->getErrors()[0] ?? null;
-				$details = $error?->getCustomData();
-				$legacyRouteMissing = $client->isTrustedTransport()
-					&& ($details['responseVerified'] ?? null) === true
-					&& ($details['httpStatus'] ?? null) === 404 && ($details['platformCode'] ?? null) === null;
-				if (!$legacyRouteMissing)
-				{
-					$stage = $error?->getCode() === 'vibeoffice_retirement_readiness_invalid'
-						? 'readiness_invalid' : 'readiness_failed';
-
-					return self::unavailable($stage, $key, $response);
-				}
-
-				$placement = null;
-				if ($readSavedState && $client instanceof LegacyRecoveryClientInterface && $budget->remainingMs() > 0)
-				{
-					$placement = self::placementFingerprint(
-						$client->getSavedStateWithClosedOutcome($key, $budget->deadlineForOpen()),
-					);
-				}
-				if ($placement === null && $readSavedState && $client instanceof SaveRecoveryClientInterface
-					&& $budget->remainingMs() > 0)
-				{
-					$recovery = $client->getSaveRecovery($key, $budget->deadlineForOpen());
-					if (!$recovery->isSuccess())
-					{
-						self::logConfirmation(
-							'historical_recovery_blocked', 'save_recovery_failed', $key, response: $recovery,
-						);
-
-						return null;
-					}
-					$blocked = $blocked || ($recovery->getData()['state'] ?? null) === 'pending';
-				}
-				$placements[hash('sha256', $key)] = $placement;
-				continue;
-			}
-
-			$data = $response->getData();
-			switch ($data['state'] ?? null)
-			{
-				case 'close_unproven':
-					return self::unavailable('close_unproven', $key, code: self::ERROR_CLOSE_UNPROVEN)
-						->setData(['unprovenKey' => $key]);
-
-				case 'busy':
-					$blocked = true;
-					break;
-
-				case 'ready':
-					$placements[hash('sha256', $key)] = self::fingerprint($data['closed_outcome_unknown']);
-					break;
-
-				default:
-					return self::unavailable('readiness_invalid', $key);
-			}
-		}
-		if ($blocked || $budget->remainingMs() <= 0)
-		{
-			return null;
-		}
-		$token = self::signToken([
-			'objectId' => $objectId,
-			'userId' => (int)CurrentUser::get()->getId(),
-			'file' => self::fileFingerprint($file),
-			'census' => self::censusFingerprint($census),
-			'placements' => $placements,
-			'access' => $access,
-			'authority' => $authority,
-			'expiresAt' => time() + self::TOKEN_LIFETIME_SECONDS,
-		]);
-		if (strlen($token) > self::TOKEN_MAX_LENGTH)
-		{
-			return null;
-		}
-
-		return (new Result())->addError(new Error(
-			'Continuing from the host version requires confirmation.',
-			self::ERROR_CONFIRMATION_REQUIRED,
-			['token' => $token],
-		));
 	}
 
 	public function confirm(string $token, OpeningBudget $budget, ?ShortLinkOpening $shortLink = null): Result
@@ -406,34 +268,6 @@ final class HistoricalEditConfirmation
 		];
 	}
 
-	public static function tokenFromResult(Result $result): ?string
-	{
-		$data = $result->getErrorCollection()->getErrorByCode(self::ERROR_CONFIRMATION_REQUIRED)?->getCustomData();
-
-		return is_string($data['token'] ?? null) ? $data['token'] : null;
-	}
-
-	public static function screenParameters(
-		string $token, ?File $directFile = null, ?ShortLinkOpening $shortLink = null,
-	): array
-	{
-		$previewFile = $directFile !== null && !$directFile->isLink() ? $directFile : null;
-		$parameters = [
-			'TEMPLATE' => 'cloud-error',
-			'OPEN_FAILURE_KIND' => 'closed_outcome_unknown',
-			'CONNECTING_FILE_NAME' => (string)$directFile?->getName(),
-			'SAVED_VERSION_PREVIEW_FILE' => $previewFile,
-		];
-		$url = $shortLink?->getCanonicalUrl()
-			?? (string)UrlManager::getInstance()->create('disk.controller.vibeoffice.confirmClosedOutcome');
-		$parameters['CLOSED_OUTCOME_CONFIRMATION'] = [
-			'url' => $url,
-			'post' => [self::TOKEN_FIELD => $token, 'sessid' => bitrix_sessid()],
-		];
-
-		return $parameters;
-	}
-
 	private static function matchesShortLink(array $scope, ?ShortLinkOpening $opening): bool
 	{
 		if ($scope['access']['sourceType'] !== 'unified')
@@ -444,11 +278,6 @@ final class HistoricalEditConfirmation
 		return $opening !== null && $opening->getVersion() === null
 			&& (int)$opening->getExternalLink()->getId() === $scope['access']['sourceId']
 			&& (int)$opening->getFile()->getRealObjectId() === $scope['objectId'];
-	}
-
-	private static function signToken(array $scope): string
-	{
-		return (new Signer())->sign(base64_encode(Json::encode($scope)), self::TOKEN_SALT);
 	}
 
 	private static function placementFingerprint(?Result $response): ?string

@@ -54,6 +54,17 @@ class ConvertRuleCommand extends AbstractCommand
 	private const RELATION_SOURCE_ACTIVITY = 'SourceActivity';
 	private const RELATION_SOURCE_PROPERTY = 'SourceProperty';
 
+	/**
+	 * C-OUTCOMES: the service check a rule of a node choosing its exit by the outcome starts with, the
+	 * returns of the node it reads, and the outcome of a step closed without any executor.
+	 */
+	private const OUTCOME_CHECK_TITLE = 'TaskNodeOutcomeCheck';
+	private const OUTCOME_SELECTED_BUTTON_FIELD = 'SelectedButtonId';
+	private const OUTCOME_NO_EXECUTORS_FIELD = 'NoExecutors';
+	private const OUTCOME_NO_EXECUTORS = '@noExecutors';
+	// the code of the equality operator of a bizproc condition (Bitrix\Bizproc\Activity\Enum\Operator::Equal)
+	private const OPERATOR_EQUAL = '=';
+
 	private ActivityNameGeneratorService $nameGeneratorService;
 	private ConditionConstructionConverter $conditionConverter;
 
@@ -108,6 +119,8 @@ class ConvertRuleCommand extends AbstractCommand
 	private array $nodeConditionEntries = [];
 
 	private ?bool $conditionBelongsToNodeProperty = null;
+
+	private ?bool $outputByOutcome = null;
 
 	private ?LoopActivityData $loopActivityData = null;
 
@@ -405,6 +418,15 @@ class ConvertRuleCommand extends AbstractCommand
 			$previousFilterId = null;
 
 			$constructions = $rule->constructions;
+			if ($relationPortId === null)
+			{
+				$outcomes = $this->findRuleOutcomes($constructions);
+				if ($outcomes !== [])
+				{
+					$hostChain->append($this->makeOutcomeCheck($outcomes));
+				}
+			}
+
 			foreach ($constructions as $position => $construction)
 			{
 				/** @var ?ActivityData $currentActivity */
@@ -1502,6 +1524,80 @@ class ConvertRuleCommand extends AbstractCommand
 		$portNumber = (int)preg_replace('/\D+/', '', $portId);
 
 		$this->outputNames["$outputActivity->name:o0"] = $portNumber;
+	}
+
+	/**
+	 * C-OUTCOMES: the outcomes the output of the rule is taken on, when the node chooses its exit by them.
+	 * Only the first output counts, the one the assembly of the rule stops at; a node of any other kind
+	 * ignores the outcomes altogether.
+	 *
+	 * @param list<ConstructionDto> $constructions
+	 * @return list<string>
+	 */
+	private function findRuleOutcomes(array $constructions): array
+	{
+		foreach ($constructions as $construction)
+		{
+			if ($construction->expression instanceof OutputExpressionDto)
+			{
+				return $this->isOutputByOutcome() ? $construction->expression->outcomes : [];
+			}
+		}
+
+		return [];
+	}
+
+	/**
+	 * The service check the rule starts with: its positive branch `o0` is taken when the node chose one of
+	 * the outcomes, and the rest of the rule follows from it; the negative one leads nowhere, so a rule of
+	 * another outcome ends its branch without choosing an exit.
+	 *
+	 * @param list<string> $outcomes
+	 */
+	private function makeOutcomeCheck(array $outcomes): ActivityData
+	{
+		$entries = [];
+		foreach ($outcomes as $outcome)
+		{
+			$isNoExecutors = $outcome === self::OUTCOME_NO_EXECUTORS;
+			$entries[] = [
+				'object' => $this->activity->name,
+				'field' => $isNoExecutors ? self::OUTCOME_NO_EXECUTORS_FIELD : self::OUTCOME_SELECTED_BUTTON_FIELD,
+				'operator' => self::OPERATOR_EQUAL,
+				'value' => $isNoExecutors ? 'Y' : $outcome,
+				// the outcomes are alternatives: every entry after the first is joined by OR
+				'joiner' => $entries === [] ? '0' : '1',
+			];
+		}
+
+		return ActivityData::createFromArray([
+			'Name' => $this->nameGeneratorService->generate(),
+			'Type' => 'IfElseActivity',
+			'Properties' => [
+				'Title' => self::OUTCOME_CHECK_TITLE,
+				'Conditions' => [
+					[
+						'Title' => 'ComplexActivityConditionGroup_Positive',
+						'mixedcondition' => $entries,
+					],
+					[
+						'Title' => 'ComplexActivityConditionGroup_Negative',
+					],
+				],
+			],
+			'Activated' => 'Y',
+		]);
+	}
+
+	/** Whether the host node chooses its exit by the outcome of its own logic; the same for every container. */
+	private function isOutputByOutcome(): bool
+	{
+		return $this->outputByOutcome ??= DI\ServiceLocator::getInstance()
+			->get('bizproc.runtime.activitysearcher.searcher')
+			->searchByCode($this->activity->type)
+			?->getComplexActivitySettings()
+			?->outputByOutcome === true
+		;
 	}
 
 	private function makeStubOutputActivity(): ActivityData

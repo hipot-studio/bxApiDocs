@@ -58,6 +58,9 @@ final class RunScanCandidateDecider
 	/** A template list of a subscription up to this size is indexed by template, a longer one is matched as a set. */
 	private const SMALL_SCOPE = 8;
 
+	/** The part of its estimate a delivery not made for the estimate takes off it. */
+	private const COST_DECAY_DIVISOR = 4;
+
 	/** The time or the unpackings of the source are over: nothing more is decided in the pass. */
 	public bool $isOutOfBudget = false;
 
@@ -78,7 +81,10 @@ final class RunScanCandidateDecider
 
 	private int $limitLeft;
 
-	/** Firings of the source the pass makes at most, the burst included; at the limit there is no burst. */
+	/**
+	 * Firings of the source the pass makes at most, the burst included: the ceiling of the catch-up while the source
+	 * catches up, of the burst otherwise; at the limit there is no burst.
+	 */
 	private readonly int $ceiling;
 
 	private readonly bool $hasBurst;
@@ -91,8 +97,26 @@ final class RunScanCandidateDecider
 	/** Candidates kept in the bursts of the subscriptions. */
 	private int $kept = 0;
 
-	/** The estimate of the time of a delivery, ms: a delivery is made only if it fits the time left. */
-	private int $deliveryCostMs = 0;
+	/**
+	 * The estimate of the time of a delivery, ms: a delivery is made only if it fits the time left. It starts from the
+	 * one kept by the passes before, so the first delivery of a pass is guarded as well.
+	 */
+	private int $deliveryCostMs;
+
+	/** A delivery was made in the pass: the estimate is its own. */
+	private bool $hasDelivered = false;
+
+	/** The last read decided or the last ask for a subscription to fire stopped at the quota, the limit, the ceiling. */
+	private bool $isStoppedByDelivery = false;
+
+	/** @var list<int> the subscriptions that hold the first candidate the last read left undecided */
+	private array $holderIds = [];
+
+	/**
+	 * @var array<int, int> the quota of the burst of a subscription that lags behind the cursor, by its id: its share
+	 * of the rest of the ceiling the reads of the cursor left ({@see self::grantRest()})
+	 */
+	private array $granted = [];
 
 	/** The estimate of the time a portion is decided in, ms: a portion is decided only if it fits the time left. */
 	private int $portionCostMs = 0;
@@ -162,6 +186,9 @@ final class RunScanCandidateDecider
 	/**
 	 * @param list<RunScanPassTurn> $turns in the order of the round
 	 * @param int $deferralSeconds the life of a deferral of the source
+	 * @param bool $isCatchingUp whether the source catches up with its queue: the ceiling of the catch-up is its
+	 * ceiling
+	 * @param int $deliveryCostMs the estimate of a delivery kept by the passes before, ms; 0 - none
 	 */
 	public function __construct(
 		private readonly string $triggerType,
@@ -175,10 +202,17 @@ final class RunScanCandidateDecider
 		private readonly RunScanDeliverer $deliverer,
 		private readonly RunScanSettings $settings,
 		private readonly int $deferralSeconds,
+		bool $isCatchingUp = false,
+		int $deliveryCostMs = 0,
 	)
 	{
 		$this->limitLeft = $settings->getLimitPerSource();
-		$this->ceiling = $settings->getBurstLimitPerSource();
+		$this->ceiling =
+			$isCatchingUp
+				? $settings->getCatchUpBurstLimitPerSource()
+				: $settings->getBurstLimitPerSource()
+		;
+		$this->deliveryCostMs = min($this->getCostCeilingMs(), max(0, $deliveryCostMs));
 		$this->hasBurst = $this->ceiling > $this->limitLeft;
 		$this->quota = $settings->getQuotaPerSubscription();
 		$this->turns = $turns;
@@ -228,15 +262,78 @@ final class RunScanCandidateDecider
 	 */
 	public function canAnyTake(array $turns): bool
 	{
+		$hasActive = false;
 		foreach ($turns as $turn)
 		{
 			if ($this->canTake($turn))
 			{
+				$this->isStoppedByDelivery = false;
+
 				return true;
 			}
+			$hasActive = $hasActive || !$turn->isDone;
 		}
 
+		$this->isStoppedByDelivery = $hasActive;
+
 		return false;
+	}
+
+	/**
+	 * Whether the last read decided ({@see self::decide()}) or the last ask for a subscription to fire
+	 * ({@see self::canAnyTake()}) stopped at the quota, the limit or the ceiling - not at the time or the flag.
+	 */
+	public function isStoppedByDelivery(): bool
+	{
+		return $this->isStoppedByDelivery;
+	}
+
+	/**
+	 * The subscriptions whose open pairs hold the first candidate the last read decided ({@see self::decide()}) left
+	 * undecided, waiting for the quota, the limit or the ceiling; none if the time, the unpackings or the flag broke
+	 * the read off, or the read is decided whole.
+	 *
+	 * @return list<int>
+	 */
+	public function getHolderIds(): array
+	{
+		return $this->holderIds;
+	}
+
+	/**
+	 * Gives the subscriptions that lag behind the cursor the rest of the ceiling the reads of the cursor left: the
+	 * ceiling less the firings and the burst kept so far, shared evenly and not less than the quota a share. Their
+	 * quota of the burst is what they have so far and the share; the quota of the other subscriptions stays.
+	 *
+	 * @param list<int> $turnIds
+	 */
+	public function grantRest(array $turnIds): void
+	{
+		if ($turnIds === [])
+		{
+			return;
+		}
+
+		$share = max(
+			$this->quota,
+			intdiv(max(0, $this->ceiling - $this->firedTotal - $this->kept), count($turnIds)),
+		);
+		foreach ($this->turns as $turn)
+		{
+			if (in_array($turn->getId(), $turnIds, true))
+			{
+				$this->granted[$turn->getId()] = $turn->fired + count($turn->burst) + $share;
+			}
+		}
+	}
+
+	/**
+	 * The estimate of the time of a delivery at the end of the pass, ms: the one kept by the passes before if the pass
+	 * delivered nothing.
+	 */
+	public function getDeliveryCostMs(): int
+	{
+		return $this->deliveryCostMs;
 	}
 
 	/**
@@ -271,7 +368,8 @@ final class RunScanCandidateDecider
 				{
 					continue;
 				}
-				if ($turn->isDone || $turn->fired >= $quota || $this->firedTotal >= $this->ceiling)
+				$isOverQuota = $turn->fired >= $this->getQuotaOf($turn, $quota);
+				if ($turn->isDone || $isOverQuota || $this->firedTotal >= $this->ceiling)
 				{
 					$this->dropBurst($turn);
 
@@ -279,6 +377,10 @@ final class RunScanCandidateDecider
 				}
 				if ($this->isFlagOff || !$this->budget->fits($this->deliveryCostMs))
 				{
+					if (!$this->isFlagOff)
+					{
+						$this->decayDeliveryCost();
+					}
 					foreach ($this->turns as $left)
 					{
 						$this->dropBurst($left);
@@ -320,6 +422,8 @@ final class RunScanCandidateDecider
 	 * @param RunScanReadTrail|null $trail the reads of the position the read belongs to; null - the read has no
 	 * position to keep
 	 * @param RunScanCandidate|null $after the position the read started after
+	 * @param int $from the candidates before it are decided already: the read goes on with the rest of them, for the
+	 * subscriptions left when the ones that held it lag behind the cursor
 	 * @return int how many candidates from the start of the read are decided
 	 */
 	public function decide(
@@ -328,13 +432,18 @@ final class RunScanCandidateDecider
 		?\Closure $isWanted,
 		?RunScanReadTrail $trail = null,
 		?RunScanCandidate $after = null,
+		int $from = 0,
 	): int
 	{
 		$candidates = array_values($candidates);
 		$turns = $this->inOrder($turns);
-		$read = $trail?->begin() ?? 0;
-		$decided = 0;
-		foreach ($this->splitIntoPortions($candidates, $this->settings->getPortionRuns()) as $portion)
+		$this->isStoppedByDelivery = false;
+		$this->holderIds = [];
+		$from = min(max(0, $from), count($candidates));
+		$read = $from > 0 ? ($trail?->getRead() ?? 0) : ($trail?->begin() ?? 0);
+		$decided = $from;
+		$rest = $from > 0 ? array_slice($candidates, $from) : $candidates;
+		foreach ($this->splitIntoPortions($rest, $this->settings->getPortionRuns()) as $portion)
 		{
 			$before = $decided > 0 ? self::positionOf($candidates[$decided - 1]) : $after;
 			$portionDecided = $this->decidePortion(
@@ -348,6 +457,12 @@ final class RunScanCandidateDecider
 				$trail?->stopAt($read, $decided);
 				break;
 			}
+		}
+		// what the time and the flag leave undecided is theirs; the rest waits for the quota, the limit or the ceiling
+		$this->isStoppedByDelivery = $decided < count($candidates) && !$this->isOutOfBudget && !$this->isFlagOff;
+		if (!$this->isStoppedByDelivery)
+		{
+			$this->holderIds = [];
 		}
 
 		return $decided;
@@ -459,6 +574,7 @@ final class RunScanCandidateDecider
 		{
 			$decided++;
 		}
+		$this->holderIds = isset($left[$decided]) ? array_keys($left[$decided]) : [];
 
 		return $decided;
 	}
@@ -1002,6 +1118,7 @@ final class RunScanCandidateDecider
 				if (!$this->budget->fits($this->deliveryCostMs))
 				{
 					// the delivery does not fit the time left: the candidate stays undecided
+					$this->decayDeliveryCost();
 					$this->isOutOfBudget = true;
 
 					return true;
@@ -1128,6 +1245,7 @@ final class RunScanCandidateDecider
 		}
 		finally
 		{
+			$this->hasDelivered = true;
 			$this->deliveryCostMs = self::estimate(
 				$this->deliveryCostMs,
 				($this->budget->getTime() - $startedAt) * 1000,
@@ -1210,7 +1328,7 @@ final class RunScanCandidateDecider
 		return
 			$this->hasBurst
 			&& !$turn->isDone
-			&& $turn->fired + count($turn->burst) < $quota
+			&& $turn->fired + count($turn->burst) < $this->getQuotaOf($turn, $quota)
 			&& ($this->firedTotal + $this->kept < $this->ceiling || $this->findOverQuota($quota) !== null)
 		;
 	}
@@ -1225,7 +1343,7 @@ final class RunScanCandidateDecider
 		$most = 0;
 		foreach ($this->turns as $turn)
 		{
-			$over = $turn->fired + count($turn->burst) - $quota;
+			$over = $turn->fired + count($turn->burst) - $this->getQuotaOf($turn, $quota);
 			if ($turn->burst !== [] && $over > $most)
 			{
 				$found = $turn;
@@ -1264,6 +1382,15 @@ final class RunScanCandidateDecider
 	private function getBurstQuota(int $more = 0): int
 	{
 		return max($this->quota, intdiv($this->ceiling, max(1, count($this->withCandidates) + $more)));
+	}
+
+	/**
+	 * The quota of the burst of a subscription: the one granted to it as a lag ({@see self::grantRest()}), the quota
+	 * of the burst of the source otherwise.
+	 */
+	private function getQuotaOf(RunScanPassTurn $turn, int $burstQuota): int
+	{
+		return $this->granted[$turn->getId()] ?? $burstQuota;
 	}
 
 	private function countFiring(RunScanPassTurn $turn): void
@@ -1310,6 +1437,18 @@ final class RunScanCandidateDecider
 		}
 
 		return max($sample, intdiv(min($ceilingMs, $estimateMs) * 3 + $sample, 4));
+	}
+
+	/**
+	 * A delivery not made for its estimate kept by the passes before takes a part off it: an estimate kept from a slow
+	 * delivery does not stop the deliveries of the source for good. An estimate the pass has measured stays.
+	 */
+	private function decayDeliveryCost(): void
+	{
+		if (!$this->hasDelivered)
+		{
+			$this->deliveryCostMs -= intdiv($this->deliveryCostMs, self::COST_DECAY_DIVISOR);
+		}
 	}
 
 	private function getCostCeilingMs(): int

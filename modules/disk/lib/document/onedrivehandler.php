@@ -2,7 +2,7 @@
 
 namespace Bitrix\Disk\Document;
 
-use Bitrix\Disk\Document\Contract\CloudImportInterface;
+use Bitrix\Disk\Document\Contract\CloudImportFolderPageInterface;
 use Bitrix\Disk\Document\Contract\FileCreatable;
 use Bitrix\Disk\Document\Upload\OneDriveResumableUpload;
 use Bitrix\Disk\Internals\Error\Error;
@@ -15,7 +15,7 @@ use Bitrix\Main\IO;
 
 Loc::loadMessages(__FILE__);
 
-class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImportInterface
+class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImportFolderPageInterface
 {
 	const API_URL_V1                      = 'https://api.onedrive.com/v1.0';
 	const PREFIX_TO_CREATE_FILE           = '/drive/special/approot:/';
@@ -600,20 +600,36 @@ class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImp
 	 */
 	public function listFolder($path, $folderId)
 	{
+		return $this->listFolderInternal($path, $folderId, false, null)['items'] ?? null;
+	}
+
+	public function listPickerFolderPage(string $path, string $folderId, ?string $cursor): ?array
+	{
+		return $this->listFolderInternal($path, $folderId, true, $cursor);
+	}
+
+	private function listFolderInternal(mixed $path, mixed $folderId, bool $withPagination, ?string $cursor): ?array
+	{
 		if($path === '/')
 		{
 			$folderId = 'root';
 		}
 
-		$http = new HttpClient(array(
-			'socketTimeout' => 10,
-			'streamTimeout' => 30,
-			'version' => HttpClient::HTTP_1_1,
-		));
+		$http = $this->createFolderHttpClient();
 		$http->setHeader('Content-Type', 'application/json; charset=UTF-8');
 		$http->setHeader('Authorization', "bearer {$this->getAccessToken()}");
 
-		if($http->get($this->getApiUrlRoot() . "/drive/items/{$folderId}?expand=children") === false)
+		$apiRoot = $this->getApiUrlRoot();
+		$url = $apiRoot . "/drive/items/{$folderId}?expand=children";
+		if ($withPagination)
+		{
+			$url = $apiRoot . ($path === '/' ? '/drive/root' : "/drive/items/{$folderId}") . '/children';
+			if ($cursor !== null)
+			{
+				$url .= '?$skiptoken=' . rawurlencode($cursor);
+			}
+		}
+		if ($http->get($url) === false)
 		{
 			$errorString = implode('; ', array_keys($http->getError()));
 			$this->errorCollection->add(array(
@@ -635,7 +651,8 @@ class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImp
 			));
 			return null;
 		}
-		if(!isset($items['children']))
+		$children = $items[$withPagination ? 'value' : 'children'] ?? null;
+		if (!is_array($children))
 		{
 			$this->errorCollection->add(array(
 				new Error('Could not find items in response', self::ERROR_HTTP_LIST_FOLDER)
@@ -643,8 +660,18 @@ class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImp
 			return null;
 		}
 
+		$nextCursor = null;
+		if ($withPagination && isset($items['@odata.nextLink']))
+		{
+			$nextCursor = $this->readSkipToken($items['@odata.nextLink'], $apiRoot);
+			if ($nextCursor === null)
+			{
+				return null;
+			}
+		}
+
 		$reformatItems = array();
-		foreach($items['children'] as $item)
+		foreach ($children as $item)
 		{
 			$isFolder = isset($item['folder']);
 			$dateTime = new \DateTime($item['lastModifiedDateTime']);
@@ -668,7 +695,24 @@ class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImp
 		}
 		unset($item);
 
-		return $reformatItems;
+		return ['items' => $reformatItems, 'nextCursor' => $nextCursor];
+	}
+
+	private function readSkipToken(mixed $nextLink, string $apiRoot): ?string
+	{
+		if (
+			!is_string($nextLink)
+			|| parse_url($nextLink, PHP_URL_SCHEME) !== 'https'
+			|| parse_url($nextLink, PHP_URL_HOST) !== parse_url($apiRoot, PHP_URL_HOST)
+		)
+		{
+			return null;
+		}
+
+		parse_str((string)parse_url($nextLink, PHP_URL_QUERY), $query);
+		$cursor = array_change_key_case($query)['$skiptoken'] ?? null;
+
+		return is_string($cursor) && $cursor !== '' ? $cursor : null;
 	}
 
 	protected function getSharedEmbedLink(FileData $fileData)

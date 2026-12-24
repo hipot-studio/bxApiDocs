@@ -6,7 +6,9 @@ use Bitrix\Crm\CompanyTable;
 use Bitrix\Crm\ContactTable;
 use Bitrix\Crm\Integrity\DuplicateCommunicationCriterion;
 use Bitrix\Crm\Integrity\DuplicateCommunicationMatchCodeTable;
+use Bitrix\Crm\Service\Container;
 use Bitrix\CrmMobile\Controller\Action;
+use Bitrix\CrmMobile\SystemField\UnavailableFieldFilter;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main\ORM\Data\DataManager;
@@ -14,6 +16,12 @@ use Bitrix\Main\ORM\Query\Join;
 
 class FindClient extends Action
 {
+	private const MISSING_VALUES = [
+		'TITLE' => '',
+		'POST' => '',
+		'URL' => '',
+	];
+
 	final public function run(string $phoneNumber): array
 	{
 		$result = [];
@@ -58,10 +66,15 @@ class FindClient extends Action
 
 			self::prepareEntitiesData($entityTypeId, $entitiesData);
 			$entityMultiFieldValues = self::getEntityMultiFieldValues($entityTypeId, array_keys($entitiesData));
+			$unavailableFieldFilter = new UnavailableFieldFilter(
+				$entityTypeId,
+				Container::getInstance()->getContext()->getUserId(),
+				$categoryId,
+			);
 
 			foreach ($entitiesData as $entityId => $entityInfo)
 			{
-				$result[] = [
+				$result[] = self::withoutUnavailableValues($unavailableFieldFilter, [
 					'ENTITY_TYPE_ID' => $entityTypeId,
 					'ENTITY_ID' => $entityId,
 					'TITLE' => $entityInfo['TITLE'] ?? '',
@@ -69,11 +82,29 @@ class FindClient extends Action
 					'URL' => $entityInfo['SHOW_URL'] ?? '',
 					'PHONE' => $entityMultiFieldValues[$entityId]['PHONE'] ?? null,
 					'EMAIL' => $entityMultiFieldValues[$entityId]['EMAIL'] ?? null,
-				];
+				]);
 			}
 		}
 
 		return $result;
+	}
+
+	/**
+	 * A value closed to the reader comes as the value of a missing one, so the row keeps its keys and an
+	 * application of any version draws it without the value.
+	 */
+	private static function withoutUnavailableValues(UnavailableFieldFilter $filter, array $row): array
+	{
+		$visibleRow = $filter->filterItemData($row);
+		foreach ($row as $name => $value)
+		{
+			if (!array_key_exists($name, $visibleRow))
+			{
+				$row[$name] = self::MISSING_VALUES[$name] ?? null;
+			}
+		}
+
+		return $row;
 	}
 
 	private static function getEntityTypeIds(): array
@@ -126,6 +157,7 @@ class FindClient extends Action
 		}
 
 		$result = [];
+		// @phpstan-ignore method.notFound (GetListEx() without grouping gives a CDBResult, checked by is_object())
 		while ($multiFields = $multiFieldResult->fetch())
 		{
 			$entityId = isset($multiFields['ELEMENT_ID']) ? intval($multiFields['ELEMENT_ID']) : 0;

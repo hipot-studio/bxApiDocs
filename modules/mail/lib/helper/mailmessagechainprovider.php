@@ -19,6 +19,7 @@ use Bitrix\Mail;
 use Bitrix\Mobile\UI;
 use Bitrix\Mail\Message;
 use Bitrix\Mail\Helper;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main;
@@ -41,6 +42,8 @@ class MailMessageChainProvider extends AbstractMailMessageChainProvider
 		'FIELD_DATE',
 		'INTERNALDATE' => 'MESSAGE_UID.INTERNALDATE',
 		'SUBJECT',
+		'ATTACHMENTS',
+		'BODY_PREVIEW',
 		self::BODY_FIELD,
 		'HEADER',
 		'OPTIONS',
@@ -96,6 +99,19 @@ class MailMessageChainProvider extends AbstractMailMessageChainProvider
 		$this->errorCollection = new ErrorCollection();
 	}
 
+	private function createMessagePreviewQuery(): Query
+	{
+		$sqlHelper = Main\Application::getConnection()->getSqlHelper();
+
+		return (new Query(MailMessageTable::getEntity()))
+			->registerRuntimeField(new ExpressionField(
+				'BODY_PREVIEW',
+				$sqlHelper->getSubstrFunction('%s', 1, 200),
+				['BODY'],
+			))
+		;
+	}
+
 	protected function getMessageAsArray(int $id, ?array $select = null): ?array
 	{
 		if (is_null($select))
@@ -106,7 +122,7 @@ class MailMessageChainProvider extends AbstractMailMessageChainProvider
 			);
 		}
 
-		$messageQuery = new Query(MailMessageTable::getEntity());
+		$messageQuery = $this->createMessagePreviewQuery();
 
 		$threadMessageRows = $messageQuery
 			->registerRuntimeField(
@@ -628,7 +644,7 @@ class MailMessageChainProvider extends AbstractMailMessageChainProvider
 
 	protected function getMessagesRows(bool $takeParentMessages, int $threadId, int $limit = 50): array
 	{
-		$messageQuery = new Query(MailMessageTable::getEntity());
+		$messageQuery = $this->createMessagePreviewQuery();
 
 		if ($takeParentMessages)
 		{
@@ -788,6 +804,10 @@ class MailMessageChainProvider extends AbstractMailMessageChainProvider
 				$mailMessage->subject = $row['SUBJECT'];
 			}
 
+			$mailMessage->withAttachments = (int)($row['OPTIONS']['attachments'] ?? $row['ATTACHMENTS'] ?? 0);
+			$mailMessage->abbreviatedText = Helper\Message::normalizeBodyText(
+				Helper\Message::getDisplaySnippet((string)($row['BODY_PREVIEW'] ?? ''), $mailMessage->subject ?? ''),
+			);
 			$mailMessage->date = ($row['INTERNALDATE'] ?? $row['FIELD_DATE'])->getTimestamp();
 			$mailMessage->replyFromEmail = $row['MAILBOX_EMAIL'];
 			$mailMessage->mailboxId = (int)$row['MAILBOX_ID'];

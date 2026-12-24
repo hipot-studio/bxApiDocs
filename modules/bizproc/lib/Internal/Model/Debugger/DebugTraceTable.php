@@ -163,6 +163,7 @@ class DebugTraceTable extends DataManager
 		{
 			$sessionIds = $findSessions();
 			NodeDataHistoryClassifier::invalidateSessions($sessionIds);
+			$revisionReads = NodeDataHistoryClassifier::countRevisionReads();
 			$result = $mutation();
 			if ($result instanceof Result && !$result->isSuccess())
 			{
@@ -171,7 +172,13 @@ class DebugTraceTable extends DataManager
 				return $result;
 			}
 			// A callback may classify a provisional history; its revision must never become the final one.
-			NodeDataHistoryClassifier::invalidateSessions(array_merge($sessionIds, $findSessions()));
+			// Without such a read only the sessions the mutation has brought in still keep their old revision.
+			$changedIds = $findSessions();
+			NodeDataHistoryClassifier::invalidateSessions(
+				NodeDataHistoryClassifier::countRevisionReads() !== $revisionReads
+					? array_merge($sessionIds, $changedIds)
+					: array_diff($changedIds, $sessionIds),
+			);
 			$connection->commitTransaction();
 
 			return $result;

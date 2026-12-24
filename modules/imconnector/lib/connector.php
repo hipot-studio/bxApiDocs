@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\ImConnector;
 
+use Bitrix\ImConnector\Public\Features\MaxBusiness;
 use Bitrix\ImConnector\Public\Features\YandexTravel;
 use Bitrix\ImConnector\Tools\Connectors\Messageservice;
 use Bitrix\ImOpenLines\LiveChatManager;
@@ -148,6 +149,7 @@ class Connector
 		{
 			$connectors[Library::ID_MAX_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_MAX');
 		}
+		$connectors[Library::ID_MAXBUSINESS_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_MAXBUSINESS');
 		$connectors[Library::ID_LIVE_CHAT_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_LIVECHAT');
 		$connectors[Library::ID_WHATSAPPBYTWILIO_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_WHATSAPPBYTWILIO');
 		$connectors[Library::ID_AVITO_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_AVITO');
@@ -214,6 +216,24 @@ class Connector
 
 				$connectors[Library::ID_EDNA_WHATSAPP_CONNECTOR] = Loc::getMessage('IMCONNECTOR_NAME_CONNECTOR_WHATSAPPBYEDNA' . $ednaPostfix);
 			}
+		}
+
+		return self::filterMaxBusinessByFeatureFlag($connectors);
+	}
+
+	/**
+	 * MAX for business is shipped disabled and is turned on per portal by the
+	 * MaxBusiness feature flag. Applied before the regional allow list,
+	 * so a disabled feature stays invisible in every region.
+	 *
+	 * @param array $connectors Connector id => anything.
+	 * @return array
+	 */
+	private static function filterMaxBusinessByFeatureFlag(array $connectors): array
+	{
+		if (!Feature::isEnabled(MaxBusiness::class))
+		{
+			unset($connectors[Library::ID_MAXBUSINESS_CONNECTOR]);
 		}
 
 		return $connectors;
@@ -372,6 +392,9 @@ class Connector
 		$components[Library::ID_NOTIFICATIONS_CONNECTOR] = 'bitrix:imconnector.notifications';
 		$components[Library::ID_EDNA_WHATSAPP_CONNECTOR] = 'bitrix:imconnector.whatsappbyedna';
 		$components[Library::ID_MAX_CONNECTOR] = 'bitrix:imconnector.max';
+		$components[Library::ID_MAXBUSINESS_CONNECTOR] = 'bitrix:imconnector.maxbusiness';
+
+		$components = self::filterMaxBusinessByFeatureFlag($components);
 
 		$customComponents = CustomConnectors::getListComponentConnector();
 		if (!empty($customComponents))
@@ -983,6 +1006,7 @@ class Connector
 			'botframework.msteams' => 'envelope',
 			'botframework.directline' => 'directline',
 			'max' => 'max',
+			Library::ID_MAXBUSINESS_CONNECTOR => 'max',
 		];
 	}
 

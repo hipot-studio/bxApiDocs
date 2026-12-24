@@ -383,6 +383,7 @@ class Manager
 				$postingAddDb = PostingTable::add(array(
 					'MAILING_ID' => $chain['MAILING_ID'],
 					'MAILING_CHAIN_ID' => $chain['ID'],
+					'DATE_CREATE' => new DateTime(),
 				));
 				if(!$postingAddDb->isSuccess()) return;
 
@@ -900,14 +901,18 @@ class Manager
 		$chainId = $data['POSTING']['MAILING_CHAIN_ID'];
 		$dataRecipient = $data['RECIPIENT'];
 
+		// The child posting is kept per posting of the parent: a long-living process must not append
+		// recipients of a later sending to a posting whose send time is counted from an earlier one.
+		$cacheKey = $chainId . '_' . (int)($data['POSTING']['ID'] ?? 0);
+
 		static $mailingParams = array();
-		if(!isset($mailingParams[$chainId]))
+		if(!isset($mailingParams[$cacheKey]))
 		{
-			$mailingParams[$chainId] = array();
+			$mailingParams[$cacheKey] = array();
 
 			$childChainDb = MailingChainTable::getList(array(
 				'select' => array(
-					'ID', 'MAILING_ID', 'PARENT_ID', 'POSTING_ID'
+					'ID', 'MAILING_ID', 'PARENT_ID', 'POSTING_ID', 'STATUS'
 				),
 				'filter' => array(
 					'=MAILING.ACTIVE' => 'Y',
@@ -918,29 +923,30 @@ class Manager
 			));
 			while($childChain = $childChainDb->fetch())
 			{
-				// add posting
+				// add posting; its creation time is the start of the interval before the child letter
 				$postingAddDb = PostingTable::add(array(
 					'MAILING_ID' => $childChain['MAILING_ID'],
 					'MAILING_CHAIN_ID' => $childChain['ID'],
+					'DATE_CREATE' => new DateTime(),
 				));
 				if(!$postingAddDb->isSuccess())
 				{
 					continue;
 				}
 
-				$mailingParams[$chainId][] = array(
+				$mailingParams[$cacheKey][] = array(
 					'POSTING_ID' => $postingAddDb->getId(),
 					'CHAIN' => $childChain,
 				);
 			}
 		}
 
-		if(empty($mailingParams[$chainId]))
+		if(empty($mailingParams[$cacheKey]))
 		{
 			return;
 		}
 
-		foreach($mailingParams[$chainId] as $chainKey => $mailingParamsItem)
+		foreach($mailingParams[$cacheKey] as $chainKey => $mailingParamsItem)
 		{
 			$postingId = $mailingParamsItem['POSTING_ID'];
 			$childChain = $mailingParamsItem['CHAIN'];
@@ -975,12 +981,17 @@ class Manager
 
 			// add recipient
 			PostingTable::addRecipient($recipient, true);
-			if(empty($childChain['POSTING_ID']))
+			// A letter already in sending keeps the time planned for another posting: it takes this one
+			// later from its own send, at the creation time of the posting plus the interval.
+			if(
+				empty($childChain['POSTING_ID'])
+				&& $childChain['STATUS'] === MailingChainTable::STATUS_WAIT
+			)
 			{
 				$chainUpdateDb = Model\LetterTable::update($childChain['ID'], array('POSTING_ID' => $postingId));
 				if($chainUpdateDb->isSuccess())
 				{
-					$mailingParams[$chainId][$chainKey]['CHAIN']['POSTING_ID'] = $postingId;
+					$mailingParams[$cacheKey][$chainKey]['CHAIN']['POSTING_ID'] = $postingId;
 				}
 			}
 		}

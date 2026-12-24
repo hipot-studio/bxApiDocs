@@ -4,18 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\StaffTrack\Public\Command\Delivery;
 
-use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\Date;
 use Bitrix\StaffTrack\Internal\Repository\Delivery\RunRepository;
+use Bitrix\StaffTrack\Internal\Repository\Delivery\StopExclusionRepository;
+use Bitrix\StaffTrack\Internal\Repository\Delivery\StopRepository;
+use Bitrix\StaffTrack\Internal\Service\Delivery\ActivitySync;
 use Bitrix\StaffTrack\Internal\Service\Delivery\DeliveryErrorCode;
+use Bitrix\StaffTrack\Internal\Service\Delivery\Source\DeliveryActivitySource;
+use Bitrix\StaffTrack\Internal\Service\Delivery\Source\DeliveryActivitySourceFactory;
 
-/**
- * Opens the runs of the caller on a date: the ones he already has there, otherwise new ones. A logist has one set of
- * runs per date, another logist has his own on the same date (AC-025). A date that is over in the time zone of the
- * caller cannot be opened.
- */
 class OpenRun
 {
 	private readonly RunRepository $repository;
@@ -26,7 +25,11 @@ class OpenRun
 	}
 
 	/**
-	 * @return Result data `runId` — the runs of the caller on the date; error {@see DeliveryErrorCode::DATE_PAST}
+	 * Syncs the shared runs of a date that is not past with its visits; a date without runs and without visits gets
+	 * no runs and nothing is written.
+	 *
+	 * @return Result data `runId` (null when the date is empty or held before the first run), `synced`; error
+	 *     {@see DeliveryErrorCode::DATE_PAST}
 	 */
 	public function execute(Date $date): Result
 	{
@@ -37,35 +40,54 @@ class OpenRun
 			return $result->addError(new Error('The date is past', DeliveryErrorCode::DATE_PAST));
 		}
 
-		$run = $this->repository->find($date, $this->userId);
-
-		return $result->setData(['runId' => $run['id'] ?? $this->create($date)]);
-	}
-
-	/**
-	 * Today in the time zone of the caller.
-	 */
-	protected function today(): Date
-	{
-		return Date::createFromTimestamp(time() + \CTimeZone::GetOffset($this->userId));
-	}
-
-	private function create(Date $date): int
-	{
-		try
+		$runId = $this->repository->findShared($date)['id'] ?? null;
+		if ($runId === null)
 		{
-			return $this->repository->create($date, $this->userId);
-		}
-		catch (SqlQueryException $exception)
-		{
-			// A parallel request of the caller opened the date first, and the unique key refused the second runs.
-			$run = $this->repository->find($date, $this->userId);
-			if ($run === null)
+			if ($this->activitySource()->activityCountsByDates($date, $date, 1) === [])
 			{
-				throw $exception;
+				return $result->setData(['runId' => null, 'synced' => true]);
 			}
 
-			return $run['id'];
+			$runId = $this->repository->findOrCreateShared($date);
+			if ($runId === null)
+			{
+				return $result->setData(['runId' => null, 'synced' => false]);
+			}
 		}
+
+		return $result->setData([
+			'runId' => $runId,
+			'synced' => $this->activitySync()->sync($runId, $date),
+		]);
+	}
+
+	protected function today(): Date
+	{
+		return Date::createFromTimestamp($this->now() + $this->timeZoneOffset());
+	}
+
+	protected function now(): int
+	{
+		return time();
+	}
+
+	protected function timeZoneOffset(): int
+	{
+		return \CTimeZone::GetOffset($this->userId);
+	}
+
+	protected function activitySource(): DeliveryActivitySource
+	{
+		return DeliveryActivitySourceFactory::create();
+	}
+
+	protected function activitySync(): ActivitySync
+	{
+		return new ActivitySync(
+			$this->activitySource(),
+			$this->repository,
+			new StopRepository(),
+			new StopExclusionRepository(),
+		);
 	}
 }

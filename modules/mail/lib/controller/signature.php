@@ -7,10 +7,12 @@ namespace Bitrix\Mail\Controller;
 use Bitrix\Mail\Dto\SharedSignatureDto;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Internals\SharedSignatureTable;
+use Bitrix\Mail\Public\Service\Mailbox\Avatar\MailboxAvatarService;
 use Bitrix\Mail\Service\SharedSignature\AssignmentResolver;
 use Bitrix\Mail\Service\SharedSignature\SharedSignatureService;
 use Bitrix\Mail\Service\SharedSignature\SignatureChoiceStorage;
 use Bitrix\Mail\Service\SharedSignature\SignatureContextService;
+use Bitrix\Main\Application;
 use Bitrix\Main\Context;
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 use Bitrix\Main\Engine\CurrentUser;
@@ -71,7 +73,37 @@ class Signature extends Base
 			return false;
 		}
 
-		return $service->getContext($this->getUserId())->toArray();
+		$userId = $this->getUserId();
+		$prepared = $service->prepareReadSnapshot($userId);
+		if ($prepared['mode'] === 'ready')
+		{
+			return $this->withSenderAvatars($prepared['prepared']['context']->toArray());
+		}
+
+		$snapshot = $prepared['snapshot'];
+		$this->tryReleaseReadSession($snapshot);
+
+		$context = SignatureContextService::materializeReadSnapshot($userId, $snapshot)->toArray();
+
+		return $this->withSenderAvatars($context);
+	}
+
+	/**
+	 * Photos of the mailboxes behind the senders, by sender address, so that the sender list shows them instead
+	 * of initials. A photo is decoration: its failure leaves the context as it was.
+	 */
+	private function withSenderAvatars(array $context): array
+	{
+		try
+		{
+			$context['senderAvatars'] = (new MailboxAvatarService())->getUrlsByEmail();
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+		}
+
+		return $context;
 	}
 
 	/**

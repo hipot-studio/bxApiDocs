@@ -5,6 +5,7 @@ namespace Bitrix\Mobile\Internal\Onboarding\Region\Regions;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Mobile\Internal\Onboarding\Config\JsonCampaignConfigProvider;
 use Bitrix\Mobile\Internal\Onboarding\PushType;
+use Bitrix\Mobile\Internal\Onboarding\Region\AgentName;
 use Bitrix\Mobile\Internal\Onboarding\Region\DayConfig;
 use Bitrix\Mobile\Internal\Onboarding\Region\RegionConfig;
 use Bitrix\Mobile\Public\Feature\OnboardingActivationSeriesFlag;
@@ -53,7 +54,10 @@ class RuRegion
 		$cfg->onDay(3, function (DayConfig $day): void {
 			$day->setType(PushType::COPILOT)
 				->setTitle('✨ Ваш ИИ-помощник')
-				->setText('CoPilot придумает идеи, распишет задачу, расшифрует звонки. Дайте ему задание! 🤖')
+				->setText(strtr(
+					'#AGENT_NAME# придумает идеи, распишет задачу, расшифрует звонки. Дайте ему задание! 🤖',
+					['#AGENT_NAME#' => AgentName::get()],
+				))
 			;
 		});
 

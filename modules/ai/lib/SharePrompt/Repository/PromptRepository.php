@@ -8,6 +8,7 @@ use Bitrix\AI\Model\PromptTable;
 use Bitrix\AI\Model\PromptTranslateNameTable;
 use Bitrix\AI\SharePrompt\Enums\Category;
 use Bitrix\AI\SharePrompt\Model\OwnerTable;
+use Bitrix\Main\Application;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
@@ -262,6 +263,55 @@ class PromptRepository extends BaseRepository
 			->where('CODE', $code)
 			->fetch()
 		;
+	}
+
+	/**
+	 * Reads the author with a lock of the prompt row until the end of the transaction: the locking read
+	 * returns the latest committed author, and a concurrent change waits for this one.
+	 *
+	 * @return int|null author id, null when the prompt is not found
+	 */
+	public function lockAuthorId(int $promptId): ?int
+	{
+		$row = Application::getConnection()->query(sprintf(
+			'SELECT AUTHOR_ID FROM %s WHERE ID = %d FOR UPDATE',
+			PromptTable::getTableName(),
+			$promptId,
+		))->fetch();
+
+		return is_array($row) ? (int)$row['AUTHOR_ID'] : null;
+	}
+
+	/**
+	 * @param int[] $promptIds
+	 * @return array<int, int> prompt id => author id
+	 * @throws \Bitrix\Main\ArgumentException
+	 * @throws \Bitrix\Main\ObjectPropertyException
+	 * @throws \Bitrix\Main\SystemException
+	 */
+	public function getAuthorIdsByPromptIds(array $promptIds): array
+	{
+		if (empty($promptIds))
+		{
+			return [];
+		}
+
+		$rows = PromptTable::query()
+			->setSelect([
+				'ID',
+				'AUTHOR_ID',
+			])
+			->whereIn('ID', $promptIds)
+			->fetchAll()
+		;
+
+		$result = [];
+		foreach ($rows as $row)
+		{
+			$result[(int)$row['ID']] = (int)$row['AUTHOR_ID'];
+		}
+
+		return $result;
 	}
 
 	/**

@@ -159,7 +159,10 @@ class Service implements Retargeting\IService, Retargeting\IMultiClientService, 
 			// check if no profile, then may be auth was removed in service
 			if ($providers[$type]['HAS_AUTH'] && empty($providers[$type]['PROFILE']))
 			{
-				static::removeAuth($type);
+				if (Retargeting\AuthAdapter::canRemoveAuthAfterMissingProfile($type))
+				{
+					static::removeAuth($type);
+				}
 				$providers[$type]['HAS_AUTH'] = false;
 			}
 		}
@@ -288,12 +291,11 @@ class Service implements Retargeting\IService, Retargeting\IMultiClientService, 
 			{
 				return $profile;
 			}
-			else
+			if (Retargeting\AuthAdapter::canRemoveAuthAfterMissingProfile($type))
 			{
-				// if no profile, then may be auth was removed in service
 				$authAdapter->removeAuth();
-				return null;
 			}
+			return null;
 		}, $authAdapter->getAuthorizedClientsList())));
 	}
 

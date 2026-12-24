@@ -30,6 +30,13 @@ final class TableLinkError
 	public const FIELD_TYPE = 'TABLE_LINK_FIELD_TYPE';
 	public const TOO_MANY_TABLES = 'TABLE_LINK_TOO_MANY_TABLES';
 
+	/**
+	 * The reasons to skip a default link. They go to the log of the module and never to the user, so they are not
+	 * codes of the contract.
+	 */
+	public const PRESET_NEIGHBOUR_LINK = 'TABLE_LINK_PRESET_NEIGHBOUR_LINK';
+	public const PRESET_GROUPS_DIFFER = 'TABLE_LINK_PRESET_GROUPS_DIFFER';
+
 	private const CODES = [
 		self::REQUIRED,
 		self::TABLE_NOT_FOUND,

@@ -2,7 +2,7 @@
 
 namespace Bitrix\Disk\Document;
 
-use Bitrix\Disk\Document\Contract\CloudImportInterface;
+use Bitrix\Disk\Document\Contract\CloudImportFolderPageInterface;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\SpecificFolder;
@@ -14,7 +14,7 @@ use Bitrix\Main\Web\Json;
 
 Loc::loadMessages(__FILE__);
 
-class DropboxHandler extends DocumentHandler implements CloudImportInterface
+class DropboxHandler extends DocumentHandler implements CloudImportFolderPageInterface
 {
 	const API_URL         = 'https://api.dropbox.com/2';
 	const API_CONTENT_URL = 'https://api-content.dropbox.com/2';
@@ -86,6 +86,11 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 		return \CSocServDropboxAuth::ID;
 	}
 
+	protected function getOAuthServiceClass(): string
+	{
+		return \CSocServDropboxAuth::class;
+	}
+
 	/**
 	 * Return link for authorize user in external service.
 	 * @param string $mode
@@ -125,8 +130,7 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 		}
 
 		$dropboxOAuth = new \CSocServDropboxAuth($this->userId);
-		//this bug. SocServ fill entityOAuth in method getUrl.....
-		$dropboxOAuth->getUrl('modal');
+		$dropboxOAuth->getEntityOAuth();
 		$this->accessToken = $dropboxOAuth->getStorageToken();
 
 		return $this;
@@ -306,28 +310,40 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 	 */
 	public function listFolder($path, $folderId)
 	{
+		return $this->listFolderInternal($path, false, null)['items'] ?? null;
+	}
+
+	public function listPickerFolderPage(string $path, string $folderId, ?string $cursor): ?array
+	{
+		return $this->listFolderInternal($path, true, $cursor);
+	}
+
+	private function listFolderInternal(mixed $path, bool $withPagination, ?string $cursor): ?array
+	{
 		if($path === '/')
 		{
 			$path = '';
 		}
 
-		$http = new HttpClient(array(
-			'socketTimeout' => 10,
-			'streamTimeout' => 30,
-			'version' => HttpClient::HTTP_1_1,
-		));
+		$http = $this->createFolderHttpClient();
 		$http->setHeader('Content-Type', 'application/json; charset=UTF-8');
 		$http->setHeader('Authorization', "Bearer {$this->getAccessToken()}");
 
-		$postFields = Json::encode(
-			array(
+		$url = self::API_URL . '/files/list_folder';
+		$postFields = $cursor === null
+			? [
 				'path' => $path,
 				'recursive' => false,
 				'include_deleted' => false,
-			)
-		);
+			]
+			: ['cursor' => $cursor]
+		;
+		if ($cursor !== null)
+		{
+			$url .= '/continue';
+		}
 
-		if($http->post(self::API_URL . "/files/list_folder", $postFields) === false)
+		if ($http->post($url, Json::encode($postFields)) === false)
 		{
 			$errorString = implode('; ', array_keys($http->getError()));
 			$this->errorCollection->add(array(
@@ -356,6 +372,16 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 				new Error('Could not find items in response', self::ERROR_HTTP_LIST_FOLDER)
 			));
 			return null;
+		}
+
+		$nextCursor = null;
+		if ($withPagination && ($items['has_more'] ?? false) === true)
+		{
+			$nextCursor = $items['cursor'] ?? null;
+			if (!is_string($nextCursor) || $nextCursor === '')
+			{
+				return null;
+			}
 		}
 
 		$reformatItems = array();
@@ -388,7 +414,7 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 		}
 		unset($item);
 
-		return $reformatItems;
+		return ['items' => $reformatItems, 'nextCursor' => $nextCursor];
 	}
 
 	/**

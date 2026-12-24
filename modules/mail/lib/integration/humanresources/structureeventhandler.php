@@ -4,6 +4,7 @@ namespace Bitrix\Mail\Integration\HumanResources;
 
 use Bitrix\HumanResources\Type\MemberEntityType;
 use Bitrix\Mail\MailboxTable;
+use Bitrix\Mail\Internal\Service\Label\LabelAccessCleanup;
 use Bitrix\Main\Event;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\Main\Loader;
@@ -39,5 +40,6 @@ class StructureEventHandler
 		}
 
 		MailboxTable::cleanUserSharedCache($member->entityId);
+		LabelAccessCleanup::schedule($member->entityId);
 	}
 }

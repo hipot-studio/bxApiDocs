@@ -191,7 +191,7 @@ final class Entity
 			$strategy->getGridId(),
 			$defaultPresets
 		);
-		$presets = array_merge($defaultPresets, $filterOptions->getPresets());
+		$presets = array_merge($defaultPresets, $filterOptions->getPresets() ?? []);
 		$currentFilter = $strategy->getCurrentFilter();
 		$currentPreset = $currentFilter['presetId'] ?? null;
 
@@ -304,7 +304,7 @@ final class Entity
 
 	public function getSearchPresetsAndCounters(int $userId, ?int $currentCategoryId = null): array
 	{
-		$presets = $this->getSearchPresets($currentCategoryId);
+		$presets = $this->getSearchPresets($currentCategoryId ?? 0);
 		$counters = $this->getCounters($userId, $currentCategoryId);
 
 		return [
@@ -368,7 +368,7 @@ final class Entity
 
 		return $this->getPreparedControllerStrategy()->prepareFilterPresets(
 			$entity,
-			array_merge($defaultPresets, $filterOptions->getPresets()),
+			array_merge($defaultPresets, $filterOptions->getPresets() ?? []),
 			$filterOptions->getDefaultFilterId()
 		);
 	}
@@ -400,7 +400,7 @@ final class Entity
 		);
 		if ($url)
 		{
-			return str_replace($someMagicNumberToPassIntTypeCheck, '#ENTITY_ID#', $url->getLocator());
+			return str_replace((string)$someMagicNumberToPassIntTypeCheck, '#ENTITY_ID#', $url->getLocator());
 		}
 
 		return null;
@@ -414,6 +414,7 @@ final class Entity
 	public function getCounters(int $userId, ?int $categoryId): array
 	{
 		if (
+			// @phpstan-ignore function.alreadyNarrowedType (the crm of the portal may predate the method)
 			method_exists(CounterSettings::class, 'getInstance')
 			&& !CounterSettings::getInstance()->isEnabled()
 		)

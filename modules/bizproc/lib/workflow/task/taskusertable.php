@@ -166,7 +166,11 @@ class TaskUserTable extends DataManager
 		}
 
 		$originalUserId = static::getOriginalTaskUserId($taskId, $fromUserId) ?? 0;
-		$update = ['USER_ID' => $toUserId];
+		$update = [
+			'USER_ID' => $toUserId,
+			// a task handed back to its first executor looks undelegated again
+			'DATE_UPDATE' => $toUserId === $originalUserId ? null : new DateTime(),
+		];
 		if ($originalUserId <= 0)
 		{
 			$update['ORIGINAL_USER_ID'] = $fromUserId;

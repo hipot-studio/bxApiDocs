@@ -2,8 +2,7 @@
 
 namespace Bitrix\Disk\Document;
 
-use Bitrix\Disk\Document\Contract\CloudImportInterface;
-use Bitrix\Disk\Driver;
+use Bitrix\Disk\Document\Contract\CloudImportFolderPageInterface;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\SpecificFolder;
 use Bitrix\Main\Loader;
@@ -13,7 +12,7 @@ use Bitrix\Main\Web\Json;
 
 Loc::loadMessages(__FILE__);
 
-class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
+class YandexDiskHandler extends DocumentHandler implements CloudImportFolderPageInterface
 {
 	const API_URL_V1 = 'https://cloud-api.yandex.net/v1/disk';
 
@@ -82,6 +81,11 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 		return \CSocServYandexAuth::ID;
 	}
 
+	protected function getOAuthServiceClass(): string
+	{
+		return \CSocServYandexAuth::class;
+	}
+
 
 	/**
 	 * Return link for authorize user in external service.
@@ -122,8 +126,7 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 		}
 
 		$yandexOAuth = new \CSocServYandexAuth($this->userId);
-		//this bug. SocServ fill entityOAuth in method getUrl.....
-		$yandexOAuth->getUrl('modal');
+		$yandexOAuth->getEntityOAuth();
 		$this->accessToken = $yandexOAuth->getStorageToken();
 
 		return $this;
@@ -343,6 +346,18 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 	 */
 	public function listFolder($path, $folderId)
 	{
+		return $this->listFolderInternal($path, $folderId, null)['items'] ?? null;
+	}
+
+	public function listPickerFolderPage(string $path, string $folderId, ?string $cursor): ?array
+	{
+		$offset = $cursor === null ? 0 : filter_var($cursor, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+		return $offset === false ? null : $this->listFolderInternal($path, $folderId, $offset);
+	}
+
+	private function listFolderInternal(mixed $path, mixed $folderId, ?int $offset): ?array
+	{
 		if($path === '/')
 		{
 			$folderId = urlencode('/');
@@ -352,15 +367,16 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 			$folderId = $this->getForApiDecodedId($folderId);
 		}
 
-		$http = new HttpClient(array(
-			'socketTimeout' => 10,
-			'streamTimeout' => 30,
-			'version' => HttpClient::HTTP_1_1,
-		));
+		$http = $this->createFolderHttpClient();
 		$http->setHeader('Content-Type', 'application/json; charset=UTF-8');
 		$http->setHeader('Authorization', "OAuth {$this->getAccessToken()}");
 
-		if($http->get(self::API_URL_V1 . "/resources?path={$folderId}&limit=200") === false)
+		$url = self::API_URL_V1 . "/resources?path={$folderId}&limit=200";
+		if ($offset !== null)
+		{
+			$url .= "&offset={$offset}";
+		}
+		if ($http->get($url) === false)
 		{
 			$errorString = implode('; ', array_keys($http->getError()));
 			$this->errorCollection->add(array(
@@ -390,8 +406,20 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 			return null;
 		}
 
+		$entries = $items['_embedded']['items'];
+		$nextOffset = null;
+		if ($offset !== null && $offset + count($entries) < ($items['_embedded']['total'] ?? 0))
+		{
+			if ($entries === [])
+			{
+				return null;
+			}
+
+			$nextOffset = (string)($offset + count($entries));
+		}
+
 		$reformatItems = array();
-		foreach($items['_embedded']['items'] as $item)
+		foreach ($entries as $item)
 		{
 			$isFolder = $item['type'] === 'dir';
 			$dateTime = new \DateTime($item['modified']);
@@ -418,7 +446,7 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 		}
 		unset($item);
 
-		return $reformatItems;
+		return ['items' => $reformatItems, 'nextCursor' => $nextOffset];
 	}
 
 	protected function getEncodedId($path)
@@ -433,7 +461,7 @@ class YandexDiskHandler extends DocumentHandler implements CloudImportInterface
 
 	protected function getForApiDecodedId($path)
 	{
-		return Driver::getInstance()->getUrlManager()->encodeUrn($this->getDecodedId($path));
+		return rawurlencode($this->getDecodedId($path));
 	}
 
 	/**

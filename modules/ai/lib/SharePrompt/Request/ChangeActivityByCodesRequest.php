@@ -37,6 +37,7 @@ class ChangeActivityByCodesRequest extends BaseRequest
 		);
 
 		$this->promptValidator->accessOnPrompts($dto->promptIds, 'selectedSharePromptsCodes', $dto->userId);
+		$this->promptValidator->checkPromptsAuthor($dto->promptIds, 'selectedSharePromptsCodes', $dto->userId);
 		$dto->needActivate = $this->getBool('needActivate', '1');
 
 		return $dto;

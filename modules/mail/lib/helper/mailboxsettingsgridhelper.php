@@ -248,6 +248,160 @@ class MailboxSettingsGridHelper
 		return $this->getGridData($limit, $offset, $filterData);
 	}
 
+	/**
+	 * Streams native-filtered mailbox coordinates for the system-admin SMTP overview.
+	 */
+	public function iterateAdminMailboxCandidates(
+		array $filterData,
+		int $chunkSize = 100,
+		?bool $problemOnly = null,
+	): iterable
+	{
+		if (!CurrentUser::get()->isAdmin())
+		{
+			throw new \Bitrix\Main\AccessDeniedException();
+		}
+		$chunkSize = max(1, min(100, $chunkSize));
+		$ownerBuckets = Application::getConnection()->getType() === 'pgsql'
+			? ['N', 'Y', null]
+			: [null, 'N', 'Y'];
+		foreach ($ownerBuckets as $ownerActive)
+		{
+			$lastId = 0;
+			do
+			{
+				$query = $this->buildMailboxesWithOwnersQuery(true, false);
+				$query->setSelect([
+					'ID', 'ACTIVE', 'SERVER_TYPE', 'OWNER_ID' => 'USER_ID', 'OWNER_ACTIVE' => 'OWNER.ACTIVE', 'EMAIL',
+				]);
+				$this->applyFilterToQuery($query, $filterData);
+				if ($ownerActive === null)
+				{
+					$query->whereNull('OWNER.ACTIVE');
+				}
+				else
+				{
+					$query->where('OWNER.ACTIVE', $ownerActive);
+				}
+				if ($problemOnly !== null || ($filterData['HIDE_PROBLEM_MAILBOXES'] ?? '') === 'Y')
+				{
+					$query->registerRuntimeField('ADMIN_PROBLEM_STATUS', [
+						'data_type' => MailEntityOptionsTable::class,
+						'reference' => [
+							'=this.ID' => 'ref.MAILBOX_ID',
+							'=ref.ENTITY_TYPE' => ['?', MailEntityOptionsTable::MAILBOX_TYPE_NAME],
+							'=ref.PROPERTY_NAME' => ['?', MailEntityOptionsTable::PROBLEM_STATUS_PROPERTY_NAME],
+							'=ref.VALUE' => ['?', 'Y'],
+						],
+						'join_type' => 'LEFT',
+					]);
+					if ($problemOnly === true)
+					{
+						$query->whereNotNull('ADMIN_PROBLEM_STATUS.MAILBOX_ID');
+					}
+					else
+					{
+						$query->whereNull('ADMIN_PROBLEM_STATUS.MAILBOX_ID');
+					}
+				}
+				if ($lastId > 0)
+				{
+					$query->where('ID', '<', $lastId);
+				}
+				$query->setOrder(['ID' => 'DESC']);
+				$query->setLimit($chunkSize);
+				$rows = $query->fetchAll();
+				$seen = [];
+				foreach ($rows as $row)
+				{
+					$lastId = (int)$row['ID'];
+					if (isset($seen[$lastId]))
+					{
+						continue;
+					}
+					$seen[$lastId] = true;
+					yield $row;
+				}
+			}
+			while (count($rows) === $chunkSize);
+		}
+	}
+
+	public function getAdminConnectionRequestCount(array $filterData): int
+	{
+		if (!CurrentUser::get()->isAdmin() || ($filterData['CONNECTION_REQUESTS'] ?? '') === 'N')
+		{
+			return 0;
+		}
+
+		return $this->getMailboxConnectionRequestsTotalCount();
+	}
+
+	public function getAdminConnectionRequestRows(int $limit, int $offset): array
+	{
+		if (!CurrentUser::get()->isAdmin())
+		{
+			throw new \Bitrix\Main\AccessDeniedException();
+		}
+
+		return $this->getMailboxConnectionRequests($limit, $offset);
+	}
+
+	public function isAdminMailboxCandidate(int $mailboxId, array $filterData): bool
+	{
+		if (!CurrentUser::get()->isAdmin() || $mailboxId <= 0)
+		{
+			return false;
+		}
+		$query = $this->buildMailboxesWithOwnersQuery(true, false);
+		$query->setSelect(['ID']);
+		$query->where('ID', $mailboxId);
+		$this->applyFilterToQuery($query, $filterData);
+		if ($query->setLimit(1)->fetch() === false)
+		{
+			return false;
+		}
+		if (($filterData['HIDE_PROBLEM_MAILBOXES'] ?? '') !== 'Y')
+		{
+			return true;
+		}
+
+		return MailEntityOptionsTable::query()
+			->setSelect(['MAILBOX_ID'])
+			->where('MAILBOX_ID', $mailboxId)
+			->where('ENTITY_TYPE', MailEntityOptionsTable::MAILBOX_TYPE_NAME)
+			->where('PROPERTY_NAME', MailEntityOptionsTable::PROBLEM_STATUS_PROPERTY_NAME)
+			->where('VALUE', 'Y')
+			->setLimit(1)
+			->fetch() === false
+		;
+	}
+
+	/**
+	 * Enriches only mailbox IDs selected for the admin page.
+	 */
+	public function getAdminMailboxPageRows(array $mailboxIds): array
+	{
+		if (!CurrentUser::get()->isAdmin())
+		{
+			throw new \Bitrix\Main\AccessDeniedException();
+		}
+		if ($mailboxIds === [])
+		{
+			return [];
+		}
+		if (count($mailboxIds) > 100)
+		{
+			throw new \InvalidArgumentException('Too many mailbox IDs.');
+		}
+		$query = $this->buildMailboxesWithOwnersQuery(true, false);
+		$query->whereIn('ID', $mailboxIds);
+		$mailboxes = $query->fetchAll();
+		$this->setCanEditFlag($mailboxes);
+
+		return $this->enrichAndPrepareMailboxRows($mailboxes);
+	}
+
 	private function enrichAndPrepareMailboxRows(array $mailboxes): array
 	{
 		$mailboxIds = array_column($mailboxes, 'ID');
@@ -670,7 +824,10 @@ class MailboxSettingsGridHelper
 		return (new SqlExpression('?s', $pattern))->compile();
 	}
 
-	private function buildMailboxesWithOwnersQuery(): Query
+	private function buildMailboxesWithOwnersQuery(
+		bool $includeInactive = false,
+		bool $applyAccessFilter = true,
+	): Query
 	{
 		$typeFile = \Bitrix\Disk\Internals\ObjectTable::TYPE_FILE;
 		$deletedTypeNone = \Bitrix\Disk\Internals\ObjectTable::DELETED_TYPE_NONE;
@@ -778,10 +935,16 @@ class MailboxSettingsGridHelper
 					'TOTAL_VOLUME_BYTES',
 					'UNSEEN_CNT',
 				])
-				->where('ACTIVE', 'Y')
 		;
 
-		$this->applyNodeUserFilter($query);
+		if (!$includeInactive)
+		{
+			$query->where('ACTIVE', 'Y');
+		}
+		if ($applyAccessFilter)
+		{
+			$this->applyNodeUserFilter($query);
+		}
 
 		return $query;
 	}

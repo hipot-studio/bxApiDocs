@@ -4,6 +4,7 @@ namespace Bitrix\StaffTrack\Public\Provider;
 
 use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
+use Bitrix\StaffTrack\Internal\Service\Office\TariffRequest\TariffRequestChatService;
 
 class ChatProvider
 {
@@ -18,5 +19,10 @@ class ChatProvider
 		}
 
 		return $result->setData($chatCreateResult->getData());
+	}
+
+	public function createOfficesTariffAdminChat(int $userId): Result
+	{
+		return (new TariffRequestChatService())->openWithAdmins($userId);
 	}
 }

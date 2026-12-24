@@ -9,6 +9,7 @@ use Bitrix\Mail\Helper\Mailbox;
 use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Helper\MailboxDirectoryHelper;
 use Bitrix\Mail\Internal\Service\Directory\Settings\MailboxDirectorySettingsService;
+use Bitrix\Mail\Internal\Service\Folder\NamespaceFolderView;
 use Bitrix\Mail\MailboxDirectory;
 use Bitrix\Main;
 use Bitrix\Main\Context;
@@ -91,6 +92,7 @@ class CMailClientConfigDirsComponent extends CBitrixComponent implements Control
 			return false;
 		}
 
+		$this->arResult['NAMESPACE_VIEW'] = $this->prepareNamespaceView($mailboxId, $dirHelper, !$cacheFailed);
 		$this->arResult['DIRS'] = $dirHelper->buildTreeDirs();
 		$this->arResult['MAX_LEVEL'] = 1;
 		$this->arResult['OUTCOME'] = $dirHelper->getOutcome();
@@ -162,6 +164,7 @@ class CMailClientConfigDirsComponent extends CBitrixComponent implements Control
 			return false;
 		}
 
+		$this->arResult['NAMESPACE_VIEW'] = NamespaceFolderView::forMailbox($mailboxId);
 		$this->arResult['DIRS'] = $dirHelper->buildTreeDirs();
 		$this->arResult['MAX_LEVEL'] = 1;
 
@@ -169,6 +172,43 @@ class CMailClientConfigDirsComponent extends CBitrixComponent implements Control
 		$this->includeComponentTemplate('dirs');
 
 		return ['dirs' => $this->arResult['DIRS'], 'html' => ob_get_clean()];
+	}
+
+	/**
+	 * The folders of the personal namespace kept inside the inbox are listed next to it, so they are listed from the
+	 * server with the top of the tree: the inbox is not expanded to show them.
+	 */
+	private function prepareNamespaceView(
+		int $mailboxId,
+		MailboxDirectoryHelper $dirHelper,
+		bool $isServerListed,
+	): NamespaceFolderView
+	{
+		if ($isServerListed)
+		{
+			NamespaceFolderView::learnFromServer($mailboxId);
+		}
+
+		$view = NamespaceFolderView::forMailbox($mailboxId, array_values($dirHelper->getDirs()));
+		$namespaceDir = null;
+		foreach ($dirHelper->getDirs() as $dir)
+		{
+			if ($view->isNamespaceDir($dir))
+			{
+				$namespaceDir = $dir;
+				break;
+			}
+		}
+
+		if ($namespaceDir === null || !$isServerListed || !$dirHelper->syncChildren($namespaceDir))
+		{
+			return $view;
+		}
+
+		MailboxDirectory::invalidateCache($mailboxId);
+		$dirHelper->reloadDirs();
+
+		return NamespaceFolderView::forMailbox($mailboxId, array_values($dirHelper->getDirs()));
 	}
 
 	private function loadChildrenForTemplate(int $mailboxId, MailboxDirectoryHelper $dirHelper, string $dirMd5): Result
@@ -196,7 +236,7 @@ class CMailClientConfigDirsComponent extends CBitrixComponent implements Control
 			return $result;
 		}
 
-		if ($parent->getLevel() >= MailboxDirectoryHelper::getMaxLevelDirs())
+		if (NamespaceFolderView::forMailbox($mailboxId)->visibleLevel($parent) >= MailboxDirectoryHelper::getMaxLevelDirs())
 		{
 			$result->addError(new Main\Error(
 				Loc::getMessage('MAIL_CLIENT_CONFIG_DIRS_MAX_LEVEL_DIRS') ?: 'Maximum nesting levels exceeded',

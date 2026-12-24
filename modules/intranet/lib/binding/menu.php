@@ -4,6 +4,7 @@ namespace Bitrix\Intranet\Binding;
 use Bitrix\Bitrix24\License;
 use Bitrix\Intranet\Integration\Market\Label;
 use Bitrix\Main\Application;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Intranet\Binding\Map\MapItem;
 use Bitrix\Intranet\Binding\Map\MapSection;
@@ -359,7 +360,7 @@ class Menu
 	 */
 	protected static function getUserId(): int
 	{
-		return (int)$GLOBALS['USER']->getId();
+		return (int)CurrentUser::get()->getId();
 	}
 
 	/**
@@ -715,6 +716,85 @@ class Menu
 		return $items;
 	}
 
+	protected static function filterInaccessibleEmbeddings(array $items, int $userId): array
+	{
+		$placements = self::collectModuleEmbeddingPlacements($items);
+		if (!$placements)
+		{
+			return $items;
+		}
+
+		static $accessibleIdsCache = [];
+
+		$embeddingMenuProvider = new EmbeddingMenuProvider();
+		$accessibleIds = [];
+		foreach (array_keys($placements) as $placement)
+		{
+			$cacheKey = $placement . '|' . $userId;
+			$accessibleIdsCache[$cacheKey] ??= $embeddingMenuProvider->getAccessibleIds((string)$placement, $userId);
+			foreach ($accessibleIdsCache[$cacheKey] as $id)
+			{
+				$accessibleIds[$id] = true;
+			}
+		}
+
+		return self::removeInaccessibleEmbeddings($items, $accessibleIds);
+	}
+
+	private static function collectModuleEmbeddingPlacements(array $items): array
+	{
+		$placements = [];
+		foreach ($items as $item)
+		{
+			if (!empty($item['items']) && is_array($item['items']))
+			{
+				$placements += self::collectModuleEmbeddingPlacements($item['items']);
+			}
+			elseif (self::isModuleEmbeddingItem($item))
+			{
+				$placements[(string)$item['params']['placement']] = true;
+			}
+		}
+
+		return $placements;
+	}
+
+	private static function removeInaccessibleEmbeddings(array $items, array $accessibleIds): array
+	{
+		$result = [];
+		foreach ($items as $item)
+		{
+			if (!empty($item['items']) && is_array($item['items']))
+			{
+				$item['items'] = self::removeInaccessibleEmbeddings($item['items'], $accessibleIds);
+				if (!$item['items'])
+				{
+					continue;
+				}
+			}
+			elseif (
+				self::isModuleEmbeddingItem($item)
+				&& !isset($accessibleIds[(int)$item['params']['placement_id']])
+			)
+			{
+				continue;
+			}
+
+			$result[] = $item;
+		}
+
+		return $result;
+	}
+
+	private static function isModuleEmbeddingItem(mixed $item): bool
+	{
+		return is_array($item)
+			&& isset($item['params']['placement_id'], $item['params']['placement'])
+			&& array_key_exists('app_id', $item['params'])
+			&& $item['params']['app_id'] === null
+		;
+	}
+
 	/**
 	 * Gets available menu items by code.
 	 *
@@ -778,6 +858,10 @@ class Menu
 			$menuCode = mb_strtolower($menuCode);
 			if (isset($bindings[$sectionCode]['items'][$menuCode]))
 			{
+				$menuItems = self::filterInaccessibleEmbeddings(
+					$bindings[$sectionCode]['items'][$menuCode],
+					self::getUserId(),
+				);
 				// 'group' by sections
 				$returnItems = [];
 				$sections = self::SECTIONS;
@@ -808,7 +892,7 @@ class Menu
 						];
 					}
 					$existItems = false;
-					foreach ($bindings[$sectionCode]['items'][$menuCode] as $item)
+					foreach ($menuItems as $item)
 					{
 						if (isset($item['extension']))
 						{

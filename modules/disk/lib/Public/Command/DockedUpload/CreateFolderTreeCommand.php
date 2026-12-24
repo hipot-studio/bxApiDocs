@@ -11,6 +11,7 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderTreeBuilder;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderTreePathAnalyzer;
@@ -88,6 +89,10 @@ class CreateFolderTreeCommand extends AbstractCommand
 		if ($queue === null || (int)$queue->getUserId() !== $this->userId)
 		{
 			return $result->addError(new Error('Queue not found', 'DISK_DOCKED_QUEUE_NOT_FOUND'));
+		}
+		if ($queue->getUnifiedLinkFolderId() !== null)
+		{
+			return $result->addError(new Error('Access denied to the root folder', 'DISK_DOCKED_ROOT_DENIED'));
 		}
 
 		// The type is asked AFTER the ownership and the queue membership, so a foreign id
@@ -236,6 +241,8 @@ class CreateFolderTreeCommand extends AbstractCommand
 
 		if ($completed)
 		{
+			AuditUploadQueueRecorder::recordFinished($this->queueId, (int)$queue->getUserId(), 'completed');
+
 			// Set before the projection below: the queue DTO it reads composes every
 			// display status and the action list against this very status.
 			$queueStatus = QueueStatus::Completed;

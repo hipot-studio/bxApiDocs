@@ -62,7 +62,6 @@ class ConversationDiagnostics
 	 *
 	 * @param int $pendingCount messages of the mailbox the projection does not hold yet
 	 * @param int $staleCount members of the projection whose message is gone
-	 * @param int $incompleteCount conversations holding a message without a live uid row
 	 * @param int $failedCount messages the pass could not project
 	 * @param bool $ready whether the mailbox has just been allowed to group its list
 	 */
@@ -70,7 +69,6 @@ class ConversationDiagnostics
 		int $mailboxId,
 		int $pendingCount,
 		int $staleCount,
-		int $incompleteCount,
 		int $failedCount,
 		bool $ready,
 	): void
@@ -79,7 +77,6 @@ class ConversationDiagnostics
 			'mailboxId' => $mailboxId,
 			'pendingCount' => $pendingCount,
 			'staleCount' => $staleCount,
-			'incompleteCount' => $incompleteCount,
 			'failedCount' => $failedCount,
 		];
 

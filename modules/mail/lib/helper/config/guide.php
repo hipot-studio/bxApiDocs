@@ -134,39 +134,11 @@ class Guide
 	}
 
 	/**
-	 * Shown for an active mailbox with ID within the release boundary. Boundary 0 shows to nobody.
+	 * Shown once for a positive user ID when labels are enabled, including new portals and users.
 	 */
 	public static function shouldShowLabelsOnboarding(int $userId): bool
 	{
-		if ($userId <= 0 || !LabelsFeature::isEnabled() || self::wasLabelsOnboardingShown())
-		{
-			return false;
-		}
-
-		return self::hasMailboxWithinOnboardingBoundary($userId);
-	}
-
-	private static function hasMailboxWithinOnboardingBoundary(int $userId): bool
-	{
-		$boundaryId = self::getLabelsOnboardingBoundaryId();
-		if ($boundaryId <= 0)
-		{
-			return false;
-		}
-
-		return MailboxTable::getRow([
-			'select' => ['ID'],
-			'filter' => [
-				'=USER_ID' => $userId,
-				'=ACTIVE' => 'Y',
-				'<=ID' => $boundaryId,
-			],
-		]) !== null;
-	}
-
-	private static function getLabelsOnboardingBoundaryId(): int
-	{
-		return (int)Option::get('mail', LabelsFeature::ONBOARDING_BOUNDARY_ID_OPTION, '0');
+		return $userId > 0 && LabelsFeature::isEnabled() && !self::wasLabelsOnboardingShown();
 	}
 
 	public static function wasLargeAttachmentAhaShown(): bool

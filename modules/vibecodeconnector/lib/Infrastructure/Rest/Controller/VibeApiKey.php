@@ -14,6 +14,7 @@ use Bitrix\Vibecodeconnector\Infrastructure\Rest\Exception\VibeApiKeyIssueFailed
 use Bitrix\Vibecodeconnector\Infrastructure\Rest\Exception\VibeApiKeyRateLimitedException;
 use Bitrix\Vibecodeconnector\Infrastructure\Rest\Exception\VibeUserNotFoundException;
 use Bitrix\Vibecodeconnector\Public\Command\VibeApiKey\IssueVibeApiKeyCommand;
+use Bitrix\Vibecodeconnector\Public\Provider\PurchasePromoterProvider;
 use Bitrix\Vibecodeconnector\Public\Provider\VibecodeUrlProvider;
 
 final class VibeApiKey extends RestController
@@ -37,7 +38,8 @@ final class VibeApiKey extends RestController
 		}
 
 		$error = $result->getErrors()[0];
-		throw match ($error->getCode())
+		$code = (string)$error->getCode();
+		throw match ($code)
 		{
 			'MEMBER_NOT_FOUND' => new VibeUserNotFoundException($this->getProfileUrl($userId)),
 			'RATE_LIMITED' => new VibeApiKeyRateLimitedException(
@@ -57,7 +59,12 @@ final class VibeApiKey extends RestController
 					$result->getErrors(),
 				)),
 			)),
-			default => new VibeApiKeyIssueDeniedException((string)$error->getCode()),
+			default => new VibeApiKeyIssueDeniedException(
+				$code,
+				$error->getCustomData()['userMessage'] ?? null,
+				$error->getCustomData()['upgradeUrl'] ?? null,
+				(new PurchasePromoterProvider())->getCode($code),
+			),
 		};
 	}
 

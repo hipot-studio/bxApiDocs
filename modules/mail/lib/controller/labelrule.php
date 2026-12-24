@@ -10,6 +10,7 @@ use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 
 Loc::loadMessages(__FILE__);
@@ -28,6 +29,17 @@ class LabelRule extends Controller
 
 	private ?LabelRuleService $ruleService = null;
 	private ?RuleConditionRegistry $conditionRegistry = null;
+
+	protected function getDefaultPreFilters(): array
+	{
+		$filters = parent::getDefaultPreFilters();
+		if (Loader::includeModule('intranet'))
+		{
+			$filters[] = new \Bitrix\Intranet\ActionFilter\IntranetUser();
+		}
+
+		return $filters;
+	}
 
 	public function configureActions()
 	{
@@ -80,10 +92,17 @@ class LabelRule extends Controller
 	/**
 	 * Without $id a rule is created, with $id it is rewritten whole together with its conditions.
 	 *
-	 * @param array<int, array{type?: mixed, value?: mixed}> $conditions
+	 * @param mixed $conditions Validated here for a domain error response.
 	 */
-	public function saveAction(int $labelId, array $conditions, int $id = 0): ?array
+	public function saveAction(int $labelId, $conditions, int $id = 0): ?array
 	{
+		if (!is_array($conditions))
+		{
+			$this->addError($this->localizeError(LabelRuleService::ERROR_CONDITION_INVALID));
+
+			return null;
+		}
+
 		return $this->respond(
 			$this->getRuleService()->saveRule($this->getCurrentUserId(), $labelId, $conditions, $id > 0 ? $id : null),
 		);
@@ -99,7 +118,10 @@ class LabelRule extends Controller
 	 */
 	public function conditionTypesAction(): array
 	{
-		return ['types' => $this->getConditionRegistry()->getTypeDescriptions()];
+		return [
+			'types' => $this->getConditionRegistry()->getTypeDescriptions(),
+			'maxRules' => max(0, $this->getRuleService()->getRulesLimit()),
+		];
 	}
 
 	protected function getRuleService(): LabelRuleService

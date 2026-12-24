@@ -22,13 +22,7 @@ class OperationExecutor
 	public const ERROR_NAME_CONFLICT = 'name_conflict';
 	public const ERROR_OPERATION_FAILED = 'operation_failed';
 
-	/**
-	 * The object model has no way to carry this object into the chosen folder
-	 * (@see VerdictResolver::isOutOfReachAsLink). Shares the value with the code the controller gives for an
-	 * object it could not load at all: both say the operation has nothing to work on, and the client draws
-	 * one card for both.
-	 */
-	public const ERROR_OBJECT_GONE = 'object_gone';
+	public const ERROR_OBJECT_GONE = VerdictResolver::ERROR_OBJECT_GONE;
 
 	private const LOGGER_ID = 'disk.destination';
 
@@ -79,10 +73,10 @@ class OperationExecutor
 			return $result->addError(new Error('', (string)$verdict->reason));
 		}
 
-		//asked after the verdict: a folder the verdict has already refused is named by the reason of its own
-		if ($this->verdictResolver->isOutOfReachAsLink($object, $targetFolder, $operation))
+		$refusal = $this->verdictResolver->resolveSingleLinkRefusal($object, $targetFolder, $operation);
+		if ($refusal !== null)
 		{
-			return $result->addError(new Error('', self::ERROR_OBJECT_GONE));
+			return $result->addError(new Error('', $refusal));
 		}
 
 		if ($verdict->nameConflict && $conflictPolicy === NameConflictPolicy::Report)
@@ -146,6 +140,7 @@ class OperationExecutor
 		}
 
 		$objects = [];
+		$changedObjectCount = 0;
 		$skippedFilesCount = 0;
 		/** @var list<array{object: BaseObject, code: string}> $failures */
 		$failures = [];
@@ -156,6 +151,7 @@ class OperationExecutor
 				'step' => $position,
 			];
 
+			$sourceParentId = (int)$object->getParentId();
 			try
 			{
 				$resultObject = $this->runOperation(
@@ -185,6 +181,11 @@ class OperationExecutor
 			if ($resultObject !== null)
 			{
 				$objects[] = $resultObject;
+				if ($operation === DestinationOperation::Copy || $sourceParentId !== (int)$resultObject->getParentId())
+				{
+					$changedObjectCount++;
+				}
+
 				$skippedFilesCount += $this->countFilesSkippedByCopy($object, $operation);
 
 				continue;
@@ -216,6 +217,7 @@ class OperationExecutor
 
 		return $result->setData([
 			'objects' => $objects,
+			'changedObjectCount' => $changedObjectCount,
 			'failures' => $failures,
 			'skippedFilesCount' => $skippedFilesCount,
 		]);

@@ -4,7 +4,6 @@ namespace Bitrix\MessageService\Sender;
 
 use Bitrix\MessageService\Sender\Result\MessageStatus;
 use Bitrix\Main\Result;
-use Bitrix\Main\Context;
 use Bitrix\Main\Config\Option;
 use Bitrix\MessageService\Providers;
 
@@ -149,46 +148,31 @@ abstract class BaseConfigurable extends Base
 
 	protected function getCallbackUrl()
 	{
-		$id = $this->getId();
-		return $this->getHostUrl().'/bitrix/tools/messageservice/callback_'.$id.'.php';
+		$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+
+		return Providers\CallbackAuth\Url::build($this->getId(), $this->optionManager);
 	}
 
 	/**
-	 * Gets host url with port and scheme.
-	 * @return string
-	 * @throws \Bitrix\Main\ArgumentNullException
-	 * @see \Bitrix\Disk\UrlManager::getHostUrl
+	 * The callback URL, or null when the portal address is not configured: the message then goes without
+	 * delivery status callbacks instead of failing.
 	 */
-	private function getHostUrl()
+	protected function findCallbackUrl(): ?string
 	{
-		$protocol = (\CMain::isHTTPS() ? 'https' : 'http');
-		if (defined("SITE_SERVER_NAME") && SITE_SERVER_NAME)
+		try
 		{
-			$host = SITE_SERVER_NAME;
+			return $this->getCallbackUrl();
 		}
-		else
+		catch (Providers\CallbackAuth\HostNotConfiguredException)
 		{
-			$host =
-				Option::get('main', 'server_name', Context::getCurrent()->getServer()->getHttpHost())?:
-					Context::getCurrent()->getServer()->getHttpHost()
-			;
-		}
+			(new Providers\CallbackAuth\Log())->neutral(
+				$this->getId(),
+				Providers\CallbackAuth\Log::CATEGORY_HOST_NOT_CONFIGURED,
+				0
+			);
 
-		$port = Context::getCurrent()->getServer()->getServerPort();
-		if($port <> 80 && $port <> 443 && $port > 0 && mb_strpos($host, ':') === false)
-		{
-			$host .= ':'.$port;
+			return null;
 		}
-		elseif($protocol == 'http' && $port == 80)
-		{
-			$host = str_replace(':80', '', $host);
-		}
-		elseif($protocol == 'https' && $port == 443)
-		{
-			$host = str_replace(':443', '', $host);
-		}
-
-		return $protocol . '://' . $host;
 	}
 
 	/**

@@ -13,11 +13,12 @@ use Bitrix\Disk\Internal\Entity\Audit\AuditChannel;
 use Bitrix\Disk\Internal\Entity\Audit\AuditInitiator;
 use Bitrix\Disk\Internal\Entity\Audit\AuditResult;
 use Bitrix\Disk\Internal\Entity\Audit\AuditTarget;
+use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
 use Bitrix\Disk\Internal\Repository\Audit\AuditEventRepository;
 use Bitrix\Disk\Ui\Avatar;
 use Bitrix\Main\Engine\CurrentUser;
-use Bitrix\Main\UserTable;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Closure;
@@ -41,6 +42,7 @@ final class AuditQueryService
 	private readonly AuditAccessSubjectResolver $accessSubjectResolver;
 	private readonly AuditContextEntityResolver $contextEntityResolver;
 	private readonly AuditStorageNameResolver $storageNameResolver;
+	private readonly AuditUserProfileResolver $userProfileResolver;
 	private readonly Closure $wasEverEnabledResolver;
 
 	public function __construct(
@@ -60,11 +62,10 @@ final class AuditQueryService
 		$this->accessService = $accessService ?? new AuditAccessService($this->availabilityService);
 		$this->detailsProjector = $detailsProjector ?? new AuditDetailsProjector();
 		$this->objectLinkResolver = $objectLinkResolver ?? new AuditObjectLinkResolver();
-		$this->accessSubjectResolver = $accessSubjectResolver ?? new AuditAccessSubjectResolver(
-			avatarResolver: fn(int $userId): ?string => $this->resolveUserAvatar($userId),
-		);
+		$this->accessSubjectResolver = $accessSubjectResolver ?? new AuditAccessSubjectResolver();
 		$this->contextEntityResolver = $contextEntityResolver ?? new AuditContextEntityResolver();
 		$this->storageNameResolver = $storageNameResolver ?? new AuditStorageNameResolver();
+		$this->userProfileResolver = new AuditUserProfileResolver();
 		$this->wasEverEnabledResolver = Closure::fromCallable(
 			$wasEverEnabledResolver ?? static fn(): bool => (new AuditSettingsService())->wasEverEnabled(),
 		);
@@ -98,12 +99,29 @@ final class AuditQueryService
 				return $result->addError(new Error('The disk audit event was not found.', self::ERROR_NOT_FOUND));
 			}
 
-			$item = $this->mapRow($row);
 			$details = $this->detailsProjector->project(
-				$item->id,
-				$item->eventCode,
+				(int)($row['ID'] ?? 0),
+				(string)($row['EVENT_CODE'] ?? ''),
 				$this->nullableString($row['DETAILS'] ?? null),
+				subjectId: $this->nullableString($row['SUBJECT_ID'] ?? null),
+				targetType: (string)($row['TARGET_TYPE'] ?? ''),
+				result: (string)($row['RESULT'] ?? ''),
 			);
+			$initiatorId = $this->getInitiatorUserId($row);
+			$accessSubject = $this->accessSubjectResolver->resolve($details);
+			$subjectId = $accessSubject['userId'] ?? null;
+			$userIds = array_unique(array_filter([$initiatorId, $subjectId]));
+			$profiles = $this->userProfileResolver->resolve($userIds);
+			$item = $this->mapRow($row, $profiles);
+			if ($accessSubject !== null)
+			{
+				$subjectProfile = $profiles[$subjectId] ?? null;
+				$accessSubject['profileUrl'] = $subjectProfile['url'] ?? null;
+				$accessSubject['hasMiniProfile'] = $subjectProfile['hasMiniProfile'] ?? false;
+				$accessSubject['avatar'] ??= $this->resolveAvatar($subjectProfile['photoId'] ?? 0);
+			}
+
+			$parentPath = $this->nullableString($row['TARGET_PATH'] ?? null);
 			$card = new AuditCard(
 				item: $item,
 				ip: $this->nullableString($row['IP'] ?? null),
@@ -113,13 +131,14 @@ final class AuditQueryService
 					$item->targetId,
 					$currentUser,
 				),
-				pathSnapshot: $this->nullableString($row['TARGET_PATH'] ?? null),
+				pathSnapshot: $parentPath === null ? null : rtrim($parentPath, '/') . '/' . $item->targetName,
 				storageName: $this->nullableString($row['STORAGE_NAME'] ?? null),
 				parentId: $this->nullableString($row['TARGET_PARENT_ID'] ?? null),
-				initiatorAvatar: $this->resolveInitiatorAvatar($item),
-				accessSubject: $this->accessSubjectResolver->resolve($details),
+				initiatorAvatar: $this->resolveAvatar($item->initiatorPhotoId),
+				accessSubject: $accessSubject,
 				contextEntity: $this->contextEntityResolver->resolve($item),
 				storageNames: $this->storageNameResolver->resolve($details),
+				initiatorHasMiniProfile: $profiles[$initiatorId]['hasMiniProfile'] ?? false,
 			);
 		}
 		catch (Throwable)
@@ -132,42 +151,29 @@ final class AuditQueryService
 		return $result->setData(['card' => $card]);
 	}
 
-	/** A person keeps the photo the product shows for them elsewhere; a machine has none. */
-	private function resolveInitiatorAvatar(AuditListItem $item): ?string
+	private function getInitiatorUserId(array $row): ?int
 	{
-		$isPerson = in_array(
-			$item->initiatorType,
-			[AuditInitiator::TYPE_EMPLOYEE, AuditInitiator::TYPE_EXTERNAL_USER],
-			true,
-		);
-		if (!$isPerson || preg_match('/^[0-9]+$/D', $item->initiatorId) !== 1)
-		{
-			return null;
-		}
+		$id = (string)($row['INITIATOR_ID'] ?? '');
+		$type = (string)($row['INITIATOR_TYPE'] ?? '');
 
-		return $this->resolveUserAvatar((int)$item->initiatorId);
+		return $this->isPerson($type) && preg_match('/^[0-9]+$/D', $id) === 1 && (int)$id > 0 ? (int)$id : null;
 	}
 
-	private function resolveUserAvatar(int $userId): ?string
+	private function isPerson(string $type): bool
 	{
-		// The photo is an extra to the card: a failing lookup leaves the initials, not an error.
+		return $type === AuditInitiator::TYPE_EMPLOYEE || $type === AuditInitiator::TYPE_EXTERNAL_USER;
+	}
+
+	private function resolveAvatar(int $photoId): ?string
+	{
 		try
 		{
-			$user = UserTable::getRow([
-				'select' => ['PERSONAL_PHOTO'],
-				'filter' => ['=ID' => $userId],
-			]);
-
-			// No stock picture for a person without a photo: the card draws their initials, as the
-			// profile and the messenger do.
-			$src = Avatar::getSrc((int)($user['PERSONAL_PHOTO'] ?? 0), self::AVATAR_SIZE, self::AVATAR_SIZE);
+			return Avatar::getSrc($photoId, self::AVATAR_SIZE, self::AVATAR_SIZE) ?: null;
 		}
 		catch (Throwable)
 		{
 			return null;
 		}
-
-		return is_string($src) && $src !== '' ? $src : null;
 	}
 
 	public function list(AuditFilter $filter, ?CurrentUser $currentUser = null): AuditPage
@@ -192,7 +198,9 @@ final class AuditQueryService
 		{
 			$total = $this->repository->count($filter);
 			$rows = $this->repository->findPage($filter);
-			$items = array_map($this->mapRow(...), $rows);
+			$userIds = array_unique(array_filter(array_map($this->getInitiatorUserId(...), $rows)));
+			$profiles = $this->userProfileResolver->resolve($userIds);
+			$items = array_map(fn(array $row): AuditListItem => $this->mapRow($row, $profiles), $rows);
 		}
 		catch (Throwable)
 		{
@@ -229,8 +237,11 @@ final class AuditQueryService
 			'state' => $this->availabilityService->isAuditEnabled()
 				? AuditState::Ok->value
 				: AuditState::Disabled->value,
-			'eventCode' => AuditEventCodeRegistry::getFilterCodes(),
-			'targetType' => AuditTarget::types(),
+			'eventCode' => array_values(array_diff(
+				AuditEventCodeRegistry::getFilterCodes(),
+				[AuditEventCode::AuditLogOpened->value],
+			)),
+			'targetType' => array_values(array_diff(AuditTarget::types(), [AuditTarget::TYPE_AUDIT_LOG])),
 			'channel' => [
 				AuditChannel::WEB,
 				AuditChannel::MOBILE,
@@ -249,20 +260,32 @@ final class AuditQueryService
 		]);
 	}
 
-	private function mapRow(array $row): AuditListItem
+	private function mapRow(array $row, array $profiles): AuditListItem
 	{
 		if (!($row['OCCURRED_AT'] ?? null) instanceof DateTime)
 		{
 			throw new InvalidArgumentException('Disk audit event occurrence time is invalid.');
 		}
 
+		$profile = $profiles[$this->getInitiatorUserId($row)] ?? null;
+		$initiatorType = (string)($row['INITIATOR_TYPE'] ?? '');
+		$initiatorId = (string)($row['INITIATOR_ID'] ?? '');
+		$initiatorName = $this->isPerson($initiatorType)
+			? (
+				$profile['name']
+				?? Loc::getMessage('DISK_AUDIT_INITIATOR_NAME_BY_ID', ['#USER_ID#' => $initiatorId])
+				?? $initiatorId
+			)
+			: (string)($row['INITIATOR_NAME'] ?? '')
+		;
+
 		return new AuditListItem(
 			id: (int)($row['ID'] ?? 0),
 			eventCode: (string)($row['EVENT_CODE'] ?? ''),
 			occurredAt: $row['OCCURRED_AT'],
-			initiatorType: (string)($row['INITIATOR_TYPE'] ?? ''),
-			initiatorId: (string)($row['INITIATOR_ID'] ?? ''),
-			initiatorName: (string)($row['INITIATOR_NAME'] ?? ''),
+			initiatorType: $initiatorType,
+			initiatorId: $initiatorId,
+			initiatorName: $initiatorName,
 			channel: (string)($row['CHANNEL'] ?? ''),
 			contextType: (string)($row['CONTEXT'] ?? ''),
 			contextEntityType: $this->nullableString($row['CONTEXT_ENTITY_TYPE'] ?? null),
@@ -274,6 +297,8 @@ final class AuditQueryService
 			result: (string)($row['RESULT'] ?? ''),
 			storageId: isset($row['STORAGE_ID']) ? (int)$row['STORAGE_ID'] : null,
 			storageName: $this->nullableString($row['STORAGE_NAME'] ?? null),
+			initiatorProfileUrl: $profile['url'] ?? null,
+			initiatorPhotoId: $profile['photoId'] ?? 0,
 		);
 	}
 

@@ -9,14 +9,18 @@ use Bitrix\AI\Facade\Portal;
 use Bitrix\AI\Integration\Baas\BaasTokenService;
 use Bitrix\AI\Integration\Baas\NotServiceException;
 use Bitrix\AI\Limiter\Enums\ErrorLimit;
+use Bitrix\AI\Limiter\Enums\SharedMonthlyPoolOutcome;
 use Bitrix\AI\Limiter\Enums\TypeLimit;
 use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolLimitExceededException;
+use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolUnavailableException;
 use Bitrix\AI\Limiter\Policy\LimitPolicyMode;
 use Bitrix\AI\Limiter\Repository\BaasPackageRepository;
 use Bitrix\AI\Limiter\Repository\CounterRepository;
 use Bitrix\AI\Public\Dto\ModeSnapshot;
+use Bitrix\AI\Public\Features\WestAiTariffPolicy;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Type\Date;
+use Closure;
 use RuntimeException;
 use Throwable;
 
@@ -34,17 +38,22 @@ class LimitControlService
 	protected CounterRepository $counterRepository;
 	protected BaasPackageRepository $baasPackageRepository;
 	private ?SharedMonthlyPoolService $sharedMonthlyPoolService;
+	private Closure $westPolicyEnabledProvider;
 
 	/**
 	 * The caller pins the scoped operation snapshot, including when restoring a queued operation.
 	 * A missing snapshot preserves legacy accounting. COMPANY is accounted for by the remote quota.
+	 * The West AI tariff policy flag is read through the provider, by default from the feature flag.
 	 */
 	public function __construct(
 		?SharedMonthlyPoolService $sharedMonthlyPoolService = null,
 		private readonly ?ModeSnapshot $modeSnapshot = null,
+		?Closure $westPolicyEnabledProvider = null,
 	)
 	{
 		$this->sharedMonthlyPoolService = $sharedMonthlyPoolService;
+		$this->westPolicyEnabledProvider = $westPolicyEnabledProvider
+			?? static fn(): bool => WestAiTariffPolicy::isActive();
 	}
 
 	/**
@@ -56,6 +65,8 @@ class LimitControlService
 	 *   and also when the BaaS charge returned no consumption id (BaaS service unavailable
 	 *   or no id in the BaaS response).
 	 * @throws SharedMonthlyPoolLimitExceededException If the shared monthly pool is exhausted meanwhile.
+	 * @throws SharedMonthlyPoolUnavailableException If the shared monthly pool cannot be charged under the
+	 *   West AI tariff policy; the request gets ErrorLimit::ACCOUNTING_UNAVAILABLE.
 	 * @throws RuntimeException If the shared monthly pool cannot be charged.
 	 */
 	public function commitRequest(ReserveRequest $reservedRequest): string
@@ -89,6 +100,11 @@ class LimitControlService
 
 		if ($reservedRequest->getTypeLimit() === TypeLimit::SHARED_MONTHLY_POOL)
 		{
+			if ($this->isWestPolicyEnabled())
+			{
+				return $this->commitInSharedMonthlyPool($reservedRequest);
+			}
+
 			$limit = Bitrix24::getMonthlyPoolLimit();
 			try
 			{
@@ -212,7 +228,7 @@ class LimitControlService
 
 		if ($consumptionId === self::SHARED_MONTHLY_POOL_CONSUMPTION_ID)
 		{
-			$this->getSharedMonthlyPoolService()->releaseSharedMonthly($limiter->getUserId(), $cost);
+			$this->getSharedMonthlyPoolService()->releaseSharedMonthly($this->getPoolUserId($limiter), $cost);
 		}
 		elseif (str_starts_with($consumptionId, self::SHARED_MONTHLY_POOL_CONSUMPTION_ID))
 		{
@@ -223,7 +239,10 @@ class LimitControlService
 				$matches,
 			))
 			{
-				$reservation = $this->getSharedMonthlyPoolService()->findReservation($matches[1], $limiter->getUserId());
+				$reservation = $this->getSharedMonthlyPoolService()->findReservation(
+					$matches[1],
+					$this->getPoolUserId($limiter),
+				);
 				if ($reservation !== null)
 				{
 					$this->getSharedMonthlyPoolService()->releaseReservation($reservation);
@@ -374,6 +393,28 @@ class LimitControlService
 	{
 		$reserveRequest = new ReserveRequest(TypeLimit::SHARED_MONTHLY_POOL, $limiter, $cost);
 		$limit = Bitrix24::getMonthlyPoolLimit();
+		if ($this->isWestPolicyEnabled())
+		{
+			$outcome = $limit === null
+				? SharedMonthlyPoolOutcome::Unavailable
+				: $this->getSharedMonthlyPoolService()->checkSharedMonthly(
+					$this->getPoolUserId($limiter),
+					$cost,
+					$limit,
+				)
+			;
+
+			return match ($outcome)
+			{
+				SharedMonthlyPoolOutcome::Allowed => $reserveRequest,
+				SharedMonthlyPoolOutcome::Exhausted => $reserveRequest
+					->setErrorLimit(ErrorLimit::PROMO_LIMIT)
+					->setPromoLimitCode('Monthly'),
+				SharedMonthlyPoolOutcome::Unavailable => $reserveRequest
+					->setErrorLimit(ErrorLimit::ACCOUNTING_UNAVAILABLE),
+			};
+		}
+
 		if (
 			$limit !== null
 			&& $this->getSharedMonthlyPoolService()->canConsumeSharedMonthly($limiter->getUserId(), $cost, $limit)
@@ -386,6 +427,79 @@ class LimitControlService
 			->setErrorLimit(ErrorLimit::PROMO_LIMIT)
 			->setPromoLimitCode('Monthly')
 		;
+	}
+
+	/**
+	 * Charges the shared monthly pool under the West AI tariff policy: an exhausted pool stays
+	 * the monthly limit, a failure of the accounting is reported apart from it.
+	 *
+	 * @throws SharedMonthlyPoolLimitExceededException
+	 * @throws SharedMonthlyPoolUnavailableException
+	 */
+	private function commitInSharedMonthlyPool(ReserveRequest $reservedRequest): string
+	{
+		$failure = null;
+		$limit = Bitrix24::getMonthlyPoolLimit();
+		try
+		{
+			$result = $limit === null ? SharedMonthlyPoolOutcome::Unavailable
+				: $this->getSharedMonthlyPoolService()->reserveSharedMonthlyOutcome(
+					$this->getPoolUserId($reservedRequest->getLimiter()),
+					$reservedRequest->getCost(),
+					$limit,
+				);
+		}
+		catch (Throwable $exception)
+		{
+			$failure = $exception;
+			$result = SharedMonthlyPoolOutcome::Unavailable;
+		}
+
+		if ($result instanceof SharedMonthlyReservation)
+		{
+			return $result->getConsumptionId();
+		}
+
+		if ($result === SharedMonthlyPoolOutcome::Exhausted)
+		{
+			$reservedRequest
+				->setErrorLimit(ErrorLimit::PROMO_LIMIT)
+				->setPromoLimitCode('Monthly')
+			;
+
+			throw new SharedMonthlyPoolLimitExceededException('The shared monthly AI pool limit is exceeded.');
+		}
+
+		$reservedRequest->setErrorLimit(ErrorLimit::ACCOUNTING_UNAVAILABLE);
+
+		throw new SharedMonthlyPoolUnavailableException(
+			'Unable to account the shared monthly AI pool.',
+			0,
+			$failure,
+		);
+	}
+
+	/**
+	 * Returns the account of the pool for the request: a request without a user, such as an agent
+	 * or a background business process, is charged to the portal account of the pool.
+	 */
+	private function getPoolUserId(Usage $limiter): int
+	{
+		$userId = $limiter->getUserId();
+
+		return $userId > 0 ? $userId : SharedMonthlyPoolService::PORTAL_ACCOUNT_ID;
+	}
+
+	private function isWestPolicyEnabled(): bool
+	{
+		try
+		{
+			return (bool)($this->westPolicyEnabledProvider)();
+		}
+		catch (Throwable)
+		{
+			return false;
+		}
 	}
 
 	protected function getTimeOnStartDay(): int

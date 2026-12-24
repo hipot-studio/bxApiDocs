@@ -28,6 +28,25 @@ final class UserService
 		return $intranetUser->getInviteStatus() === InvitationStatus::FIRED;
 	}
 
+	/**
+	 * An employee of the company structure who has accepted the invitation and has not left.
+	 * Without the intranet module, or without humanresources that keeps the structure, nobody qualifies.
+	 */
+	public static function isActiveEmployee(int $userId): bool
+	{
+		if ($userId <= 0 || !Loader::includeModule('intranet') || !Loader::includeModule('humanresources'))
+		{
+			return false;
+		}
+
+		$intranetUser = ServiceContainer::getInstance()->userRepository()->getUserById($userId);
+
+		return $intranetUser !== null
+			&& $intranetUser->getInviteStatus() === InvitationStatus::ACTIVE
+			&& $intranetUser->isIntranet()
+		;
+	}
+
 	public static function getAdminUserIds(): array
 	{
 		if (!Loader::includeModule('intranet'))

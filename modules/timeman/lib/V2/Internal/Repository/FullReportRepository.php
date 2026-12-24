@@ -68,6 +68,41 @@ class FullReportRepository
 		return $result;
 	}
 
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	public function markAsSent(FullReport $report, bool $replaceText, ?array $expectedPeriod = null): bool
+	{
+		$entity = FullReportTable::getEntity();
+		$connection = $entity->getConnection();
+		$helper = $connection->getSqlHelper();
+		$table = FullReportTable::getTableName();
+
+		$mapped = $this->reportMapper->mapFromEntity($report, true);
+		$fields = array_intersect_key($mapped, array_flip(['ACTIVE', 'MARK', 'APPROVE', 'APPROVE_DATE', 'APPROVER']));
+		if ($replaceText)
+		{
+			$fields['REPORT'] = $entity->getField('REPORT')->modifyValueBeforeSave($mapped['REPORT'], $mapped);
+		}
+
+		[$assignments, $binds] = $helper->prepareUpdate($table, $fields);
+		$quotedTable = $helper->quote($table);
+		$condition = $expectedPeriod === null
+			? "(ACTIVE <> 'Y' OR ACTIVE IS NULL)"
+			: FullReportTable::buildDraftPeriodCondition($expectedPeriod['dateFrom'], $expectedPeriod['dateTo']);
+		$connection->queryExecute(
+			"UPDATE {$quotedTable} SET {$assignments} WHERE ID = {$report->id} AND {$condition}",
+			$binds,
+		);
+
+		if ($connection->getAffectedRowsCount() === 0)
+		{
+			return false;
+		}
+
+		FullReportTable::cleanCache();
+
+		return true;
+	}
+
 	public function getPeriodContextById(int $reportId): ?array
 	{
 		$row = FullReportTable::query()
@@ -206,6 +241,49 @@ class FullReportRepository
 	}
 
 	/**
+	 * Sent reports by the filter in exactly the given order. Reads the scalar and text columns only: the serialized
+	 * payload (TASKS, EVENTS, FILES) and the forum topic are left out, so the mapper leaves those entity fields empty.
+	 *
+	 * @param array<string, string> $order
+	 */
+	public function getSubmittedList(
+		ConditionTree $filter,
+		array $order,
+		int $offset,
+		int $limit,
+	): FullReportCollection
+	{
+		$rows = FullReportTable::query()
+			->setSelect([
+				'ID',
+				'USER_ID',
+				'ACTIVE',
+				'REPORT_DATE',
+				'DATE_FROM',
+				'DATE_TO',
+				'REPORT',
+				'REPORT_EXTENDED',
+				'TYPE',
+				'PLANS',
+				'MARK',
+				'APPROVE',
+				'APPROVE_DATE',
+				'APPROVER',
+				'TIMESTAMP_X',
+			])
+			->where('ACTIVE', '=', 'Y')
+			->where($filter)
+			->setOrder($order)
+			->setOffset($offset)
+			->setLimit($limit)
+			->exec()
+			->fetchAll()
+		;
+
+		return $this->reportMapper->mapToCollection($rows);
+	}
+
+	/**
 	 * @return array<int, int>
 	 */
 	public function getDistinctUserIds(
@@ -276,6 +354,44 @@ class FullReportRepository
 	}
 
 	/**
+	 * The author, the sent flag and the forum topic of every existing report of the list, by the report ID; a report
+	 * that does not exist is absent. The topic is 0 when the report has none.
+	 *
+	 * @param int[] $reportIds
+	 * @return array<int, array{userId: int, active: bool, forumTopicId: int}>
+	 */
+	public function getOwnersAndTopics(array $reportIds): array
+	{
+		$reportIds = array_values(array_unique(array_filter(
+			array_map(static fn (mixed $id): int => is_numeric($id) ? (int)$id : 0, $reportIds),
+			static fn (int $id): bool => $id > 0,
+		)));
+		if ($reportIds === [])
+		{
+			return [];
+		}
+
+		$rows = FullReportTable::query()
+			->setSelect(['ID', 'USER_ID', 'ACTIVE', 'FORUM_TOPIC_ID'])
+			->whereIn('ID', $reportIds)
+			->exec()
+			->fetchAll()
+		;
+
+		$result = [];
+		foreach ($rows as $row)
+		{
+			$result[(int)$row['ID']] = [
+				'userId' => (int)($row['USER_ID'] ?? 0),
+				'active' => in_array($row['ACTIVE'] ?? null, ['Y', true], true),
+				'forumTopicId' => (int)($row['FORUM_TOPIC_ID'] ?? 0),
+			];
+		}
+
+		return $result;
+	}
+
+	/**
 	 * Same as getById() but selects only the scalar and text columns, skipping the heavy
 	 * serialized payload (TASKS, EVENTS, FILES, PLANS). The mapper leaves those entity fields
 	 * null. Use for callers that need owner, active flag, dates, type and the two report texts
@@ -293,6 +409,7 @@ class FullReportRepository
 			->addSelect('REPORT')
 			->addSelect('REPORT_EXTENDED')
 			->addSelect('TYPE')
+			->addSelect('APPROVE_DATE')
 			->addSelect('TIMESTAMP_X')
 			->where('ID', $reportId)
 			->setLimit(1)

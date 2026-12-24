@@ -22,6 +22,11 @@ final class AuditRightsChangeAuditService
 
 	public function capture(BaseObject $object): ?array
 	{
+		if (AuditOperationContextStack::isAuditSkipped())
+		{
+			return null;
+		}
+
 		$snapshot = null;
 		AuditCaptureService::runFailOpen(function () use ($object, &$snapshot): Result {
 			$availability = $this->availabilityService
@@ -48,7 +53,7 @@ final class AuditRightsChangeAuditService
 	): Result
 	{
 		return AuditCaptureService::runFailOpen(function () use ($object, $before, $context, $owner, $legacyViews): Result {
-			if ($before === null)
+			if ($before === null || $context->skipAudit)
 			{
 				return new Result();
 			}

@@ -20,7 +20,7 @@ class ComplexBlockDetail implements Arrayable
 	 * @param array|null $fixedDocumentType fixed document type; `null` when the node has no FixedDocumentComplexActivity
 	 * @param bool $filterSupported node-filter availability, mirroring `availableBlocks.filter.available`
 	 *        of the node: its block descriptor decides, and only a node without one falls back to the
-	 *        runtime gate (rollout flag plus a filter-result resolver for the effective document module)
+	 *        runtime gate (a filter-result resolver for the effective document module)
 	 * @param bool $conditionSupported whether the node accepts condition rules, mirroring
 	 *        `availableBlocks.condition.available` - the same flag
 	 *        {@see \Bitrix\BizprocDesigner\Internal\Command\Activity\Complex\ValidateSingleRuleCommand}
@@ -38,6 +38,7 @@ class ComplexBlockDetail implements Arrayable
 		public readonly bool $filterSupported,
 		public readonly bool $conditionSupported = true,
 		public readonly bool $loopSupported = true,
+		public readonly bool $baseSettingsSupported = false,
 	) {}
 
 	public function toArray(): array
@@ -51,6 +52,7 @@ class ComplexBlockDetail implements Arrayable
 			'filterSupported' => $this->filterSupported,
 			'conditionSupported' => $this->conditionSupported,
 			'loopSupported' => $this->loopSupported,
+			'baseSettingsSupported' => $this->baseSettingsSupported,
 		];
 	}
 }

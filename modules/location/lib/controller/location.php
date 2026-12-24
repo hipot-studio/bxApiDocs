@@ -2,6 +2,8 @@
 
 namespace Bitrix\Location\Controller;
 
+use Bitrix\Location\Common\LanguageIdCheckTrait;
+use Bitrix\Location\Controller\ActionFilter\WritePreFilters;
 use Bitrix\Location\Infrastructure\Service\ErrorService;
 use Bitrix\Location\Repository\FormatRepository;
 use Bitrix\Location\Service;
@@ -18,9 +20,23 @@ use Bitrix\Main\Result;
  */
 class Location extends Controller
 {
+	use LanguageIdCheckTrait;
+
 	protected function getDefaultPreFilters()
 	{
 		return [];
+	}
+
+	public function configureActions(): array
+	{
+		return [
+			'save' => [
+				'prefilters' => WritePreFilters::create(),
+			],
+			'delete' => [
+				'prefilters' => WritePreFilters::create(),
+			],
+		];
 	}
 
 	/**

@@ -8,7 +8,7 @@ final class LocHelper
 {
 	private const PATH = '/bitrix/modules/crmmobile/lib/Integration/Sale/Payment/Payment.php';
 
-	public static function loadMessages()
+	public static function loadMessages(): void
 	{
 		Main\Localization\Loc::loadMessages(Main\Application::getDocumentRoot() . self::PATH);
 	}

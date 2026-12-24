@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Integration\ImBot;
 
 use Bitrix\Bizproc\Error;
+use Bitrix\Bizproc\Internal\Integration\AI\Security\ChatHistoryParamsSigner;
 use Bitrix\Bizproc\Public\Entity\Document\Workflow;
 use Bitrix\Bizproc\Result;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
@@ -52,6 +53,7 @@ class BizprocBot extends Base
 	public const FIELD_FROM_USER_ID = 'FROM_USER_ID';
 	public const FIELD_ID = 'ID';
 	public const FIELD_CODE = 'CODE';
+	public const FIELD_CHAT_HISTORY_SIGNATURE = 'CHAT_HISTORY_SIGNATURE';
 	private const IM_BOT_NEW_MESSAGE_TRIGGER = 'ImBotNewMessageTrigger';
 	public const COMMAND_DISCUSS_REPORT = 'discussReport';
 	private const FIELD_DOCUMENT_ID = 'DOCUMENT_ID';
@@ -839,6 +841,8 @@ class BizprocBot extends Base
 		$document = Workflow::getComplexId((string)$messageId);
 		$documentType = Workflow::getComplexType();
 		$messageFields[self::FIELD_DOCUMENT_ID] = $document;
+		// the chatHistory context of ai gives the history only for a pair the bot has signed here
+		$messageFields[self::FIELD_CHAT_HISTORY_SIGNATURE] = (new ChatHistoryParamsSigner())->sign($messageId, $botId);
 
 		return Starter::getByScenario(Scenario::onEvent)
 			->addEvent(

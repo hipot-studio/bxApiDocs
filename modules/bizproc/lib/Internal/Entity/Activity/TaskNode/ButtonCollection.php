@@ -12,6 +12,9 @@ use Bitrix\Main\Type\Contract\Arrayable;
  */
 final class ButtonCollection extends AbstractCollection implements Arrayable
 {
+	/** C-LIMIT: the most buttons a task node takes. */
+	public const MAX_BUTTONS = 10;
+
 	protected function isValidItem(mixed $item): bool
 	{
 		return $item instanceof Button;
@@ -30,33 +33,48 @@ final class ButtonCollection extends AbstractCollection implements Arrayable
 		return null;
 	}
 
-	public function findBySlot(int $slot): ?Button
+	/**
+	 * The button an answer given by a status alone (the inline answer of the task list, the mobile
+	 * application) means: found only while it is the one button of its colour, otherwise the answer
+	 * cannot tell which of them was pressed.
+	 */
+	public function findSingleByDecision(ButtonDecision $decision): ?Button
 	{
+		$found = null;
 		foreach ($this->items as $button)
 		{
-			if ($button->slot === $slot)
+			if ($button->decision() !== $decision)
 			{
-				return $button;
+				continue;
 			}
+
+			if ($found !== null)
+			{
+				return null;
+			}
+
+			$found = $button;
 		}
 
-		return null;
+		return $found;
 	}
 
 	/**
 	 * The buttons in the order the author put them in: the order of the executor form and the priority of
-	 * a draw alike (AC-011). Equal Sort is decided by the slot, so the order never depends on the storage.
+	 * a draw alike (AC-011). Equal Sort is decided by the position in the list, so the order never depends
+	 * on the sorting algorithm.
 	 *
 	 * @return list<Button>
 	 */
 	public function inDisplayOrder(): array
 	{
-		$buttons = $this->items;
-		usort($buttons, static fn(Button $left, Button $right) =>
-			[$left->sort, $left->slot] <=> [$right->sort, $right->slot]
+		$positions = array_keys($this->items);
+		usort(
+			$positions,
+			fn(int $left, int $right) => [$this->items[$left]->sort, $left] <=> [$this->items[$right]->sort, $right],
 		);
 
-		return $buttons;
+		return array_map(fn(int $position) => $this->items[$position], $positions);
 	}
 
 	public function toArray(): array

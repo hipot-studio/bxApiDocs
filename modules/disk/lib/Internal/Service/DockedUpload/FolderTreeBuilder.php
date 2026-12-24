@@ -754,6 +754,7 @@ class FolderTreeBuilder
 			$subFolder = $parent->addSubFolder([
 				'NAME' => $name,
 				'CREATED_BY' => $userId,
+				Folder::DOCKED_UPLOAD_DATA_KEY => true,
 			], [], false);
 		}
 		catch (DuplicateEntryException)

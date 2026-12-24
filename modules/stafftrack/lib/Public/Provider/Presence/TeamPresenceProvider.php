@@ -206,6 +206,7 @@ class TeamPresenceProvider
 				$dateKind,
 				$query->entities,
 				$now,
+				// @phpstan-ignore argument.type (the team of a build comes as the data of a Result)
 				[...$team, 'mapUserIds' => $mapUserIds],
 			);
 		}
@@ -258,6 +259,7 @@ class TeamPresenceProvider
 			'serverNow' => $now,
 			'tab' => $tab->value,
 			'tabs' => $index->tabCounts(),
+			// @phpstan-ignore argument.type, argument.type, argument.type (no failed source means all three are read)
 			'items' => self::portionItemsOf($rows, $dayStates, $absences, $badges, $visits, $zoneOffsets),
 			'nextCursor' => $portion['nextCursor'],
 		];

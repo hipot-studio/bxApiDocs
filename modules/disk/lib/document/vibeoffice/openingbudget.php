@@ -14,6 +14,7 @@ final class OpeningBudget
 		private readonly int $totalMs,
 		?\Closure $clock = null,
 		?int $remainingMs = null,
+		?float $deadline = null,
 	)
 	{
 		if ($totalMs < 0)
@@ -23,7 +24,7 @@ final class OpeningBudget
 
 		$this->clock = $clock ?? static fn(): float => hrtime(true) / 1e9;
 		$this->remaining = max(0, min($totalMs, $remainingMs ?? $totalMs));
-		$this->deadline = ($this->clock)() + $this->remaining / 1000;
+		$this->deadline = min(($this->clock)() + $this->remaining / 1000, $deadline ?? INF);
 	}
 
 	/**
@@ -58,6 +59,19 @@ final class OpeningBudget
 		$this->remaining = max(0, min($this->remaining, (int)floor(($this->deadline - ($this->clock)()) * 1000)));
 
 		return $this->remaining;
+	}
+
+	public static function until(float $deadline): self
+	{
+		return new self(max(0, (int)ceil(($deadline - hrtime(true) / 1e9) * 1000)), deadline: $deadline);
+	}
+
+	public function requireTime(): void
+	{
+		if ($this->remainingMs() <= 0)
+		{
+			throw new OpeningBudgetExpired('The opening budget expired.');
+		}
 	}
 
 	public function deadlineForOpen(): float

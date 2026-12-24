@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Service;
 
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiAutoDescriber;
 use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiDescriptionMerger;
 use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiPropertyConverter;
@@ -14,6 +15,7 @@ use Bitrix\Bizproc\Internal\Entity\Activity\Setting;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCategory;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCollection;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingConstraintCollection;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingKeyMode;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingOption;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingOptionCollection;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingType;
@@ -204,9 +206,23 @@ class AiDescription extends \CBPRuntimeService
 
 		$autoDescriber = $this->createAutoDescriber();
 
+		$namesDescribedWithChildren = [];
+		foreach ($manual ?? [] as $manualSetting)
+		{
+			if ($manualSetting->children !== null)
+			{
+				$namesDescribedWithChildren[] = $manualSetting->name;
+			}
+		}
+
 		try
 		{
-			[$mapSettings, $mapSkipped] = $autoDescriber->buildMapSettingsLenient($code, $documentType, $context);
+			[$mapSettings, $mapSkipped] = $autoDescriber->buildMapSettingsLenient(
+				$code,
+				$documentType,
+				$context,
+				$namesDescribedWithChildren,
+			);
 		}
 		catch (\Throwable)
 		{
@@ -268,7 +284,10 @@ class AiDescription extends \CBPRuntimeService
 		// mergeWithDropped() also returns names of map-only fields suppressed by G-opt (empty dynamic
 		// selects). These names must be included in skippedSettings so that AgentSettingNameValidator
 		// accepts them on round-trip and existing template values are not silently lost.
-		[$merged, $gOptDropped] = (new ActivityAiDescriptionMerger())->mergeWithDropped($mapSettings, $manual);
+		[$merged, $gOptDropped] = (new ActivityAiDescriptionMerger())->mergeWithDropped(
+			$this->withDescribedDynamicMaps($mapSettings, $manual),
+			$manual,
+		);
 		$mergedNames = [];
 		foreach ($merged as $mergedSetting)
 		{
@@ -324,6 +343,44 @@ class AiDescription extends \CBPRuntimeService
 		}
 
 		return $published;
+	}
+
+	private function withDescribedDynamicMaps(
+		SettingCollection $mapSettings,
+		SettingCollection $manual,
+	): SettingCollection
+	{
+		$settings = new SettingCollection();
+		foreach ($mapSettings as $setting)
+		{
+			$described = $setting->keyMode === SettingKeyMode::Dynamic
+				? $manual->findFirstByName($setting->name)
+				: null
+			;
+
+			$settings->add(
+				$described === null
+					? $setting
+					: new Setting(
+						name: $described->name,
+						description: $described->description,
+						type: $described->type,
+						required: $described->required,
+						multiple: $described->multiple,
+						options: $described->options,
+						children: $described->children ?? $setting->children,
+						defaultValue: $described->defaultValue,
+						allowSelection: $described->allowSelection,
+						category: $described->category,
+						keyMode: $described->keyMode ?? $setting->keyMode,
+						uniqueChildKey: $described->uniqueChildKey,
+						minimum: $described->minimum,
+						maximum: $described->maximum,
+					)
+			);
+		}
+
+		return $settings;
 	}
 
 	/**
@@ -462,6 +519,7 @@ class AiDescription extends \CBPRuntimeService
 					description: (string)($field['Name'] ?? ''),
 					type: $this->getSettingType($field, $documentType),
 					required: !empty($field['Required']),
+					multiple: \CBPHelper::getBool($field['Multiple'] ?? false),
 					options: $this->getOptions($field),
 				)
 			);
@@ -472,7 +530,12 @@ class AiDescription extends \CBPRuntimeService
 
 	protected function getOptions(array $field): ?SettingOptionCollection
 	{
-		if (empty($field['Options']) || ! is_array($field['Options']))
+		if (
+			empty($field['Options'])
+			|| ! is_array($field['Options'])
+			|| ($field['BaseType'] ?? null) === FieldType::BOOL
+			|| ($field['Type'] ?? null) === FieldType::BOOL
+		)
 		{
 			return null;
 		}
@@ -480,10 +543,15 @@ class AiDescription extends \CBPRuntimeService
 		$options = new SettingOptionCollection();
 		foreach ($field['Options'] as $key => $value)
 		{
+			if (!is_scalar($value))
+			{
+				continue;
+			}
+
 			$options->add(new SettingOption(id: (string)$key, name: (string)$value));
 		}
 
-		return $options;
+		return $options->count() > 0 ? $options : null;
 	}
 
 	private function getSettingType(array $field, array $documentType): SettingType|string

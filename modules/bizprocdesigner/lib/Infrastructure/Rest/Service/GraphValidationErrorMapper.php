@@ -38,10 +38,14 @@ final class GraphValidationErrorMapper
 		'allowedKeys',
 		'requiredKeys',
 		'allowedOutputs',
+		'suggestedReference',
+		'actionNamePaths',
+		'suggestedField',
 		'constraint',
 		'maxBytes',
 		'actualBytes',
 		'recommendedSelect',
+		'allowedValues',
 	];
 
 	/**

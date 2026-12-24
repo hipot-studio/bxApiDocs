@@ -144,40 +144,6 @@ final class OpenRecoveryBinding
 		}
 	}
 
-	public function confirmLegacyBinding(
-		ProtocolClientInterface $client,
-		string $expectedPlatformId,
-		string $expectedHostId,
-	): Result
-	{
-		if (!$client instanceof ProtocolClient || !$client->isTrustedTransport())
-		{
-			return $this->failure('open_recovery_untrusted_transport');
-		}
-		$identity = $this->connectionIdentity();
-		$response = $client->getWebhookSignatureStatus();
-		$status = $response->isSuccess() ? SignatureStatus::validate($response->getData()) : null;
-		if ($status === null || $status['platform_instance_id'] !== $expectedPlatformId
-			|| $status['host_id'] !== $expectedHostId || !($status['openRecovery']['enabled'] ?? false))
-		{
-			return $this->failure('open_authority_mismatch');
-		}
-		try
-		{
-			$repository = new SignaturePolicyRepository();
-			$repository->getCurrent() ?? $repository->bind($status);
-			$repository->recordOpenRecoveryStatus($status, $identity, true, $this->configuration);
-			\CEventLog::Add(['SEVERITY' => 'INFO', 'AUDIT_TYPE_ID' => 'DISK_VO_OPEN_LEGACY_BINDING',
-				'MODULE_ID' => 'disk', 'ITEM_ID' => $expectedHostId, 'DESCRIPTION' => 'Legacy open binding confirmed.']);
-
-			return (new Result())->setData(['confirmed' => true]);
-		}
-		catch (\Throwable)
-		{
-			return $this->failure('open_authority_mismatch');
-		}
-	}
-
 	public static function calculateConnectionIdentity(string $server, string $keyId): string
 	{
 		return hash('sha256', rtrim($server, '/') . "\0" . $keyId);
@@ -215,7 +181,6 @@ final class OpenRecoveryBinding
 			'available' => $this->isAvailable($row),
 			'platformId' => $row['PLATFORM_ID'], 'hostId' => $row['HOST_ID'],
 			'connectionRevision' => (int)$binding['connectionRevision'],
-			'legacyConfirmedRevision' => (int)$binding['legacyConfirmedRevision'],
 		]);
 	}
 

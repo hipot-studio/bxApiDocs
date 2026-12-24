@@ -51,10 +51,70 @@ class Permissions
 		return $this->isCrmInstalled && Container::getInstance()->getUserPermissions($userId)->exclusion()->canEditItems();
 	}
 
-	public function canDeleteActivity(?int $userId = null): bool
+	/**
+	 * Without an activity the answer is about activities in general, as it always was. For a given
+	 * activity, a CRM module released before the activity permissions facade is asked by the bindings of
+	 * the activity; without either way the activity is not deletable.
+	 */
+	public function canDeleteActivity(?int $userId = null, ?int $activityId = null): bool
 	{
-		return $this->isCrmInstalled
-			&& Container::getInstance()->getUserPermissions($userId)->entityType()->canDeleteItems(\CCrmOwnerType::Activity);
+		if (!$this->isCrmInstalled)
+		{
+			return false;
+		}
+
+		if ($activityId === null)
+		{
+			return Container::getInstance()->getUserPermissions($userId)->entityType()->canDeleteItems(
+				\CCrmOwnerType::Activity,
+			);
+		}
+
+		if ($activityId <= 0)
+		{
+			return false;
+		}
+
+		$userPermissions = $this->getUserPermissions($userId);
+		if (method_exists($userPermissions, 'activity'))
+		{
+			$activityPermissions = $userPermissions->activity();
+			if (method_exists($activityPermissions, 'canDelete'))
+			{
+				return $activityPermissions->canDelete($activityId);
+			}
+		}
+
+		return $this->canDeleteActivityByBindings($activityId, $userId);
+	}
+
+	protected function getUserPermissions(?int $userId): object
+	{
+		return Container::getInstance()->getUserPermissions($userId);
+	}
+
+	private function canDeleteActivityByBindings(int $activityId, ?int $userId): bool
+	{
+		if (
+			!method_exists(\CCrmActivity::class, 'GetByID')
+			|| !method_exists(\CCrmActivity::class, 'CheckItemDeletePermission')
+		)
+		{
+			return false;
+		}
+
+		$activity = \CCrmActivity::GetByID($activityId, false);
+		if (!is_array($activity))
+		{
+			return false;
+		}
+
+		$crmPermissions = $userId !== null
+			? \CCrmPerms::GetUserPermissions($userId)
+			: \CCrmPerms::GetCurrentUserPermissions()
+		;
+
+		return (bool)\CCrmActivity::CheckItemDeletePermission($activity, $crmPermissions);
 	}
 
 	public function __construct()

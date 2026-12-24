@@ -52,21 +52,17 @@ class DateHelper
 	{
 		try
 		{
-			$dateTime = new DateTime(
+			return new DateTime(
 				$date,
 				$format,
 			);
 		}
-		catch (ObjectException $e)
+		catch (ObjectException)
 		{
-			$dateTime = new DateTime(
+			return new DateTime(
 				null,
 				null,
 			);
-		}
-		finally
-		{
-			return $dateTime;
 		}
 	}
 

@@ -12,10 +12,15 @@ use Bitrix\Crm\Service\Container;
 class CompleteBasketFields implements EnricherContract
 {
 	private Item $entity;
+	private ?int $orderId;
 
-	public function __construct(Item $entity)
+	/**
+	 * @param int|null $orderId the order the payment goes to, 0 for a new one; the order of the entity when not given
+	 */
+	public function __construct(Item $entity, ?int $orderId = null)
 	{
 		$this->entity = $entity;
+		$this->orderId = $orderId;
 	}
 
 	public function enrich(array $rows): array
@@ -25,8 +30,9 @@ class CompleteBasketFields implements EnricherContract
 			$this->entity->getId()
 		);
 
-		$orderId = $this->getOrderId();
-		if (!is_null($orderId))
+		$orderId = $this->orderId ?? $this->getOrderId();
+		// A new order has nothing paid yet: every row of the entity is to pay.
+		if (!is_null($orderId) && $orderId > 0)
 		{
 			$order = Order::load($orderId);
 			if (!is_null($order))
@@ -47,7 +53,7 @@ class CompleteBasketFields implements EnricherContract
 				continue;
 			}
 
-			$row->source['QUANTITY'] = $payableItem['QUANTITY'];
+			$row->source->set('QUANTITY', $payableItem['QUANTITY']);
 
 			$originBasketCode = '';
 			if (mb_strpos((string)$payableItem['BASKET_CODE'], 'n') === false)

@@ -282,7 +282,20 @@ final class AccessRevocation
 				return new Result();
 			}
 			$version = SharedSessionScope::version($state);
-			if ($version === 1 && !$this->repository->isInCurrentNamespace($state))
+			$viewer = $version === 0 && (int)$state['SESSION_TYPE'] === DocumentSession::TYPE_VIEW
+				&& (SharedSessionScope::access($row)['context']['grantMode'] ?? null) === 'view';
+			if ($viewer)
+			{
+				$local = DocumentStateRepository::fetchForUpdate(DocumentSessionTable::query()->setSelect(['*'])
+					->where('ID', (int)$row['DOCUMENT_SESSION_ID']));
+				if ($local ? !SharedSessionScope::matchesViewBinding(DocumentSession::buildFromArray($local), $row)
+					: !$this->isBoundIsolatedView($state, $row))
+				{
+					return $this->failure('Invalid isolated viewing grant.');
+				}
+			}
+			if (($viewer && !$this->repository->isViewNamespaceCurrent($state))
+				|| ($version === 1 && !$this->repository->isInCurrentNamespace($state)))
 			{
 				return $this->failure('The editing grant belongs to a previous platform.');
 			}
@@ -291,7 +304,7 @@ final class AccessRevocation
 				return $this->failure('Unknown editing scope version.');
 			}
 			$canComplete = false;
-			if ($version === 1)
+			if ($version === 1 || $viewer)
 			{
 				if ((int)$row['ACCESS_REVOKE_STATE'] !== 1)
 				{
@@ -302,7 +315,7 @@ final class AccessRevocation
 				{
 					return $this->failure('Unknown revoke subject.');
 				}
-				if ($this->hasAbandonedSaveDebtLocked($state['HOST_DOC_KEY'], $subject))
+				if (!$viewer && $this->hasAbandonedSaveDebtLocked($state['HOST_DOC_KEY'], $subject))
 				{
 					$pendingRows = DocumentStateRepository::fetchAllForUpdate(PlatformSessionTable::query()
 						->setSelect(['ID'])->where('HOST_DOC_KEY', $state['HOST_DOC_KEY'])
@@ -339,7 +352,7 @@ final class AccessRevocation
 			}
 
 			return (new Result())->setData([
-				'subject' => $subject, 'version' => $version, 'canComplete' => $canComplete,
+				'subject' => $subject, 'confirmable' => $version === 1 || $viewer, 'canComplete' => $canComplete,
 			]);
 		}, deadline: $deadline);
 		if (!$prepared->isSuccess() || !isset($prepared->getData()['subject']))
@@ -347,13 +360,13 @@ final class AccessRevocation
 			return $prepared;
 		}
 		$subject = $prepared->getData()['subject'];
-		$version = $prepared->getData()['version'];
+		$confirmable = $prepared->getData()['confirmable'];
 		$canComplete = $prepared->getData()['canComplete'];
 		$requestStarted = hrtime(true) / 1e9;
 		try
 		{
 			$client = $this->protocolClient ?? ProtocolClientFactory::create();
-			$response = $version === 1 && $client instanceof RevokeDeadlineClientInterface
+			$response = $confirmable && $client instanceof RevokeDeadlineClientInterface
 				? $client->revokeGrant($key, $subject, $deadline, confirmationIfAvailable: true)
 				: $client->revokeGrant($key, $subject)
 			;
@@ -363,7 +376,7 @@ final class AccessRevocation
 			$response = $this->failure('The revoke outcome is unknown.');
 		}
 		$requestSeconds = hrtime(true) / 1e9 - $requestStarted;
-		if ($version === 0)
+		if (!$confirmable)
 		{
 			return $response;
 		}
@@ -371,7 +384,8 @@ final class AccessRevocation
 		$result = $this->repository->withLockedDocument($key, function (array $state) use (
 			$key, $subject, $response, $canComplete
 		): Result {
-			if (!$this->repository->isInCurrentNamespace($state))
+			if (SharedSessionScope::version($state) === 0 ? !$this->repository->isViewNamespaceCurrent($state)
+				: !$this->repository->isInCurrentNamespace($state))
 			{
 				return $this->failure('The editing grant belongs to a previous platform.');
 			}
@@ -410,6 +424,19 @@ final class AccessRevocation
 		return $result->setData($result->getData() + ['requestSeconds' => $requestSeconds]);
 	}
 
+	/** A known isolated placement identifies the subject for a defensive revoke. */
+	private function isBoundIsolatedView(array $state, array $row): bool
+	{
+		$access = SharedSessionScope::access($row);
+		return HostDocumentKey::isIsolatedViewState($state) && $row['STATUS'] === PlatformSessionTable::STATUS_ACTIVE
+			&& is_string($row['API_SESSION_ID']) && $row['API_SESSION_ID'] !== ''
+			&& is_string($row['OPEN_TOKEN']) && $row['OPEN_TOKEN'] !== ''
+			&& $access !== null && $access['actorUserId'] === null && ($access['context']['grantMode'] ?? null) === 'view'
+			&& ($access['context']['objectId'] ?? null) === (int)$state['OBJECT_ID']
+			&& ($access['context']['versionId'] ?? null) === (int)$state['VERSION_ID']
+			&& ($access['context']['key'] ?? null) === ((int)$state['VERSION_ID'] > 0 ? 'version' : 'overflow');
+	}
+
 	/** Pending revoke blocks new sends; the final request must follow settlement of previously issued sends. */
 	private function canCompleteSubjectLocked(string $hostDocKey, string $subject): bool
 	{
@@ -427,10 +454,15 @@ final class AccessRevocation
 			$session = $local ? DocumentSession::buildFromArray($local) : null;
 			if (!$session && $row['STATUS'] !== PlatformSessionTable::STATUS_PENDING)
 			{
-				// A completed open no longer needs a carrier to establish that its send settled.
+				// A bound placement proves one OPEN arrived. Only its carrier tracks other admitted sends.
+				if ((int)$row['ACCESS_REVOKE_STATE'] === 1
+					&& (SharedSessionScope::access($row)['context']['grantMode'] ?? null) === 'view')
+				{
+					return false;
+				}
 				continue;
 			}
-			if (!$session || !SharedSessionScope::matchesBinding($session, $row)
+			if (!$session || !SharedSessionScope::matchesGrantBinding($session, $row)
 				|| DocumentSessionManager::hasAbandonedSavePending($session))
 			{
 				return false;

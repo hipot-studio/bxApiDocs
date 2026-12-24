@@ -9,6 +9,7 @@ use Bitrix\AI\SharePrompt\Events\ShowForSelfAnalyticEvent;
 use Bitrix\AI\SharePrompt\Request\ChangeDeleteForCurrentUserRequest;
 use Bitrix\AI\SharePrompt\Service\OwnerService;
 use Bitrix\AI\Container;
+use Bitrix\AI\Integration\Ui\CopilotWestRenaming;
 use Bitrix\Main\HttpRequest;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -86,15 +87,23 @@ class ToggleIsDeletedAction extends BaseGridAction
 		$isDeleted = $rawFields['IS_DELETED'];
 		$promptCode = $rawFields['ID'];
 		$promptName = CUtil::JSEscape($rawFields['DATA']['NAME']);
+		$renaming = CopilotWestRenaming::getInstance();
+		$isRenamed = $renaming->isRenamed();
 
 		if ($isDeleted)
 		{
-			$text = Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_UNDO_DELETE');
+			$text = $isRenamed
+				? Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_UNDO_DELETE_WEST', $renaming->getNameReplace())
+				: Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_UNDO_DELETE')
+			;
 			$this->onclick = "BX.AI.SharePrompt.Library.Controller.handleClickOnUndoDeletePromptSwitcher(event, '$promptCode', '$promptName')";
 		}
 		else
 		{
-			$text = Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_DELETE');
+			$text = $isRenamed
+				? Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_DELETE_WEST', $renaming->getNameReplace())
+				: Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_DELETE')
+			;
 			$this->onclick = "BX.AI.SharePrompt.Library.Controller.handleClickOnDeletePromptSwitcher(event, '$promptCode', '$promptName')";
 		}
 

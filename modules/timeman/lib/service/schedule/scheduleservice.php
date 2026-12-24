@@ -306,7 +306,7 @@ class ScheduleService extends BaseService
 		return new Result();
 	}
 
-	private function updateShifts(Schedule $schedule, ScheduleForm $scheduleForm)
+	private function updateShifts(Schedule $schedule, ScheduleForm $scheduleForm): Result
 	{
 		$result = new Result();
 		$changedEndShifts = new ShiftCollection();

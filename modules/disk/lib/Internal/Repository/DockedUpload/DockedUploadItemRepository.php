@@ -147,17 +147,41 @@ class DockedUploadItemRepository
 	 * Removes every item of a queue with a single DELETE instead of one
 	 * round-trip per row. USER_ID isolation is the caller's responsibility
 	 * (the caller has already resolved the owned/expired queue).
+	 * With a cleanup time, returns whether cleanup may also remove the queue.
 	 */
-	public function deleteByQueue(int $queueId): void
+	public function deleteByQueue(int $queueId, ?DateTime $cleanupAt = null): bool
 	{
 		$connection = Application::getConnection();
 		$tableName = DockedUploadItemTable::getTableName();
+		$guard = '';
+		if ($cleanupAt !== null)
+		{
+			$queueTable = DockedUploadQueueTable::getTableName();
+			$now = $connection->getSqlHelper()->convertToDbDateTime($cleanupAt);
+			$guard = " AND NOT EXISTS (
+				SELECT 1 FROM {$queueTable} WHERE ID = {$queueId} AND NEXT_CLEANUP_AT >= {$now}
+			)";
+		}
 
 		try
 		{
 			$connection->queryExecute(
-				"DELETE FROM {$tableName} WHERE QUEUE_ID = {$queueId}",
+				"DELETE FROM {$tableName} WHERE QUEUE_ID = {$queueId}{$guard}",
 			);
+			if ($cleanupAt === null || $connection->getAffectedRowsCount() > 0)
+			{
+				return true;
+			}
+
+			// A zero-row delete can mean either a deferred cleanup or an empty queue.
+			return $connection->queryScalar("
+				SELECT 1 FROM {$queueTable}
+				WHERE ID = {$queueId} AND (
+					NEXT_CLEANUP_AT >= {$now} OR EXISTS (
+						SELECT 1 FROM {$tableName} WHERE QUEUE_ID = {$queueId}
+					)
+				)
+			") === null;
 		}
 		catch (Throwable $exception)
 		{

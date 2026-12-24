@@ -17,6 +17,8 @@ use Bitrix\Timeman\V2\Internal\Repository\RecordIntentStateRepository;
 use Bitrix\Timeman\V2\Internal\Repository\RecordRepository;
 use Bitrix\Timeman\V2\Internal\Repository\ScheduleRepository;
 use Bitrix\Timeman\V2\Internal\Repository\ShiftRepository;
+use Bitrix\Timeman\V2\Internal\Service\WorkdayStart\DayStart;
+use Bitrix\Timeman\V2\Internal\Service\WorkdayStart\DayStartResolver;
 
 /**
  * Resolves the welcome-box display state for a user (ALG-01): mode, periodKey, show window and the
@@ -31,11 +33,11 @@ class RecordIntentService
 	public const MODE_SMART = 'smart';
 	public const MODE_SHIFT = 'shift';
 
-	public const BASIS_HISTORY = 'history';
-	public const BASIS_SCHEDULE = 'schedule';
+	public const BASIS_HISTORY = DayStart::BASIS_HISTORY;
+	public const BASIS_SCHEDULE = DayStart::BASIS_SCHEDULE;
 	public const BASIS_SHIFT = 'shift';
-	public const BASIS_DATA_COLLECTION = 'dataCollection';
-	public const BASIS_DEFAULT = 'default';
+	public const BASIS_DATA_COLLECTION = DayStart::BASIS_DATA_COLLECTION;
+	public const BASIS_DEFAULT = DayStart::BASIS_DEFAULT;
 	public const BASIS_PERIOD = 'period';
 
 	public const MAX_SHOWS = 4;
@@ -44,28 +46,29 @@ class RecordIntentService
 	public const RETRY_INTERVAL_SECONDS = 3600;
 	public const SHIFT_LEAD_SECONDS = 1200;
 	public const HISTORY_LEAD_SECONDS = 1200;
-	public const DATA_COLLECTION_START = 18000; // 05:00
-	public const FALLBACK_START = 32400; // 09:00
-	public const HISTORY_DAYS = 14;
-	public const HISTORY_RANGE_PERCENT = 80;
-	public const DATA_COLLECTION_DAYS = 7;
-
-	private const SECONDS_PER_DAY = 86400;
+	public const DATA_COLLECTION_START = DayStartResolver::DATA_COLLECTION_START;
+	public const FALLBACK_START = DayStartResolver::FALLBACK_START;
+	public const HISTORY_DAYS = DayStartResolver::HISTORY_DAYS;
+	public const HISTORY_RANGE_PERCENT = DayStartResolver::HISTORY_RANGE_PERCENT;
+	public const DATA_COLLECTION_DAYS = DayStartResolver::DATA_COLLECTION_DAYS;
 
 	private readonly TimeHelper $timeHelper;
 	private readonly ScheduleProvider $legacyScheduleProvider;
+	private readonly DayStartResolver $dayStartResolver;
 
 	public function __construct(
 		private readonly RecordIntentStateRepository $stateRepository,
-		private readonly RecordRepository $recordRepository,
+		RecordRepository $recordRepository,
 		private readonly ScheduleRepository $scheduleRepository,
 		private readonly ShiftRepository $shiftRepository,
 		?ScheduleProvider $legacyScheduleProvider = null,
+		?DayStartResolver $dayStartResolver = null,
 	)
 	{
 		$this->timeHelper = TimeHelper::getInstance();
 		$this->legacyScheduleProvider = $legacyScheduleProvider
 			?? DependencyManager::getInstance()->getScheduleProvider();
+		$this->dayStartResolver = $dayStartResolver ?? new DayStartResolver($recordRepository);
 	}
 
 	/**
@@ -169,44 +172,21 @@ class RecordIntentService
 		$periodKey = 'D' . $this->localDate($nowUtc, $timeZone);
 		$periodEndAt = $this->startOfNextLocalDayUtc($nowUtc, $timeZone);
 
-		$historyRangeStart = $this->historyRangeStartSeconds($userId, $nowUtc);
-		$scheduleStartSeconds = $this->scheduleStartSeconds($legacySchedules);
-
-		// Set by the history branch itself: the choice of the target formula below stays bound to that source
-		// whatever the order of the sources.
-		$fromHistory = false;
-		if ($historyRangeStart !== null)
-		{
-			$mode = self::MODE_SMART;
-			$targetStartBasis = self::BASIS_HISTORY;
-			$fromHistory = true;
-			// Not earlier than the start of the current local day.
-			$startSeconds = max(0, $historyRangeStart - self::HISTORY_LEAD_SECONDS);
-		}
-		elseif ($scheduleStartSeconds !== null)
-		{
-			$mode = self::MODE_SMART;
-			$targetStartBasis = self::BASIS_SCHEDULE;
-			$startSeconds = $scheduleStartSeconds;
-		}
-		elseif ($nowUtc < (int)$state['FIRST_USE_AT'] + self::DATA_COLLECTION_DAYS * self::SECONDS_PER_DAY)
-		{
-			$mode = self::MODE_DATA_COLLECTION;
-			$targetStartBasis = self::BASIS_DATA_COLLECTION;
-			$startSeconds = self::DATA_COLLECTION_START;
-		}
-		else
-		{
-			$mode = self::MODE_SMART;
-			$targetStartBasis = self::BASIS_DEFAULT;
-			$startSeconds = self::FALLBACK_START;
-		}
-
-		// The history start is set on the wall clock of the current local day: on a DST transition day it
-		// neither slips into the previous day nor shifts by an hour.
-		$targetStartAt = $fromHistory
-			? $this->localDayTimeUtc($nowUtc, $timeZone, $startSeconds)
-			: $periodEndAt - self::SECONDS_PER_DAY + $startSeconds;
+		$dayStart = $this->dayStartResolver->resolve(
+			$userId,
+			$nowUtc,
+			(int)$state['FIRST_USE_AT'],
+			$legacySchedules,
+		);
+		$targetStartBasis = $dayStart->basis;
+		$mode = $dayStart->basis === DayStart::BASIS_DATA_COLLECTION ? self::MODE_DATA_COLLECTION : self::MODE_SMART;
+		// Only the history start opens the window ahead of time: the schedule start, 05:00 and 09:00 have no lead.
+		$targetStartAt = $this->dayStartResolver->toUtc(
+			$dayStart,
+			$nowUtc,
+			$timeZone,
+			$dayStart->basis === DayStart::BASIS_HISTORY ? self::HISTORY_LEAD_SECONDS : 0,
+		);
 
 		// Show window gate for the fixed working-day branch. For flextime/free schedules it stays true
 		// and the window is bounded only by the local day (behaviour unchanged).
@@ -428,74 +408,6 @@ class RecordIntentService
 			->buildRelevantShiftWithDate(new \DateTime('now', $this->timeHelper->getUserDateTimeZone($userId)));
 	}
 
-	/**
-	 * Start of the narrowest range of the time of day holding HISTORY_RANGE_PERCENT of the local starts of the
-	 * user's closed records over HISTORY_DAYS, so that rare early and late starts fall outside it. Of the ranges
-	 * of equal width the earlier one is taken. Null when there are no closed records in the window.
-	 */
-	private function historyRangeStartSeconds(int $userId, int $nowUtc): ?int
-	{
-		$fromTs = $nowUtc - self::HISTORY_DAYS * self::SECONDS_PER_DAY;
-		$rows = $this->recordRepository->getClosedStartTimestampsByUserAndRange($userId, $fromTs, $nowUtc);
-		if (empty($rows))
-		{
-			return null;
-		}
-
-		$startSeconds = [];
-		foreach ($rows as $row)
-		{
-			$startTs = (int)$row['RECORDED_START_TIMESTAMP'];
-			if ($startTs <= 0)
-			{
-				continue;
-			}
-			$startSeconds[] = $this->timeHelper->convertUtcTimestampToDaySeconds($startTs, (int)$row['START_OFFSET']);
-		}
-
-		if ($startSeconds === [])
-		{
-			return null;
-		}
-
-		// The rows come in chronological order, not by the time of day.
-		sort($startSeconds);
-
-		$count = count($startSeconds);
-		$rangeSize = (int)ceil($count * self::HISTORY_RANGE_PERCENT / 100);
-		$rangeStart = $startSeconds[0];
-		$rangeWidth = PHP_INT_MAX;
-		for ($first = 0; $first + $rangeSize <= $count; $first++)
-		{
-			$width = $startSeconds[$first + $rangeSize - 1] - $startSeconds[$first];
-			if ($width < $rangeWidth)
-			{
-				$rangeWidth = $width;
-				$rangeStart = $startSeconds[$first];
-			}
-		}
-
-		return $rangeStart;
-	}
-
-	/**
-	 * WORK_TIME_START of the first shift of the user's first non-flextime schedule (local day seconds),
-	 * or null when no active shift is available.
-	 */
-	private function scheduleStartSeconds(LegacyScheduleCollection $legacySchedules): ?int
-	{
-		foreach ($legacySchedules as $schedule)
-		{
-			$shifts = $schedule->obtainActiveShifts();
-			foreach ($shifts as $shift)
-			{
-				return (int)$shift->getWorkTimeStart();
-			}
-		}
-
-		return null;
-	}
-
 	private function findFixedSchedule(LegacyScheduleCollection $legacySchedules): ?LegacySchedule
 	{
 		foreach ($legacySchedules as $schedule)
@@ -558,19 +470,5 @@ class RecordIntentService
 			->setTime(0, 0, 0)
 			->modify('+1 day')
 			->getTimestamp();
-	}
-
-	/**
-	 * UTC timestamp of the wall-clock time $daySeconds on the local day containing $nowUtc. $daySeconds is
-	 * the time of day in seconds (H * 3600 + M * 60 + S), not the time elapsed since midnight: it is set on
-	 * the clock of the user's real IANA zone, so it stays the same wall-clock time on a DST transition day
-	 * (the local day may be 23h or 25h, not a fixed 24h).
-	 */
-	private function localDayTimeUtc(int $nowUtc, \DateTimeZone $timeZone, int $daySeconds): int
-	{
-		$localDateTime = (new \DateTime('@' . $nowUtc))->setTimezone($timeZone);
-		$this->timeHelper->setTimeFromSeconds($localDateTime, $daySeconds);
-
-		return $localDateTime->getTimestamp();
 	}
 }

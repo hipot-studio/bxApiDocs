@@ -14,7 +14,7 @@ use Bitrix\CrmMobile\Kanban\Entity;
 
 class GetListAction extends Action
 {
-	public function run(string $entityType, PageNavigation $pageNavigation, array $extra = [])
+	public function run(string $entityType, PageNavigation $pageNavigation, array $extra = []): array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -78,8 +78,8 @@ class GetListAction extends Action
 		}
 		else
 		{
-			$defaultCategory = Container::getInstance()->getFactory($entityTypeId)->getDefaultCategory();
-			$categoryId = ($defaultCategory ? $defaultCategory->getId() : 0);
+			$defaultCategory = Container::getInstance()->getFactory($entityTypeId)?->getDefaultCategory();
+			$categoryId = ($defaultCategory?->getId() ?? 0);
 		}
 
 		$userPermissions = Container::getInstance()->getUserPermissions();

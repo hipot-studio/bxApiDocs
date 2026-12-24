@@ -57,7 +57,7 @@ class DepartmentSectionHandler
 	{
 		try
 		{
-			$structureIblockId = (int)Option::get('intranet', 'iblock_structure', 0);
+			$structureIblockId = (int)Option::get('intranet', 'iblock_structure', '0');
 			if ($structureIblockId > 0 && (int)($section['IBLOCK_ID'] ?? 0) === $structureIblockId)
 			{
 				(new StructureGeneration())->reset();

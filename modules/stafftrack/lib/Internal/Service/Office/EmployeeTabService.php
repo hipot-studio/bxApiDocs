@@ -2,13 +2,22 @@
 
 namespace Bitrix\StaffTrack\Internal\Service\Office;
 
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\OfficeDepartmentReader;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\StructureViewAccess;
 use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Item;
 
+/**
+ * Tabs of the departments of an office and pages of a tab. The staff of the office never comes to PHP
+ * whole: the departments are an aggregate over the staff subquery, a department page is a keyset page
+ * of the structure, and the root page is a keyset page of the staff with a membership condition.
+ */
 class EmployeeTabService
 {
+	private const USER_ID_FIELD = 'USER_ID';
+
 	private OfficeDepartmentReader $departmentReader;
 	private ?DepartmentTitleComparator $comparator;
 	private OfficeEmployeeRepository $repository;
@@ -32,34 +41,54 @@ class EmployeeTabService
 
 	public function buildTabs(int $officeId, int $viewerId): ?Item\OfficeEmployeeTabs
 	{
+		$layout = $this->layOutTabs($officeId, $viewerId);
+		if ($layout === null)
+		{
+			return null;
+		}
+
+		return $layout->toTabs($this->buildEmployees($officeId, $layout->firstPageUserIds));
+	}
+
+	/**
+	 * The tabs and the identifiers of the first page of the first tab, without building the employees.
+	 * Null is the flat mode: no right to the structure, no structure, no tab or a failure of the structure.
+	 */
+	public function layOutTabs(int $officeId, int $viewerId): ?EmployeeTabsLayout
+	{
 		if (!$this->canViewStructure($viewerId))
 		{
 			return null;
 		}
 
-		$layout = $this->layOut($officeId, $viewerId);
-		if ($layout === null || $layout === [])
+		try
+		{
+			$rootId = $this->departmentReader->getRootDepartmentId();
+			if ($rootId === null)
+			{
+				return null;
+			}
+
+			$items = $this->buildItems($officeId, $viewerId, $rootId);
+			if ($items === [])
+			{
+				return null;
+			}
+
+			$firstDepartmentId = $items[0]->departmentId;
+			$page = $this->readTabPageUserIds($officeId, $firstDepartmentId, $rootId, 0);
+		}
+		catch (\Throwable)
 		{
 			return null;
 		}
 
-		$items = [];
-		foreach ($layout as $departmentId => $tab)
-		{
-			$items[] = new Item\OfficeEmployeeTab(departmentId: $departmentId, title: $tab['title']);
-		}
-
-		$firstDepartmentId = $items[0]->departmentId;
-		$page = $this->slicePage($officeId, $layout[$firstDepartmentId]['userIds'], 0);
-
-		return new Item\OfficeEmployeeTabs(
+		return new EmployeeTabsLayout(
 			items: $items,
-			firstPage: new Item\OfficeEmployeeTabPage(
-				departmentId: $firstDepartmentId,
-				employees: $page['employees'],
-				nextAfterUserId: $page['nextAfterUserId'],
-				hasMore: $page['hasMore'],
-			),
+			firstDepartmentId: $firstDepartmentId,
+			firstPageUserIds: $page['userIds'],
+			nextAfterUserId: $page['nextAfterUserId'],
+			hasMore: $page['hasMore'],
 		);
 	}
 
@@ -68,18 +97,36 @@ class EmployeeTabService
 	 */
 	public function getTabPage(int $officeId, int $departmentId, int $afterUserId = 0, int $viewerId = 0): array
 	{
-		if (!$this->canViewStructure($viewerId))
+		if (!$this->canViewStructure($viewerId) || $departmentId <= 0)
 		{
 			return $this->emptyPage($afterUserId);
 		}
 
-		$userIds = $this->getDepartmentUserIds($officeId, $departmentId);
-		if ($userIds === [])
+		try
+		{
+			$rootId = $this->departmentReader->getRootDepartmentId();
+			if ($rootId === null)
+			{
+				return $this->emptyPage($afterUserId);
+			}
+
+			$page = $this->readTabPageUserIds($officeId, $departmentId, $rootId, $afterUserId);
+		}
+		catch (\Throwable)
 		{
 			return $this->emptyPage($afterUserId);
 		}
 
-		return $this->slicePage($officeId, $userIds, $afterUserId);
+		if ($page['userIds'] === [])
+		{
+			return $this->emptyPage($afterUserId);
+		}
+
+		return [
+			'employees' => $this->buildEmployees($officeId, $page['userIds']),
+			'nextAfterUserId' => $page['nextAfterUserId'],
+			'hasMore' => $page['hasMore'],
+		];
 	}
 
 	private function canViewStructure(int $viewerId): bool
@@ -100,180 +147,124 @@ class EmployeeTabService
 	}
 
 	/**
-	 * @return int[]
+	 * @return Item\OfficeEmployeeTab[] the viewer's departments first, then by title, then by id
 	 */
-	private function getDepartmentUserIds(int $officeId, int $departmentId): array
+	private function buildItems(int $officeId, int $viewerId, int $rootId): array
 	{
-		if ($departmentId <= 0)
+		$departmentIds = $this->departmentReader->getDepartmentIdsWithMembers(
+			$this->repository->getWorkingUserIdsQuery($officeId),
+		);
+		if (!in_array($rootId, $departmentIds, true) && $this->hasStaffWithoutDepartment($officeId))
+		{
+			$departmentIds[] = $rootId;
+		}
+
+		if ($departmentIds === [])
 		{
 			return [];
 		}
 
-		$staff = $this->repository->getWorkingUserIds($officeId);
-		if ($staff === [])
+		$titles = $this->departmentReader->getDepartmentTitles($departmentIds);
+		$viewerDepartmentIds = $viewerId > 0
+			? array_flip($this->departmentReader->getDepartmentIdsByUserIds([$viewerId])[$viewerId] ?? [])
+			: []
+		;
+
+		$tabs = [];
+		foreach ($departmentIds as $departmentId)
 		{
-			return [];
-		}
-
-		try
-		{
-			$rootId = $this->departmentReader->getRootDepartmentId();
-			if ($rootId === null)
+			if (isset($titles[$departmentId]))
 			{
-				return [];
-			}
-
-			if ($departmentId === $rootId)
-			{
-				$membership = $this->departmentReader->getDepartmentIdsByUserIds($staff);
-				$userIds = $this->groupByDepartment($staff, $membership, $rootId)[$rootId] ?? [];
-			}
-			else
-			{
-				$membership = $this->departmentReader
-					->withinDepartments([$departmentId])
-					->getDepartmentIdsByUserIds($staff)
-				;
-				$userIds = $this->pickDepartmentMembers($staff, $membership, $departmentId);
-			}
-		}
-		catch (\Throwable)
-		{
-			return [];
-		}
-
-		sort($userIds);
-
-		return $userIds;
-	}
-
-	/**
-	 * @param int[] $staff
-	 * @param array<int, int[]> $membership
-	 * @return int[]
-	 */
-	private function pickDepartmentMembers(array $staff, array $membership, int $departmentId): array
-	{
-		$userIds = [];
-		foreach ($staff as $userId)
-		{
-			if (in_array($departmentId, $membership[$userId] ?? [], true))
-			{
-				$userIds[$userId] = $userId;
+				$tabs[$departmentId] = [
+					'title' => $titles[$departmentId],
+					'isMine' => isset($viewerDepartmentIds[$departmentId]),
+				];
 			}
 		}
 
-		return array_values($userIds);
-	}
-
-	/**
-	 * @return array<int, array{title: string, userIds: int[]}>|null
-	 */
-	private function layOut(int $officeId, int $viewerId): ?array
-	{
-		$staff = $this->repository->getWorkingUserIds($officeId);
-		if ($staff === [])
-		{
-			return null;
-		}
-
-		try
-		{
-			$askedUserIds = $viewerId > 0 ? array_values(array_unique([...$staff, $viewerId])) : $staff;
-			$membership = $this->departmentReader->getDepartmentIdsByUserIds($askedUserIds);
-			$rootId = $this->departmentReader->getRootDepartmentId();
-			if ($rootId === null)
-			{
-				return null;
-			}
-
-			$userIdsByDepartment = $this->groupByDepartment($staff, $membership, $rootId);
-			$titles = $this->departmentReader->getDepartmentTitles(array_keys($userIdsByDepartment));
-		}
-		catch (\Throwable)
-		{
-			return null;
-		}
-
-		$viewerDepartmentIds = array_flip($viewerId > 0 ? $membership[$viewerId] ?? [] : []);
-
-		$layout = [];
-		foreach ($userIdsByDepartment as $departmentId => $userIds)
-		{
-			if (!isset($titles[$departmentId]))
-			{
-				continue;
-			}
-
-			sort($userIds);
-			$layout[$departmentId] = [
-				'title' => $titles[$departmentId],
-				'userIds' => $userIds,
-				'isMine' => isset($viewerDepartmentIds[$departmentId]),
-			];
-		}
-
-		uksort($layout, function (int $left, int $right) use ($layout): int {
-			return ($layout[$right]['isMine'] <=> $layout[$left]['isMine'])
-				?: $this->getComparator()->compare($layout[$left]['title'], $layout[$right]['title'])
+		uksort($tabs, function (int $left, int $right) use ($tabs): int {
+			return ($tabs[$right]['isMine'] <=> $tabs[$left]['isMine'])
+				?: $this->getComparator()->compare($tabs[$left]['title'], $tabs[$right]['title'])
 				?: $left <=> $right
 			;
 		});
 
-		return array_map(
-			static fn (array $tab): array => ['title' => $tab['title'], 'userIds' => $tab['userIds']],
-			$layout,
+		$items = [];
+		foreach ($tabs as $departmentId => $tab)
+		{
+			$items[] = new Item\OfficeEmployeeTab(departmentId: $departmentId, title: $tab['title']);
+		}
+
+		return $items;
+	}
+
+	private function hasStaffWithoutDepartment(int $officeId): bool
+	{
+		$page = $this->repository->getWorkingUserIdsPageWhere(
+			$officeId,
+			fn (Query $query): ConditionTree => $this->departmentReader->getNoDepartmentCondition(
+				$query,
+				self::USER_ID_FIELD,
+			),
+			0,
+			1,
 		);
+
+		return $page['userIds'] !== [];
+	}
+
+	/**
+	 * The root tab holds the direct members of the root and the staff without any department; any other
+	 * tab holds the direct members of its department.
+	 *
+	 * @return array{userIds: int[], nextAfterUserId: int, hasMore: bool}
+	 */
+	private function readTabPageUserIds(int $officeId, int $departmentId, int $rootId, int $afterUserId): array
+	{
+		if ($departmentId === $rootId)
+		{
+			return $this->repository->getWorkingUserIdsPageWhere(
+				$officeId,
+				fn (Query $query): ConditionTree => $this->departmentReader->getRootTabCondition(
+					$query,
+					self::USER_ID_FIELD,
+				),
+				$afterUserId,
+				EmployeeService::PAGE_SIZE,
+			);
+		}
+
+		$userIds = $this->departmentReader->getDepartmentMemberIdsPage(
+			$this->repository->getWorkingUserIdsQuery($officeId),
+			$departmentId,
+			$afterUserId,
+			EmployeeService::PAGE_SIZE + 1,
+		);
+		$pageUserIds = array_slice($userIds, 0, EmployeeService::PAGE_SIZE);
+
+		return [
+			'userIds' => $pageUserIds,
+			'nextAfterUserId' => $pageUserIds === [] ? $afterUserId : $pageUserIds[array_key_last($pageUserIds)],
+			'hasMore' => count($userIds) > EmployeeService::PAGE_SIZE,
+		];
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	private function buildEmployees(int $officeId, array $userIds): Item\Collection\OfficeEmployeeCollection
+	{
+		if ($userIds === [])
+		{
+			return new Item\Collection\OfficeEmployeeCollection([]);
+		}
+
+		return $this->employeeService->buildPage($officeId, $userIds);
 	}
 
 	private function getComparator(): DepartmentTitleComparator
 	{
 		return $this->comparator ??= DepartmentTitleComparatorFactory::create();
-	}
-
-	/**
-	 * @param int[] $staff
-	 * @param array<int, int[]> $membership
-	 * @return array<int, int[]>
-	 */
-	private function groupByDepartment(array $staff, array $membership, int $rootId): array
-	{
-		$userIdsByDepartment = [];
-		foreach ($staff as $userId)
-		{
-			$departmentIds = $membership[$userId] ?? [];
-			if ($departmentIds === [])
-			{
-				$departmentIds = [$rootId];
-			}
-
-			foreach ($departmentIds as $departmentId)
-			{
-				$userIdsByDepartment[(int)$departmentId][$userId] = $userId;
-			}
-		}
-
-		return array_map('array_values', $userIdsByDepartment);
-	}
-
-	/**
-	 * @param int[] $userIds
-	 * @return array{employees: Item\Collection\OfficeEmployeeCollection, nextAfterUserId: int, hasMore: bool}
-	 */
-	private function slicePage(int $officeId, array $userIds, int $afterUserId): array
-	{
-		$rest = array_values(array_filter($userIds, static fn (int $userId): bool => $userId > $afterUserId));
-		$pageUserIds = array_slice($rest, 0, EmployeeService::PAGE_SIZE);
-		if ($pageUserIds === [])
-		{
-			return $this->emptyPage($afterUserId);
-		}
-
-		return [
-			'employees' => $this->employeeService->buildPage($officeId, $pageUserIds),
-			'nextAfterUserId' => $pageUserIds[array_key_last($pageUserIds)],
-			'hasMore' => count($rest) > EmployeeService::PAGE_SIZE,
-		];
 	}
 
 	/**

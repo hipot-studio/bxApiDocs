@@ -88,6 +88,7 @@ class AddressQueueRepository
 			}
 
 			$connection->queryExecute(
+				// @phpstan-ignore argument.type, argument.type (getInsertIgnore() PHPDoc types the sql as integer)
 				$sqlHelper->getInsertIgnore($table, $columns, ' VALUES ' . implode(', ', $values)),
 			);
 
@@ -231,7 +232,7 @@ class AddressQueueRepository
 	 * @param array<int, array{userId: int, pointDate: int}> $pointsByCheckInId checkInId => point
 	 * @param int $deadline unix time the walk must stop at; zero leaves it unbounded
 	 * @return array{
-	 *     coords: array<int, array{LATITUDE: ?string, LONGITUDE: ?string}>,
+	 *     coords: array<int, array{LATITUDE: mixed, LONGITUDE: mixed}>,
 	 *     undecided: array<int, true>,
 	 *     stoppedBy: ?string
 	 * } `stoppedBy` names what cut the walk short, STOPPED_BY_*, and is null when nothing did
@@ -305,7 +306,7 @@ class AddressQueueRepository
 	 * @param array<int, array{userId: int, pointDate: int}> $missing checkInId => point
 	 * @param int $deadline unix time the walk must stop at; zero leaves it unbounded
 	 * @return array{
-	 *     resolved: array<int, array{LATITUDE: ?string, LONGITUDE: ?string}>,
+	 *     resolved: array<int, array{LATITUDE: mixed, LONGITUDE: mixed}>,
 	 *     undecided: array<int, true>,
 	 *     stoppedBy: ?string
 	 * }
@@ -477,7 +478,7 @@ class AddressQueueRepository
 	 * not become a day to read. The cut repeats the condition the per-employee query carried, so the days
 	 * of an employee are the same days as before, in the same order.
 	 *
-	 * @param array<int, array<int, int>> $datesByUser userId => (checkInId => point date)
+	 * @param array<int, non-empty-array<int, int>> $datesByUser userId => (checkInId => point date)
 	 * @return array<int, array<int, array{0: int, 1: int}>> userId => (dayId => window start and end)
 	 */
 	private static function dayWindowsOfUsers(array $datesByUser): array
@@ -559,7 +560,7 @@ class AddressQueueRepository
 	 * them.
 	 *
 	 * @param array<int, int> $needed checkInId => point date
-	 * @param array<int, array{LATITUDE: ?string, LONGITUDE: ?string}> $resolved
+	 * @param array<int, array{LATITUDE: mixed, LONGITUDE: mixed}> $resolved
 	 */
 	private static function takeCoordsFromDay(string $geoDataJson, array $needed, array &$resolved): void
 	{

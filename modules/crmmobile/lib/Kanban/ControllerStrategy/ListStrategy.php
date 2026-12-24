@@ -12,6 +12,8 @@ use Bitrix\Crm\Field\Collection;
 use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\Filter\ClientDataProvider;
 use Bitrix\Crm\Filter\ClientUserFieldDataProvider;
+use Bitrix\Crm\Filter\CompanySettings;
+use Bitrix\Crm\Filter\ContactSettings;
 use Bitrix\Crm\Filter\FactoryOptionable;
 use Bitrix\Crm\Filter\Preset\Company;
 use Bitrix\Crm\Filter\Preset\Contact;
@@ -21,6 +23,7 @@ use Bitrix\Crm\Multifield;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Display;
 use Bitrix\Crm\Service\Display\Field;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\CrmMobile\Filter\NumberFields;
 use Bitrix\CrmMobile\Kanban\Client;
 use Bitrix\Main\DB\SqlExpression;
@@ -57,6 +60,11 @@ final class ListStrategy extends Base
 	public function deleteItem(int $id, array $params = []): Result
 	{
 		$factory = Container::getInstance()->getFactory($this->getEntityTypeId());
+		if (!$factory)
+		{
+			return new Result();
+		}
+
 		$item = $factory->getItem($id);
 		if (!$item)
 		{
@@ -187,6 +195,17 @@ final class ListStrategy extends Base
 		$dataProvider = new Client\ListDataProvider($clientEntityTypeId);
 		$dataProvider->setGridId($this->getGridId());
 
+		$entityTypeId = $this->getEntityTypeId();
+		if (EntityType::isValid($entityTypeId))
+		{
+			$categoryId = $this->getCategoryIdOfTheSelection();
+			$dataProvider->setOwner(
+				EntityType::fromId($entityTypeId),
+				$categoryId === null ? null : [$categoryId],
+				Container::getInstance()->getContext()->getUserId(),
+			);
+		}
+
 		return $dataProvider;
 	}
 
@@ -221,8 +240,11 @@ final class ListStrategy extends Base
 
 		if ($this->usesStoredFilter($presetId))
 		{
-			// read only: the pointer already names the filter the list is under, nothing to write
-			return $this->readStoredFilter($this->getFilterOptions(), $filter);
+			// read only: the pointer already names the filter the list is under, nothing to write. The
+			// preset it names may have been saved before a field was closed, so it is cut like any other
+			return $this->getUnavailableFieldFilter()->sanitizeFilter(
+				$this->readStoredFilter($this->getFilterOptions(), $filter)
+			);
 		}
 
 		if ($presetId !== '')
@@ -237,7 +259,8 @@ final class ListStrategy extends Base
 			$filter = array_merge($params, $filter);
 		}
 
-		return $filter;
+		// A preset saved before a field was closed still carries its condition in the options.
+		return $this->getUnavailableFieldFilter()->sanitizeFilter($filter);
 	}
 
 	protected function setFilterPreset(string $presetId, Options $filterOptions): void
@@ -291,13 +314,10 @@ final class ListStrategy extends Base
 		}
 		else
 		{
-			$params['filter'] = $this->getFilterParams();
+			$params['filter'] = $this->getUnavailableFieldFilter()->sanitizeFilter($this->getFilterParams());
 		}
 
-		if (empty($params['order']))
-		{
-			$params['order'] = ['ID' => 'DESC'];
-		}
+		$params['order'] = ['ID' => 'DESC'];
 
 		return $params;
 	}
@@ -388,7 +408,7 @@ final class ListStrategy extends Base
 		$compactFieldsNames = $this->resolveCompactShowedFields();
 		if ($compactFieldsNames !== null)
 		{
-			return $compactFieldsNames;
+			return $this->withoutHiddenColumns($compactFieldsNames);
 		}
 
 		$options = $this->getCurrentOptions();
@@ -398,6 +418,11 @@ final class ListStrategy extends Base
 			$visibleFieldsNames = [];
 			foreach ($fieldsCollection as $field)
 			{
+				if ($field === null)
+				{
+					continue;
+				}
+
 				$showUserFieldInList = ($field->isUserField() && $field->getUserField()['SHOW_IN_LIST'] === 'Y');
 				if (
 					$showUserFieldInList
@@ -415,7 +440,24 @@ final class ListStrategy extends Base
 
 		$this->addFieldAliases($visibleFieldsNames);
 
-		return $visibleFieldsNames;
+		return $this->withoutHiddenColumns($visibleFieldsNames);
+	}
+
+	/**
+	 * Saved columns come from the settings of the desktop grid and may name a field closed to the reader
+	 * after they were saved; the compact set is fixed by the product and may name one too.
+	 */
+	private function withoutHiddenColumns(array $fieldNames): array
+	{
+		$filter = $this->getUnavailableFieldFilter();
+		if (!$filter->isActive())
+		{
+			return $fieldNames;
+		}
+
+		$hidden = array_fill_keys([...$filter->hiddenColumnNames(), ...$filter->hiddenFieldNames()], true);
+
+		return array_filter($fieldNames, static fn ($fieldName): bool => !isset($hidden[trim((string)$fieldName)]));
 	}
 
 	protected function getCurrentOptions(): array
@@ -435,10 +477,8 @@ final class ListStrategy extends Base
 
 	protected function getGridOptions(): \Bitrix\Main\Grid\Options
 	{
-		if (!($this->gridOptions instanceof Options))
-		{
-			$this->gridOptions = new \Bitrix\Main\Grid\Options($this->getGridId(), $this->getFilterPresets());
-		}
+		// Built anew on every call, as the check of the cache never matched
+		$this->gridOptions = new \Bitrix\Main\Grid\Options($this->getGridId(), $this->getFilterPresets());
 
 		return $this->gridOptions;
 	}
@@ -487,10 +527,35 @@ final class ListStrategy extends Base
 			$clientProvider->prepareSelect($displayedFieldNames);
 		}
 
-		return array_unique([
+		$selectFields = array_unique([
 			...$displayedFieldNames,
 			...$this->getDefaultSelectFieldNames(),
 		]);
+
+		return $this->withoutHiddenSelectFields($selectFields);
+	}
+
+	/**
+	 * The default select names multifields and other fields past the settings of the columns, and it
+	 * spells some of them the way the entity does, so both spellings of a closed field are dropped.
+	 */
+	private function withoutHiddenSelectFields(array $selectFields): array
+	{
+		$filter = $this->getUnavailableFieldFilter();
+		if (!$filter->isActive())
+		{
+			return $selectFields;
+		}
+
+		$factory = $this->getFactory($this->getEntityTypeId());
+		$hidden = [];
+		foreach ($filter->hiddenFieldNames() as $fieldName)
+		{
+			$hidden[$fieldName] = true;
+			$hidden[$factory->getEntityFieldNameByMap($fieldName)] = true;
+		}
+
+		return array_filter($selectFields, static fn ($fieldName): bool => !isset($hidden[$fieldName]));
 	}
 
 	protected function getDefaultSelectFieldNames(): array
@@ -523,6 +588,27 @@ final class ListStrategy extends Base
 			];
 		}
 
+		if ($this->isMultifieldsCapable())
+		{
+			// the block of communications does not depend on the columns and the view of the list
+			$factory = $this->getFactory($this->getEntityTypeId());
+			$fieldNames = ['TITLE', Item::FIELD_NAME_FM];
+			// the columns of the links exist in the table of every type, the client switches of the type tell
+			$linkFields = [
+				Item::FIELD_NAME_CONTACT_ID => $factory->isClientContactEnabled(),
+				Item::FIELD_NAME_COMPANY_ID => $factory->isClientCompanyEnabled(),
+			];
+			foreach ($linkFields as $fieldName => $isClientEnabled)
+			{
+				if ($isClientEnabled && $factory->isFieldExists($fieldName))
+				{
+					$fieldNames[] = $fieldName;
+				}
+			}
+
+			return $fieldNames;
+		}
+
 		return [
 			'TITLE',
 		];
@@ -534,7 +620,9 @@ final class ListStrategy extends Base
 		// the provider of the list reads that field as the text one the CRM filter calls it
 		[$filter, $requestFilter] = NumberFields::conditionsAndRest($parameters['filter'] ?? []);
 		$filterFields = $this->getFilterFieldsArray();
+		// @phpstan-ignore method.notFound (every crm data provider of a list declares it, the factory types the base)
 		$this->getProvider()->prepareListFilter($filter, $requestFilter);
+		// @phpstan-ignore method.notFound (every crm data provider of a list declares it, the factory types the base)
 		$this->getUfProvider()->prepareListFilter($filter, $filterFields, $requestFilter);
 		$this->prepareActivityFilter($filter);
 		$this->prepareEntityTypeFilter($filter);
@@ -554,7 +642,7 @@ final class ListStrategy extends Base
 		return $entityFilter->getFieldArrays();
 	}
 
-	protected function prepareActivityFilter(&$filter): void
+	protected function prepareActivityFilter(array &$filter): void
 	{
 		if (isset($filter['=ACTIVITY_COUNTER']))
 		{
@@ -645,17 +733,22 @@ final class ListStrategy extends Base
 		if (
 			$this->getEntityTypeId() === \CCrmOwnerType::Company
 			|| $this->getEntityTypeId() === \CCrmOwnerType::Contact
+			|| $this->isMultifieldsCapable()
 		)
 		{
-			return array_merge(
+			$data = array_merge(
 				$item->getData(),
 				[
 					'FM' => $item->getFm(),
 				]
 			);
 		}
+		else
+		{
+			$data = $item->getData();
+		}
 
-		return $item->getData();
+		return $this->getUnavailableFieldFilter()->filterItemData($data);
 	}
 
 	protected function appendRelatedEntitiesValues(array &$items): void
@@ -663,6 +756,13 @@ final class ListStrategy extends Base
 		foreach ($this->getClientProviders() as $clientProvider)
 		{
 			$clientProvider->appendResult($items);
+		}
+
+		if ($this->isMultifieldsCapable())
+		{
+			$this->appendMultifieldsClient($items);
+
+			return;
 		}
 
 		if ($this->entityTypeId !== \CCrmOwnerType::Company && $this->entityTypeId !== \CCrmOwnerType::Contact)
@@ -677,8 +777,15 @@ final class ListStrategy extends Base
 			$companyIds = array_column($items, 'ID');
 			$bindingsByCompany = ContactCompanyTable::getBulkCompanyBindings($companyIds);
 
+			$unavailableFieldFilter = $this->getUnavailableFieldFilter();
 			foreach ($items as $item)
 			{
+				// The contacts of a company are the value of its binding, closed or open by the category of the row.
+				if ($unavailableFieldFilter->isHiddenInItem(Item::FIELD_NAME_CONTACT_IDS, $item))
+				{
+					continue;
+				}
+
 				foreach ($bindingsByCompany[$item['ID']] ?? [] as $binding)
 				{
 					$companyIdsMap[(int)$binding['CONTACT_ID']] = $item['ID'];
@@ -730,6 +837,117 @@ final class ListStrategy extends Base
 		unset($item);
 	}
 
+	private function isMultifieldsCapable(): bool
+	{
+		$entityTypeId = $this->getEntityTypeId();
+
+		return \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			&& (Container::getInstance()->getFactory($entityTypeId)?->isMultiFieldsEnabled() ?? false);
+	}
+
+	private function appendMultifieldsClient(array &$items): void
+	{
+		$clientFields = [
+			\CCrmOwnerType::Contact => Item::FIELD_NAME_CONTACT_ID,
+			\CCrmOwnerType::Company => Item::FIELD_NAME_COMPANY_ID,
+		];
+
+		$clients = [];
+		foreach ($clientFields as $clientTypeId => $fieldName)
+		{
+			$ids = array_unique(array_filter(array_map(
+				static fn (array $item): int => (int)($item[$fieldName] ?? 0),
+				$items,
+			)));
+			$clients[$clientTypeId] = $this->getAccessibleClients(array_values($ids), $clientTypeId);
+		}
+
+		$entityTypeId = $this->getEntityTypeId();
+		$ownType = mb_strtolower(\CCrmOwnerType::ResolveName($entityTypeId));
+		foreach ($items as &$item)
+		{
+			$client = $this->getMultifieldsInfo($entityTypeId, $item, $ownType, (string)($item['TITLE'] ?? ''));
+			foreach ($clientFields as $clientTypeId => $fieldName)
+			{
+				$clientData = $clients[$clientTypeId][(int)($item[$fieldName] ?? 0)] ?? null;
+				if ($clientData === null)
+				{
+					continue;
+				}
+
+				$clientInfo = $this->getMultifieldsInfo(
+					$clientTypeId,
+					$clientData,
+					\CCrmOwnerType::ResolveName($clientTypeId),
+					$clientData['TITLE'],
+				);
+				foreach ($clientInfo as &$blocks)
+				{
+					foreach ($blocks as &$block)
+					{
+						$block['hidden'] = false;
+						$block['hiddenInKanbanFields'] = true;
+					}
+					unset($block);
+				}
+				unset($blocks);
+
+				$client = array_merge($client, $clientInfo);
+			}
+
+			if ($client !== [])
+			{
+				$item['client'] = $client;
+			}
+		}
+		unset($item);
+	}
+
+	private function getMultifieldsInfo(int $ownerTypeId, array $ownerData, string $type, string $title): array
+	{
+		$multifields = new Multifield\Collection();
+		foreach ($ownerData['FM'] ?? [] as $value)
+		{
+			if ($value->getTypeId() !== Multifield\Type\Web::ID)
+			{
+				$multifields->add($value);
+			}
+		}
+
+		// Info gives a block for an empty collection, an owner without communications gives none here
+		if ($multifields->isEmpty())
+		{
+			return [];
+		}
+
+		$owner = [
+			'entityTypeId' => $ownerTypeId,
+			'id' => (int)$ownerData['ID'],
+		];
+		$info = Client\Info::get(['ID' => $ownerData['ID'], 'FM' => $multifields], $type, $title);
+		foreach ($info as &$blocks)
+		{
+			foreach ($blocks as &$block)
+			{
+				foreach ($block as &$records)
+				{
+					if (is_array($records))
+					{
+						$records = array_map(
+							static fn (array $record): array => $record + ['owner' => $owner],
+							$records,
+						);
+					}
+				}
+				unset($records);
+			}
+			unset($block);
+		}
+		unset($blocks);
+
+		return $info;
+	}
+
 	protected function getAccessibleClients(array $ids, int $entityTypeId): array
 	{
 		if (empty($ids))
@@ -754,12 +972,23 @@ final class ListStrategy extends Base
 
 		$clients = Container::getInstance()
 			->getFactory($entityTypeId)
-			->getItemsFilteredByPermissions($parameters)
+			?->getItemsFilteredByPermissions($parameters)
+			?? []
 		;
-		$multifieldsByClient = $isCompany
-			? []
-			: $this->getContactMultifields(array_map(static fn (Item $client): int => $client->getId(), $clients))
-		;
+		$multifieldsByClient = $this->getContactMultifields(
+			array_map(static fn (Item $client): int => $client->getId(), $clients),
+			$entityTypeId,
+		);
+
+		$categoryIdsByClient = [];
+		foreach ($clients as $client)
+		{
+			$categoryIdsByClient[$client->getId()] = $client->isCategoriesSupported() ? $client->getCategoryId() : null;
+		}
+
+		// The categories of the clients are asked for at once, not one by one as the loop below meets them.
+		$unavailableFieldFilter = $this->getUnavailableFieldFilter();
+		$unavailableFieldFilter->preloadMultifields($entityTypeId, array_values($categoryIdsByClient));
 
 		$accessibleEntities = [];
 		foreach ($clients as $client)
@@ -768,9 +997,11 @@ final class ListStrategy extends Base
 			$accessibleEntities[$clientId] = [
 				'ID' => $clientId,
 				'TITLE' => $isCompany ? $client->getTitle() : $client->getFormattedName(),
-				'FM' => $isCompany
-					? $client->getFm()
-					: ($multifieldsByClient[$clientId] ?? new Multifield\Collection()),
+				'FM' => $unavailableFieldFilter->filterMultifields(
+					$entityTypeId,
+					$multifieldsByClient[$clientId] ?? new Multifield\Collection(),
+					$categoryIdsByClient[$clientId],
+				),
 			];
 		}
 
@@ -780,7 +1011,7 @@ final class ListStrategy extends Base
 	/**
 	 * @return array<int, Multifield\Collection>
 	 */
-	private function getContactMultifields(array $contactIds): array
+	private function getContactMultifields(array $contactIds, int $ownerTypeId = \CCrmOwnerType::Contact): array
 	{
 		if ($contactIds === [])
 		{
@@ -792,7 +1023,7 @@ final class ListStrategy extends Base
 		$rows = FieldMultiTable::getList([
 			'select' => ['ID', 'ELEMENT_ID', 'TYPE_ID', 'VALUE_TYPE', 'VALUE'],
 			'filter' => [
-				'=ENTITY_ID' => \CCrmOwnerType::ContactName,
+				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($ownerTypeId),
 				'@ELEMENT_ID' => $contactIds,
 			],
 			'order' => ['ID' => 'ASC'],
@@ -869,7 +1100,9 @@ final class ListStrategy extends Base
 	private function getPresetFilterFieldNames(array $presetFields): array
 	{
 		$fieldNames = [];
+		// @phpstan-ignore method.notFound (every crm data provider of a list declares it, the factory types the base)
 		$this->getProvider()->prepareListFilter($fieldNames, $presetFields);
+		// @phpstan-ignore method.notFound (every crm data provider of a list declares it, the factory types the base)
 		$this->getUfProvider()->prepareListFilter($fieldNames, $this->getFilterFieldsArray(), $presetFields);
 
 		return array_map(
@@ -881,6 +1114,7 @@ final class ListStrategy extends Base
 	private function getUnsupportedFields(array $fieldIds): array
 	{
 		$filterSettings = $this->getProvider()->getSettings();
+		// @phpstan-ignore argument.type (the provider keeps the EntitySettings of getFilterSettings() it was built from)
 		$filter = \Bitrix\Crm\Filter\Factory::createEntityFilter($filterSettings);
 
 		$result = [];
@@ -897,6 +1131,38 @@ final class ListStrategy extends Base
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Only a pipeline {@see prepareCategoryFilter} narrows the rows to; otherwise the rows may come from any.
+	 * Contacts and companies are an exception: their filter provider always narrows the rows to the category
+	 * of its settings, so a list of them never mixes categories.
+	 */
+	protected function getCategoryIdOfTheSelection(): ?int
+	{
+		$categoryId = $this->getFilterParams()['CATEGORY_ID'] ?? null;
+		if ($categoryId === null || !$this->getFactory($this->getEntityTypeId())->isCategoriesSupported())
+		{
+			return $this->getCategoryIdOfTheProvider();
+		}
+
+		return $this->initCategory((int)$categoryId)?->getId() ?? $this->getCategoryIdOfTheProvider();
+	}
+
+	private function getCategoryIdOfTheProvider(): ?int
+	{
+		$settings = $this->getProvider()->getSettings();
+		if ($settings instanceof ContactSettings || $settings instanceof CompanySettings)
+		{
+			// the settings are built out of the name of the list, and the name carries whatever category the
+			// device named - one nobody has among them; such a list is cut by the rules of every category
+			$categoryId = (int)$settings->getCategoryId();
+			$isKnown = $categoryId === 0 || $this->getFactory($this->getEntityTypeId())->getCategory($categoryId);
+
+			return $isKnown ? $categoryId : null;
+		}
+
+		return null;
 	}
 
 	protected function initCategory(?int $categoryId = null): ?Category

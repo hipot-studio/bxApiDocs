@@ -274,6 +274,16 @@ class Adapter implements iBase
 		return $result;
 	}
 
+	public function saveTriggerPresetConfiguration(Configuration $configuration): \Bitrix\Main\Result
+	{
+		if ($this->message instanceof Integration\Sender\Mail\MessageMail)
+		{
+			return $this->message->saveTriggerPresetConfiguration($configuration);
+		}
+
+		return $this->saveConfiguration($configuration);
+	}
+
 	/**
 	 * Copy configuration.
 	 *

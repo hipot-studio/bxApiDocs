@@ -45,7 +45,10 @@ final class Document extends BaseJson
 				$result['entityDetailUrl'] = $router->getItemDetailUrl($result['entityTypeId'], $result['entityId']);
 
 				$serviceContainer->getLocalization()->loadMessages();
-				$myCompanyProvider = $provider->getMyCompanyProvider();
+				$myCompanyProvider = $provider->isMyCompanyClosedTo((int)$this->getCurrentUser()?->getId())
+					? null
+					: $provider->getMyCompanyProvider()
+				;
 				$stringOrNull = fn($value) => isset($value) ? (string)$value : null;
 
 				if ($myCompanyProvider)
@@ -121,6 +124,7 @@ final class Document extends BaseJson
 					$result['signingInfoHelperSliderCode'] = 'limit_crm_sign_integration';
 				}
 
+				// @phpstan-ignore property.notFound (the PHPDoc of Document declares FILE_ID without the $)
 				if ($result['entityId'] > 0 && $document->FILE_ID > 0)
 				{
 					$channelSelectorComponentParams = [
@@ -214,7 +218,7 @@ final class Document extends BaseJson
 	}
 
 	/**
-	 * @param string $action
+	 * @param 'getAction'|'getFieldsAction' $action
 	 * @param array $arguments
 	 * @return mixed
 	 */

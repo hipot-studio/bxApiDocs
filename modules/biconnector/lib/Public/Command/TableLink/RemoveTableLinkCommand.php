@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Public\Command\TableLink;
 
+use Bitrix\BIConnector\Access\Table\PermissionCacheResetNotifier;
 use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkService;
 use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\Result;
@@ -23,6 +24,13 @@ class RemoveTableLinkCommand extends AbstractCommand
 	 */
 	protected function execute(): Result
 	{
-		return ($this->service ?? new TableLinkService())->remove($this->tableCode);
+		$result = ($this->service ?? new TableLinkService())->remove($this->tableCode);
+		// Only a link that existed changed the rows of its table.
+		if ($result->isSuccess() && ($result->getData()['removed'] ?? false) === true)
+		{
+			PermissionCacheResetNotifier::notifyChanged();
+		}
+
+		return $result;
 	}
 }

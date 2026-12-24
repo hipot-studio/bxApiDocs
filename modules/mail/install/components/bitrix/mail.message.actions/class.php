@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Mail\Helper\MailboxAccess;
+use Bitrix\Mail\Helper\Message\CrmActivityUnbinding;
 use Bitrix\Mail\Integration\Tasks\TaskMailSourceService;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
@@ -67,6 +68,9 @@ class CMailMessageActionsComponent extends CBitrixComponent
 
 		$this->arResult['MESSAGE'] = $message;
 		$this->arResult['MAIL_MESSAGE_ACTIONS_AVAILABLE'] = $mailMessageActionsAvailable;
+		$this->arResult['CRM_UNBIND_ALLOWED'] = $mailMessageActionsAvailable
+			&& $this->isCrmUnbindAllowed($message, $userId)
+		;
 		$this->arResult['MAIL_SOURCE'] = [
 			'TYPE' => $sourceType,
 			'ID' => $sourceId,
@@ -106,6 +110,13 @@ class CMailMessageActionsComponent extends CBitrixComponent
 		$this->arParams['CRM_AVAILABLE'] = MailboxAccess::hasCurrentUserAccessToEditMailboxIntegrationCrm();
 
 		$this->includeComponentTemplate();
+	}
+
+	private function isCrmUnbindAllowed(array $message, int $userId): bool
+	{
+		$activityIds = CrmActivityUnbinding::extractActivityIds((array)($message['BIND'] ?? []));
+
+		return CrmActivityUnbinding::canUnbindActivities(CrmActivityUnbinding::filterExisting($activityIds), $userId);
 	}
 
 	private function isCrmActivitySource(string $sourceType, int $sourceId): bool

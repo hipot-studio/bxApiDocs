@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Internal\Service\SourceGeneration;
 
 use Bitrix\Mail\Internal\Agent\DeletedMailboxCleanupAgent;
+use Bitrix\Mail\Internal\Repository\AddressBook\ContactMailboxLinkRepository;
 use Bitrix\Mail\Internals\MailEntityDataTable;
 use Bitrix\Mail\Internals\MailEntityOptionsTable;
 use Bitrix\Mail\Internals\MigrationManualControlTable;
@@ -22,6 +23,11 @@ use Bitrix\Main\Application;
  */
 final class MailboxDeletion
 {
+	/** Links of the address book contacts with the mailbox deleted by one statement. */
+	private const CONTACT_LINKS_PORTION = 500;
+	/** Portions of the links the deletion takes itself; the rest is left to the collector. */
+	private const CONTACT_LINKS_PORTIONS = 20;
+
 	/**
 	 * Takes the mailbox away from its operations, asking the one that holds it to stop.
 	 *
@@ -164,6 +170,12 @@ final class MailboxDeletion
 
 			$done = self::stage(
 				$mailboxId,
+				'the contact links',
+				static fn (): bool => self::deleteContactLinks($mailboxId),
+			) && $done;
+
+			$done = self::stage(
+				$mailboxId,
 				'the letters',
 				static fn (): bool => self::deleteLetters($mailboxId),
 			) && $done;
@@ -180,6 +192,23 @@ final class MailboxDeletion
 				OperationLock::release($mailboxId);
 			}
 		}
+	}
+
+	/**
+	 * @return bool Whether no link of the address book contacts with the mailbox is left.
+	 */
+	private static function deleteContactLinks(int $mailboxId): bool
+	{
+		$repository = new ContactMailboxLinkRepository();
+		for ($portion = 0; $portion < self::CONTACT_LINKS_PORTIONS; $portion++)
+		{
+			if ($repository->deleteMailboxPortion($mailboxId, self::CONTACT_LINKS_PORTION))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

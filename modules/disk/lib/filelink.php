@@ -246,6 +246,14 @@ final class FileLink extends File
 	}
 
 	/**
+	 * The link shows the content of the original file, so the original answers.
+	 */
+	public function getContentEncryptionState(): ?Public\Enum\ContentEncryptionState
+	{
+		return $this->getRealObject()?->getContentEncryptionState();
+	}
+
+	/**
 	 * Returns view id of file (table {b_file}).
 	 * @return int
 	 */
@@ -384,11 +392,22 @@ final class FileLink extends File
 	 * @param Version $version Version which need to restore.
 	 * @param int $createdBy Id of user.
 	 * @param string|null $expectedBaseVersion Expected current HTML content hash prefix.
+	 * @param int|null $expectedBaseFileId Id of the stored content (FILE_ID) the restore is based on.
 	 * @return bool
 	 */
-	public function restoreFromVersion(Version $version, $createdBy, ?string $expectedBaseVersion = null)
+	public function restoreFromVersion(
+		Version $version,
+		$createdBy,
+		?string $expectedBaseVersion = null,
+		?int $expectedBaseFileId = null,
+	)
 	{
-		return $this->getRealObject()->restoreFromVersion($version, $createdBy, $expectedBaseVersion);
+		return $this->getRealObject()->restoreFromVersion(
+			$version,
+			$createdBy,
+			$expectedBaseVersion,
+			$expectedBaseFileId,
+		);
 	}
 
 	/**

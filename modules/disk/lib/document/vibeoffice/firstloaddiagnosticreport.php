@@ -12,6 +12,7 @@ final class FirstLoadDiagnosticReport
 	];
 	private const CODES = [
 		'api-js-load-failed', 'editor-create-failed', 'invalid-open-config', 'refresh-fetch-failed',
+		'session-check-refused',
 		'session-dead', 'recovery-failed', 'ds-error', 'save-refused', 'no-capacity',
 		'reopened-unsaved-lost', 'reopened-unsaved-risk', 'app-ready-missing', 'timeout', 'unknown-error',
 	];
@@ -58,7 +59,7 @@ final class FirstLoadDiagnosticReport
 			&& self::hasExactKeys($value, ['code', 'stage', 'engineCode', 'httpStatus'])
 			&& in_array($value['code'], self::CODES, true)
 			&& in_array($value['stage'], [
-				'api-create', 'ready', 'document-ready', 'refresh', 'validate-config', 'apply-config', 'unknown',
+				'api-create', 'session-check', 'ready', 'document-ready', 'refresh', 'validate-config', 'apply-config', 'unknown',
 			], true)
 			&& self::nullableInteger($value['engineCode'], -2147483648, 2147483647)
 			&& self::nullableInteger($value['httpStatus'], 100, 599));

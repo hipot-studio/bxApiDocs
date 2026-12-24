@@ -2,6 +2,8 @@
 
 namespace Bitrix\Mail\Internals;
 
+use Bitrix\Mail\Internal\Repository\AddressBook\ContactMailboxLinkRepository;
+use Bitrix\Mail\Internal\Repository\AddressBook\ContactTouchRepository;
 use Bitrix\Main\Application;
 use Bitrix\Main\Entity;
 use Bitrix\Main\Localization;
@@ -33,6 +35,23 @@ class MailContactTable extends Entity\DataManager
 	const ADDED_TYPE_BCC  = 'BCC';
 	const ADDED_TYPE_TO   = 'TO';
 	const ADDED_TYPE_REPLY_TO   = 'REPLY_TO';
+	const ADDED_TYPE_MANUAL = 'MANUAL';
+
+	/** Visible in the address book and in the recipient suggestions. */
+	const STATUS_ACTIVE = 'ACTIVE';
+	/** Collected from incoming mail and hidden until the user touches the address. */
+	const STATUS_COLLECTED = 'COLLECTED';
+	/**
+	 * Visible while the history recalculation checks the contact: the mark is set on the visible contacts of an
+	 * owner, a sent letter turns it back into ACTIVE, a touch into TOUCHED, and what is left at the end becomes
+	 * COLLECTED.
+	 */
+	const STATUS_RECOUNTING = 'RECOUNTING';
+	/**
+	 * Visible; touched while the history recalculation is not finished. The mark of the recalculation spares it,
+	 * since the letter of the touch may lie outside the history it reads, and its end turns it into ACTIVE.
+	 */
+	const STATUS_TOUCHED = 'TOUCHED';
 
 	public static function getFilePath()
 	{
@@ -54,6 +73,11 @@ class MailContactTable extends Entity\DataManager
 			],
 			'EMAIL' => [
 				'data_type' => 'string',
+				// the book keeps an address in the form it is searched in, so every write path of the entity
+				// stores it so: add, addMulti, update and updateMulti alike
+				'save_data_modification' => static fn(): array => [
+					static fn($value) => is_string($value) ? self::normalizeEmail($value) : $value,
+				],
 			],
 			'NAME' => [
 				'data_type' => 'string',
@@ -72,10 +96,27 @@ class MailContactTable extends Entity\DataManager
 			'ADDED_FROM' => [
 				'data_type' => 'string',
 			],
+			'STATUS' => [
+				'data_type' => 'string',
+				'default_value' => self::STATUS_ACTIVE,
+			],
 		];
 	}
 
 	/**
+	 * A deleted contact keeps no links with the mailboxes.
+	 */
+	public static function onAfterDelete(Entity\Event $event): void
+	{
+		$primary = $event->getParameter('primary');
+		$contactId = (int)(is_array($primary) ? ($primary['ID'] ?? 0) : $primary);
+		(new ContactMailboxLinkRepository())->deleteByContact($contactId);
+	}
+
+	/**
+	 * Inserts the contacts the user does not have yet; existing rows, their status and name included, stay intact.
+	 * A row is stored with its own STATUS, COLLECTED when it carries none.
+	 *
 	 * @param $contactsData
 	 * @throws \Bitrix\Main\Db\SqlQueryException
 	 */
@@ -94,7 +135,7 @@ class MailContactTable extends Entity\DataManager
 
 		foreach ($contactsData as $item)
 		{
-			$item['EMAIL'] = trim($item['EMAIL']);
+			$item['EMAIL'] = self::normalizeEmail((string)$item['EMAIL']);
 			$contactsToCheck[$item['USER_ID']][] = $item;
 		}
 
@@ -120,9 +161,16 @@ class MailContactTable extends Entity\DataManager
 					->whereIn('EMAIL', $emailsToCheck)
 					->exec()
 					->fetchAll();
+				$alreadyAdded = self::withFoldedMatches((int)$userId, $emailsToCheck, $alreadyAdded);
 			}
 
-			$alreadyAddedEmail = array_merge(array_column($alreadyAdded, 'EMAIL'), $checkedUserEmails[$userId]);
+			$alreadyAddedEmail = array_merge(
+				array_map(
+					static fn($email): string => self::normalizeEmail((string)$email),
+					array_column($alreadyAdded, 'EMAIL'),
+				),
+				$checkedUserEmails[$userId],
+			);
 			$checkedUserEmails[$userId] = array_merge($checkedUserEmails[$userId], $emailsToCheck);
 
 			foreach ($items as $item)
@@ -156,8 +204,9 @@ class MailContactTable extends Entity\DataManager
 				'USER_ID' => intval($item['USER_ID']),
 				'NAME' => "'" . $sqlHelper->forSql(trim($item['NAME'])) . "'",
 				'ICON' => $item['ICON'] !== null ? "'" . $sqlHelper->forSql(serialize($item['ICON'])) . "'" : "''",
-				'EMAIL' => "'" . $sqlHelper->forSql(trim($item['EMAIL'])) . "'",
+				'EMAIL' => "'" . $sqlHelper->forSql($item['EMAIL']) . "'",
 				'ADDED_FROM' => "'" . $sqlHelper->forSql($item['ADDED_FROM']) . "'",
+				'STATUS' => "'" . $sqlHelper->forSql(self::resolveBatchStatus($item['STATUS'] ?? null)) . "'",
 			];
 			$values[] = implode(", ", $item);
 		}
@@ -166,9 +215,78 @@ class MailContactTable extends Entity\DataManager
 
 		$tableName = static::getTableName();
 
-		Application::getConnection()->query($sqlHelper->getInsertIgnore($tableName, "(USER_ID, NAME, ICON, EMAIL, ADDED_FROM)", " VALUES($values)"));
+		Application::getConnection()->query(
+			$sqlHelper->getInsertIgnore(
+				$tableName,
+				"(USER_ID, NAME, ICON, EMAIL, ADDED_FROM, STATUS)",
+				" VALUES($values)",
+			)
+		);
 
 		return $result;
+	}
+
+	/**
+	 * The form an address is stored and searched in.
+	 */
+	public static function normalizeEmail(string $email): string
+	{
+		return mb_strtolower(trim($email));
+	}
+
+	/**
+	 * Until the old rows of a case-sensitive engine are converted to the lower case, an address not found exactly
+	 * may be stored in another case; such a row counts as added, so no second row of the address appears.
+	 *
+	 * @param string[] $emails Lower-cased addresses looked up.
+	 * @param list<array{EMAIL: string, ID: int|string, NAME: string}> $found Rows found exactly.
+	 * @return list<array{EMAIL: string, ID: int|string, NAME: string}> The rows found, a folded one under the address
+	 *         looked up.
+	 */
+	private static function withFoldedMatches(int $userId, array $emails, array $found): array
+	{
+		if (!ContactTouchRepository::isFoldedLookupNeeded())
+		{
+			return $found;
+		}
+
+		$missing = array_values(array_diff(
+			$emails,
+			array_map(static fn($email): string => self::normalizeEmail((string)$email), array_column($found, 'EMAIL')),
+		));
+		if ($missing === [])
+		{
+			return $found;
+		}
+
+		$wanted = [];
+		foreach ($missing as $email)
+		{
+			$wanted[ContactTouchRepository::foldEmail($email)] ??= $email;
+		}
+		$rows = static::query()
+			->setSelect(['ID', 'NAME', 'EMAIL'])
+			->where('USER_ID', $userId)
+			->whereExpr(ContactTouchRepository::foldedEmailCondition($missing), ['EMAIL'])
+			->setOrder(['ID' => 'ASC'])
+			->fetchAll()
+		;
+		foreach ($rows as $row)
+		{
+			$email = $wanted[ContactTouchRepository::foldEmail((string)$row['EMAIL'])] ?? null;
+			if ($email !== null)
+			{
+				unset($wanted[ContactTouchRepository::foldEmail((string)$row['EMAIL'])]);
+				$found[] = ['EMAIL' => $email, 'ID' => $row['ID'], 'NAME' => $row['NAME']];
+			}
+		}
+
+		return $found;
+	}
+
+	private static function resolveBatchStatus(mixed $status): string
+	{
+		return $status === self::STATUS_ACTIVE ? self::STATUS_ACTIVE : self::STATUS_COLLECTED;
 	}
 
 	/**

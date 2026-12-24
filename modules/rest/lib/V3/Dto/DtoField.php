@@ -6,6 +6,7 @@ use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\Contract\Arrayable;
 use Bitrix\Main\Validation\Rule\PropertyValidationAttributeInterface;
+use Bitrix\Rest\V3\Attribute\Filterable;
 use Bitrix\Rest\V3\Dto\Meta\FieldMetaInterface;
 
 class DtoField implements Arrayable, FieldMetaInterface
@@ -36,6 +37,8 @@ class DtoField implements Arrayable, FieldMetaInterface
 		private ?string $elementType = null,
 		null|array|DtoFieldRelation $relation = null,
 		private ?string $dynamicEnumProvider = null,
+		private bool $likeFilterable = false,
+		private int $likeMaxLength = Filterable::LIKE_MAX_LENGTH,
 	) {
 		if (!in_array($type, [self::DTO_FIELD_TYPE_PROPERTY, self::DTO_FIELD_TYPE_USER_FIELD, self::DTO_FIELD_TYPE_DYNAMIC_FIELD], true))
 		{
@@ -134,6 +137,30 @@ class DtoField implements Arrayable, FieldMetaInterface
 	public function setFilterable(bool $filterable): self
 	{
 		$this->filterable = $filterable;
+
+		return $this;
+	}
+
+	public function isLikeFilterable(): bool
+	{
+		return $this->likeFilterable;
+	}
+
+	public function setLikeFilterable(bool $likeFilterable): self
+	{
+		$this->likeFilterable = $likeFilterable;
+
+		return $this;
+	}
+
+	public function getLikeMaxLength(): int
+	{
+		return $this->likeMaxLength;
+	}
+
+	public function setLikeMaxLength(int $likeMaxLength): self
+	{
+		$this->likeMaxLength = $likeMaxLength;
 
 		return $this;
 	}
@@ -267,6 +294,8 @@ class DtoField implements Arrayable, FieldMetaInterface
 			elementType: $data['elementType'] ?? null,
 			relation: $data['relation'] ?? null,
 			dynamicEnumProvider: $data['dynamicEnumProvider'] ?? null,
+			likeFilterable: $data['likeFilterable'] ?? false,
+			likeMaxLength: $data['likeMaxLength'] ?? Filterable::LIKE_MAX_LENGTH,
 		);
 	}
 
@@ -288,6 +317,8 @@ class DtoField implements Arrayable, FieldMetaInterface
 			'elementType' => $this->elementType,
 			'relation' => $this->relation?->toArray(),
 			'dynamicEnumProvider' => $this->dynamicEnumProvider,
+			'likeFilterable' => $this->likeFilterable,
+			'likeMaxLength' => $this->likeMaxLength,
 		];
 	}
 }

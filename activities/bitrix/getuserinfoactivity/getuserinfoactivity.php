@@ -7,7 +7,7 @@ if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPGetUserInfoActivity extends CBPActivity
+class CBPGetUserInfoActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	private $userFields;
 
@@ -149,7 +149,7 @@ class CBPGetUserInfoActivity extends CBPActivity
 
 		$user = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
 
-		$dialog->setMap(static::getPropertiesMap($documentType, ['user' => $user]));
+		$dialog->setMap(static::getPropertiesMap($documentType, ['user' => $user, 'Template' => $arWorkflowTemplate]));
 
 		$dialog->setRuntimeData([
 			'user' => $user
@@ -160,12 +160,27 @@ class CBPGetUserInfoActivity extends CBPActivity
 
 	protected static function getPropertiesMap(array $documentType, array $context = []): array
 	{
+		$template = is_array($context['Template'] ?? null) ? $context['Template'] : [];
+
 		return [
 			'GetUser' => [
 				'Name' => GetMessage('BPGUIA_TARGET_USER_NAME'),
 				'FieldName' => 'get_user',
 				'Type' => 'user',
+				'Required' => true,
 				'Default' => isset($context['user']) ? $context['user']->getBizprocId() : null,
+				'Getter' => static function ($dialog, $property, $activity) use ($template, $documentType) {
+					$savedUser = $activity['Properties']['GetUser'] ?? null;
+
+					// An empty list is a saved value: the old dialog offers it empty instead of the default.
+					if ($savedUser === [])
+					{
+						return $savedUser;
+					}
+
+					return CBPHelper::usersArrayToString($savedUser, $template, $documentType);
+				},
+				'Setter' => static fn($value): array => ['GetUser' => $value],
 			],
 		];
 	}

@@ -266,7 +266,8 @@ class CMailClientComponent extends CBitrixComponent
 			'INITIAL_WIDTH' => 260,
 			'MIN_WIDTH' => 240,
 			'MAX_WIDTH' => 480,
-			'MIN_CONTENT_WIDTH' => 800,
+			// Reserve the 14px handle in addition to the content minimum.
+			'MIN_CONTENT_WIDTH' => 814,
 			'KEYBOARD_STEP' => 10,
 			'STORAGE' => [
 				'TYPE' => 'localStorage',

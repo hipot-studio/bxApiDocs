@@ -58,7 +58,45 @@ class SalaryVacation extends HcmLinkController
 		return Container::getHcmLinkSalaryVacationApiService()->getOwnedCompanies($userId);
 	}
 
-	public function requestPinAction(int $companyId, int $employeeId, string $type): array
+	public function recoverAction(int $companyId, int $employeeId, string $type, ?array $period = null): array
+	{
+		if ($this->getOwnEmployee($companyId, $employeeId) === null)
+		{
+			return [];
+		}
+		$payrollType = $this->resolvePayrollType($type);
+		if ($payrollType === null)
+		{
+			$this->addError(new Main\Error('Unknown salary/vacation type', 'INVALID_TYPE'));
+
+			return [];
+		}
+		$result = Container::getHcmLinkSalaryVacationApiService()->recover(
+			(int)CurrentUser::get()->getId(),
+			$companyId,
+			$employeeId,
+			$payrollType,
+			isset($period['month']) ? (int)$period['month'] : null,
+			isset($period['year']) ? (int)$period['year'] : null,
+		);
+		if ($result instanceof Main\Result)
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		return $result;
+	}
+
+	public function requestPinAction(
+		int $companyId,
+		int $employeeId,
+		string $type,
+		?array $period = null,
+		bool $repeatNotification = false,
+		?int $observedJobId = null,
+	): array
 	{
 		if ($this->getOwnEmployee($companyId, $employeeId) === null)
 		{
@@ -79,6 +117,10 @@ class SalaryVacation extends HcmLinkController
 				$companyId,
 				$employeeId,
 				$payrollType,
+				isset($period['month']) ? (int)$period['month'] : null,
+				isset($period['year']) ? (int)$period['year'] : null,
+				$repeatNotification,
+				$observedJobId,
 			),
 		);
 	}
@@ -130,7 +172,9 @@ class SalaryVacation extends HcmLinkController
 			return [];
 		}
 
-		return Container::getHcmLinkSalaryVacationApiService()->getStatus($taskId, $companyId, $employee);
+		return Container::getHcmLinkSalaryVacationApiService()->getStatus(
+			$taskId, $companyId, $employee, (int)CurrentUser::get()->getId(),
+		);
 	}
 
 	private function getOwnEmployee(int $companyId, int $employeeId): ?Employee

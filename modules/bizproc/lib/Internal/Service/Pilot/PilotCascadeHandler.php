@@ -12,10 +12,8 @@ use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
  * editor, update of a system template - is an unambiguous moment to stop the pilot, and the state
  * "a new common version with the previous pilot still running" becomes unreachable.
  *
- * The cascade ignores the rollout flag: it protects the integrity instead of showing the feature. With
- * the flag honoured here, a rewrite made while the feature is off would leave the pilot running over a
- * foreign scheme. The price is named in the ADR and accepted - while the feature is off the pilot stops
- * with no warning, because warning would reveal a pilot that must not be visible in that state.
+ * The cascade protects the integrity of the scheme: whichever way the live scheme is rewritten, the pilot
+ * running over the previous one stops, so it never keeps running over a foreign scheme.
  *
  * The scheme being replaced is not kept as a draft: the overwrite is deliberate, and the warning is
  * shown by the operation that has an interface of its own.

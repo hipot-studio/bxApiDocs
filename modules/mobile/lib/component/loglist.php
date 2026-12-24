@@ -220,7 +220,7 @@ class LogList  extends \Bitrix\Socialnetwork\Component\LogListCommon
 	protected function getBackgroundCommonData(): array
 	{
 		return [
-			'url' => Application::getInstance()->getPersonalRoot().'/templates/mobile_app/images/lenta/background_common.png'
+			'url' => Application::getInstance()->getPersonalRoot().'/templates/mobile_app/images/lenta/background_common.webp'
 		];
 	}
 
@@ -245,21 +245,21 @@ class LogList  extends \Bitrix\Socialnetwork\Component\LogListCommon
 		$sourceDir = Application::getInstance()->getPersonalRoot().'/js/mobile/images/postform';
 
 		return [
-			'attachmentCloseIcon' => $sourceDir.'/icon_close.png',
+			'attachmentCloseIcon' => $sourceDir.'/icon_close.webp',
 			'attachmentArrowRightIcon' => $sourceDir.'/icon_arrow_right.svg',
 			'attachmentFileIconFolder' => $sourceDir.'/file/',
-			'menuMedalIcon' => $sourceDir.'/icon_menu_medal.png',
-			'menuDeleteIcon' => $sourceDir.'/icon_menu_delete.png',
-			'menuUpIcon' => $sourceDir.'/icon_menu_up.png',
-			'menuUpIconDisabled' => $sourceDir.'/icon_menu_up_disabled.png',
-			'menuDownIcon' => $sourceDir.'/icon_menu_down.png',
-			'menuDownIconDisabled' => $sourceDir.'/icon_menu_down_disabled.png',
-			'menuMultiCheckIcon' => $sourceDir.'/icon_menu_multicheck.png',
-			'menuPlusIcon' => $sourceDir.'/icon_menu_plus.png',
+			'menuMedalIcon' => $sourceDir.'/icon_menu_medal.webp',
+			'menuDeleteIcon' => $sourceDir.'/icon_menu_delete.webp',
+			'menuUpIcon' => $sourceDir.'/icon_menu_up.webp',
+			'menuUpIconDisabled' => $sourceDir.'/icon_menu_up_disabled.webp',
+			'menuDownIcon' => $sourceDir.'/icon_menu_down.webp',
+			'menuDownIconDisabled' => $sourceDir.'/icon_menu_down_disabled.webp',
+			'menuMultiCheckIcon' => $sourceDir.'/icon_menu_multicheck.webp',
+			'menuPlusIcon' => $sourceDir.'/icon_menu_plus.webp',
 			'keyboardEllipsisIcon' => $sourceDir.'/icon_keyboard_ellipsis.svg',
-			'backgroundIcon' => $sourceDir.'/icon_background.png',
-			'titleIcon' => $sourceDir.'/icon_title.png',
-			'userAvatar' => $sourceDir.'/avatar/user.png',
+			'backgroundIcon' => $sourceDir.'/icon_background.webp',
+			'titleIcon' => $sourceDir.'/icon_title.webp',
+			'userAvatar' => $sourceDir.'/avatar/user.webp',
 		];
 	}
 

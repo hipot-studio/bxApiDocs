@@ -93,8 +93,8 @@ class TableLinkReadService
 	}
 
 	/**
-	 * The parents the table can get: the roots of the catalog with a key, by name, with their groups. None when
-	 * the table cannot be linked.
+	 * The parents the table can get: the tables of the catalog with a key that keep the chain within the depth, by
+	 * name, with their groups. None when the table cannot be linked.
 	 *
 	 * @return list<array{code: string, name: string, source: string, groups: list<array{id: string, name: string}>}>
 	 */
@@ -151,7 +151,7 @@ class TableLinkReadService
 
 	/**
 	 * @return Result Data: {parentTableCode, keys, defaultKey}. A parent the table cannot get gives the error
-	 *     of the link service about it: PARENT_NOT_FOUND, SAME_TABLE, SOURCE_NOT_SUPPORTED or TOO_DEEP.
+	 *     of the link service about it: PARENT_NOT_FOUND, SAME_TABLE, SOURCE_NOT_SUPPORTED, CYCLE or TOO_DEEP.
 	 */
 	public function getParentKeys(string $parentTableCode, string $tableCode): Result
 	{
@@ -167,8 +167,9 @@ class TableLinkReadService
 	 * rights. The save counts the roles again: the rights may change before it.
 	 *
 	 * @return array{tableCode: string, tableName: string, parentTableCode: string, parentName: string,
-	 *     roles: list<array{id: int, name: string, parentAccess: string, ruleCount: int}>}|null Null - the table has
-	 *     no link.
+	 *     roles: list<array{id: int, name: string, parentAccess: string, ruleCount: int,
+	 *     dependentTableCodes: list<string>, dependentTables: list<string>}>}|null Null - the table has no link.
+	 *     dependentTables - the names of the descendants that open for the role too, as dependentTableCodes.
 	 */
 	public function getWidenRoles(string $tableCode): ?array
 	{
@@ -185,7 +186,13 @@ class TableLinkReadService
 			'tableName' => $this->getTitle($tableCode),
 			'parentTableCode' => $parentTableCode,
 			'parentName' => $this->getTitle($parentTableCode),
-			'roles' => $this->widenRoles->read($tableCode, $parentTableCode),
+			'roles' => array_map(
+				fn(array $role): array => [
+					...$role,
+					'dependentTables' => array_map($this->getTitle(...), $role['dependentTableCodes']),
+				],
+				$this->widenRoles->read($tableCode, $parentTableCode),
+			),
 		];
 	}
 
@@ -285,9 +292,12 @@ class TableLinkReadService
 			);
 		}
 
-		if ($snapshot->findByParentTableCodes([$tableCode]) !== [])
+		if ((new TableLinkGraph($snapshot))->getDepthBelow($tableCode) >= TableLinkGraph::MAX_DEPTH)
 		{
-			return TableLinkError::create(TableLinkError::PARENT_HAS_CHILDREN, ['tableCode' => $tableCode]);
+			return TableLinkError::create(
+				TableLinkError::TOO_DEEP,
+				['tableCode' => $tableCode, 'limit' => TableLinkGraph::MAX_DEPTH],
+			);
 		}
 
 		return null;
@@ -302,17 +312,15 @@ class TableLinkReadService
 	}
 
 	/**
-	 * The roots of the catalog the table can be linked to, by name.
+	 * The tables of the catalog the table can be linked to, by name: a parent with a link of its own is offered while
+	 * the chain stays within the depth; the descendants of the table are not, they would close a cycle.
 	 *
 	 * @return list<array{code: string, name: string, source: string}>
 	 */
 	private function getParents(string $tableCode, TableLinkRepository $snapshot): array
 	{
-		$linkedCodes = [];
-		foreach ($snapshot->findAll() as $link)
-		{
-			$linkedCodes[$link->getTableCode()] = true;
-		}
+		$graph = new TableLinkGraph($snapshot);
+		$depthBelow = $graph->getDepthBelow($tableCode);
 
 		$parents = [];
 		foreach ($this->getTitles() as $code => $name)
@@ -320,8 +328,8 @@ class TableLinkReadService
 			$code = (string)$code;
 			if (
 				$code === $tableCode
-				|| isset($linkedCodes[$code])
 				|| !$this->isSourceAllowed($code, TableLinkValidator::PARENT_ALLOWED_SOURCES)
+				|| $graph->check($tableCode, $code, $depthBelow) !== null
 			)
 			{
 				continue;
@@ -391,15 +399,17 @@ class TableLinkReadService
 			);
 		}
 
-		if ($snapshot->findByTableCode($parentTableCode) !== null)
+		$error = (new TableLinkGraph($snapshot))->check($tableCode, $parentTableCode);
+		if ($error?->getCode() === TableLinkError::TOO_DEEP)
 		{
+			// The chain is too long through this parent: the error is about it, as the other errors of the parent.
 			return TableLinkError::create(
 				TableLinkError::TOO_DEEP,
 				[...$customData, 'limit' => TableLinkGraph::MAX_DEPTH],
 			);
 		}
 
-		return null;
+		return $error;
 	}
 
 	/**

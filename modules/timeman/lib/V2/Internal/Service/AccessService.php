@@ -51,17 +51,6 @@ final class AccessService
 			return [];
 		}
 
-		$permissionsManager = ($this->permissionsManagerResolver)();
-		if ($permissionsManager->canReadWorktimeAll())
-		{
-			return array_values($userIds);
-		}
-
-		$readableUserIds = array_fill_keys($permissionsManager->getUserIdsAccessibleToRead(), true);
-
-		return array_values(array_filter(
-			$userIds,
-			static fn (int $userId): bool => isset($readableUserIds[$userId]),
-		));
+		return ($this->permissionsManagerResolver)()->filterReadableWorktimeUserIds($userIds);
 	}
 }

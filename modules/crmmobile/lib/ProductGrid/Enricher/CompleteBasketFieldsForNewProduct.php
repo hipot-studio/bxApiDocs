@@ -2,20 +2,12 @@
 
 namespace Bitrix\CrmMobile\ProductGrid\Enricher;
 
-use Bitrix\Crm\Item;
 use Bitrix\Main\Loader;
 
 Loader::includeModule('catalog');
 
 class CompleteBasketFieldsForNewProduct implements EnricherContract
 {
-	private Item $entity;
-
-	public function __construct(Item $entity)
-	{
-		$this->entity = $entity;
-	}
-
 	/**
 	 * @inheritDoc
 	 */

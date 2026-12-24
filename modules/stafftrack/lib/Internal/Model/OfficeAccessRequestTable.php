@@ -43,7 +43,7 @@ class OfficeAccessRequestTable extends DataManager
 		return 'b_stafftrack_office_access_request';
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))

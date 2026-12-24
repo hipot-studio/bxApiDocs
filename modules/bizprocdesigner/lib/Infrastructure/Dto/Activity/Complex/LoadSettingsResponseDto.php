@@ -58,6 +58,9 @@ class LoadSettingsResponseDto implements JsonSerializable
 	 *   base-settings block the client seeds on open, when the rules hold no such block to carry it
 	 *   ({@see \Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsSummary\BaseSettingsSummary}).
 	 *   Null while the summary is not rolled out, for a node outside its list, and when the rules carry it.
+	 * @param bool $outputByOutcome Whether the node chooses its exit by the outcome of its own logic rather than
+	 *   by the conditions of its rules (the "Task" node), as its complex settings declare
+	 *   ({@see \Bitrix\Bizproc\Activity\Dto\Complex\Settings::$outputByOutcome}). False for any other node.
 	 */
 	public function __construct(
 		public string $title,
@@ -77,6 +80,7 @@ class LoadSettingsResponseDto implements JsonSerializable
 		public ?bool $baseSettingsHasFillableFields = null,
 		public array $loopReturnProperties = [],
 		public ?array $baseSettingsSummary = null,
+		public bool $outputByOutcome = false,
 	)
 	{
 
@@ -105,6 +109,7 @@ class LoadSettingsResponseDto implements JsonSerializable
 			'baseSettingsHasFillableFields' => $this->baseSettingsHasFillableFields,
 			'loopReturnProperties' => $this->loopReturnProperties,
 			'baseSettingsSummary' => $this->baseSettingsSummary,
+			'outputByOutcome' => $this->outputByOutcome,
 		];
 	}
 }

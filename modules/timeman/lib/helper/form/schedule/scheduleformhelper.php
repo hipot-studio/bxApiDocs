@@ -68,6 +68,18 @@ class ScheduleFormHelper
 		];
 	}
 
+	public static function getAutoCloseModeTypes(): array
+	{
+		return [
+			ScheduleTable::AUTO_CLOSE_MODE_SHIFT_DURATION => Loc::getMessage(
+				'TIMEMAN_SCHEDULE_SHIFT_EDIT_SELECT_AUTO_CLOSE_SHIFT_DURATION'
+			),
+			ScheduleTable::AUTO_CLOSE_MODE_SHIFT_END => Loc::getMessage(
+				'TIMEMAN_SCHEDULE_SHIFT_EDIT_SELECT_AUTO_CLOSE_SHIFT_END'
+			),
+		];
+	}
+
 	public static function getReportPeriodWeekDaysValues()
 	{
 		return array_keys(static::getReportPeriodWeekDays());

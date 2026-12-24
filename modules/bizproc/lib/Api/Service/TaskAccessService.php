@@ -10,6 +10,12 @@ use Bitrix\Main\Result;
 
 class TaskAccessService
 {
+	/**
+	 * Tells a refusal to perform tasks from a failure of a task itself: a batch refused with this code
+	 * performed none of its tasks.
+	 */
+	public const ERROR_CODE_ACCESS_DENIED = 'BIZPROC_TASK_ACCESS_DENIED';
+
 	private int $userId;
 	private bool $isUserAdmin;
 
@@ -90,7 +96,12 @@ class TaskAccessService
 
 		if (!$this->canUserViewTasks($targetUserId))
 		{
-			return $result->addError(new Error(Loc::getMessage('BIZPROC_LIB_API_TASK_ACCESS_SERVICE_ERROR_SUBORDINATION_MSGVER_1')));
+			return $result->addError(
+				new Error(
+					Loc::getMessage('BIZPROC_LIB_API_TASK_ACCESS_SERVICE_ERROR_SUBORDINATION_MSGVER_1'),
+					self::ERROR_CODE_ACCESS_DENIED
+				)
+			);
 		}
 
 		return $result;

@@ -260,6 +260,20 @@ class Schedule extends EO_Schedule
 		return static::getScheduleRestriction($this, ScheduleTable::WORKTIME_RESTRICTION_ALLOWED_TO_EDIT_RECORD);
 	}
 
+	public function getAutoCloseMode(): string
+	{
+		$mode = $this->obtainWorktimeRestrictions(ScheduleTable::WORKTIME_RESTRICTION_AUTO_CLOSE_MODE);
+
+		return $mode === ScheduleTable::AUTO_CLOSE_MODE_SHIFT_END
+			? ScheduleTable::AUTO_CLOSE_MODE_SHIFT_END
+			: ScheduleTable::AUTO_CLOSE_MODE_SHIFT_DURATION;
+	}
+
+	public function isAutoClosingAtShiftEnd(): bool
+	{
+		return $this->isFixed() && $this->getAutoCloseMode() === ScheduleTable::AUTO_CLOSE_MODE_SHIFT_END;
+	}
+
 	public static function getScheduleRestriction($schedule, $configName)
 	{
 		$value = isset($schedule['WORKTIME_RESTRICTIONS'][$configName]) ? $schedule['WORKTIME_RESTRICTIONS'][$configName] : null;
@@ -456,6 +470,10 @@ class Schedule extends EO_Schedule
 		if ($restrictionsForm->allowedToReopenRecord !== null)
 		{
 			$restrictions[ScheduleTable::WORKTIME_RESTRICTION_ALLOWED_TO_REOPEN_RECORD] = (bool)$restrictionsForm->allowedToReopenRecord;
+		}
+		if ($restrictionsForm->autoCloseMode !== null)
+		{
+			$restrictions[ScheduleTable::WORKTIME_RESTRICTION_AUTO_CLOSE_MODE] = $restrictionsForm->autoCloseMode;
 		}
 		$this->setWorktimeRestrictions($restrictions);
 	}

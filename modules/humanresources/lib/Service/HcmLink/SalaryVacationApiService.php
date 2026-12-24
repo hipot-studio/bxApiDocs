@@ -2,7 +2,6 @@
 
 namespace Bitrix\HumanResources\Service\HcmLink;
 
-use Bitrix\HumanResources\Exception\CreationFailedException;
 use Bitrix\HumanResources\Item\HcmLink\Employee;
 use Bitrix\HumanResources\Item\HcmLink\Field;
 use Bitrix\HumanResources\Item\HcmLink\FieldValue;
@@ -20,6 +19,7 @@ use Bitrix\Main\Data\Storage\PersistentStorageInterface;
 use Bitrix\Main\Data\Storage\StorageInterface;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
+use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -40,13 +40,8 @@ use Bitrix\Main\Type\DateTime;
  */
 class SalaryVacationApiService
 {
-	/** Reuses the same PIN job for repeated requests within this interval. */
+	/** Rate limit for creating a new payroll request; recovery does not use this interval. */
 	private const PIN_THROTTLE_SECONDS = 60;
-
-	/** Maximum number of recent PIN jobs inspected when applying the throttle. */
-	private const PIN_THROTTLE_SCAN_LIMIT = 20;
-
-	private const DOCUMENT_REQUEST_THROTTLE_SECONDS = 60;
 
 	private readonly StorageInterface $storage;
 	private readonly Connection $connection;
@@ -210,72 +205,37 @@ class SalaryVacationApiService
 		return null;
 	}
 
-	/**
-	 * Requests a PIN from 1C for the employee.
-	 *
-	 * @param PayrollType $type payroll data type for which the PIN is requested
-	 */
+	/** Recovers a server-owned operation without sending an external request. */
+	public function recover(
+		int $userId,
+		int $companyId,
+		int $employeeId,
+		PayrollType $type,
+		?int $month = null,
+		?int $year = null,
+	): Result|array
+	{
+		return $this->recovery()->recover($userId, $companyId, $employeeId, $type, $month, $year);
+	}
+
+	/** Requests or resumes the same unused PIN generation. */
 	public function requestPin(
 		int $userId,
 		int $companyId,
 		int $employeeId,
 		PayrollType $type,
+		?int $month = null,
+		?int $year = null,
+		bool $repeatNotification = false,
+		?int $observedJobId = null,
 	): Result|JobServiceResult
 	{
-		$company = Container::getHcmLinkCompanyRepository()->getById($companyId);
-		if ($company === null || $company->id === null)
-		{
-			return (new Result())->addError(new Error('Company not found'));
-		}
-
-		$employee = $this->resolveEmployee($employeeId);
-		if ($employee === null)
-		{
-			return (new Result())->addError(new Error('Employee not found'));
-		}
-
-		$employeeUid = $employee->code;
-		$personGuid = Container::getHcmLinkPersonRepository()->getById($employee->personId)?->code;
-
-		$recentPinJob = $this->findRecentPinJob($company->id, $employeeId, $employeeUid, $type);
-		if ($recentPinJob !== null)
-		{
-			return new JobServiceResult($recentPinJob);
-		}
-
-		if (!$this->acquireRequestSlot(
-			$this->buildRequestThrottleKey('pin_request', $userId, $companyId, $employeeId, $type),
-			self::PIN_THROTTLE_SECONDS,
-		))
-		{
-			return (new Result())->addError(new Error('Too many PIN requests', 'TOO_MANY_REQUESTS'));
-		}
-
-		$job = new Job(
-			companyId: $company->id,
-			type: JobType::PIN_REQUEST,
-			outputData: [
-				'company' => $company->myCompanyId,
-				'companyUid' => $company->code,
-				'employees' => [$employeeUid],
-				'persons' => $personGuid !== null ? [$personGuid] : [],
-				'date' => (new DateTime())->format(\DateTimeInterface::ATOM),
-				'type' => mb_strtolower($type->name),
-			],
-			settingsData: new SettingsData(documentIdByEmployeeId: [$employeeId => 0]),
+		return $this->requestOperation(
+			$userId, $companyId, $employeeId, $type, null, $month, $year, $repeatNotification, $observedJobId,
 		);
-
-		return $this->dispatch($job);
 	}
 
-	/**
-	 * Requests salary or vacation data from 1C.
-	 *
-	 * @param PayrollType $type requested payroll data type
-	 * @param string $pin employee PIN verified by 1C
-	 * @param int|null $month period month, required for SALARY
-	 * @param int|null $year period year, required for SALARY
-	 */
+	/** Reserves a PIN and persists its document before dispatching a single external event. */
 	public function request(
 		int $userId,
 		int $companyId,
@@ -288,100 +248,360 @@ class SalaryVacationApiService
 	{
 		if ($pin === '')
 		{
-			return (new Result())->addError(new Error('PIN is required'));
+			return (new Result())->addError(new Error('PIN is required', 'PIN_NOT_REUSABLE'));
 		}
 
-		if ($type->isPeriodRequired())
+		return $this->requestOperation($userId, $companyId, $employeeId, $type, $pin, $month, $year);
+	}
+
+	private function requestOperation(
+		int $userId,
+		int $companyId,
+		int $employeeId,
+		PayrollType $type,
+		?string $pin,
+		?int $month,
+		?int $year,
+		bool $repeatNotification = false,
+		?int $observedJobId = null,
+	): Result|JobServiceResult
+	{
+		$recovery = $this->recovery();
+		if ($observedJobId !== null && ($observedJobId <= 0 || $repeatNotification))
 		{
-			if ($month === null || $month < 1 || $month > 12)
+			return $recovery->retryError();
+		}
+		$context = $recovery->resolveContext($userId, $companyId, $employeeId, $type, $month, $year, $pin === null);
+		if ($context instanceof Result)
+		{
+			return $context;
+		}
+		$lock = 'hr.payroll.' . $context['operationHash'];
+		if (!$this->connection->lock($lock, 1))
+		{
+			return $recovery->retryError();
+		}
+		$transactionStarted = false;
+		try
+		{
+			$this->connection->startTransaction();
+			$transactionStarted = true;
+			$context = $recovery->resolveContext($userId, $companyId, $employeeId, $type, $month, $year, $pin === null);
+			if ($context instanceof Result)
 			{
-				return (new Result())->addError(new Error('Month (1-12) is required for salary'));
+				$this->connection->rollbackTransaction();
+				$transactionStarted = false;
+
+				return $context;
 			}
-			if ($year === null || $year < 2000)
+			$legacyCutoff = null;
+			if (!$repeatNotification)
 			{
-				return (new Result())->addError(new Error('Year is required for salary'));
+				$legacyCutoff = $recovery->cancelExpiredLegacyPayrollJobs($context);
 			}
-		}
-
-		$company = Container::getHcmLinkCompanyRepository()->getById($companyId);
-		if ($company === null || $company->id === null)
-		{
-			return (new Result())->addError(new Error('Company not found'));
-		}
-
-		$employee = $this->resolveEmployee($employeeId);
-		if ($employee === null)
-		{
-			return (new Result())->addError(new Error('Employee not found'));
-		}
-
-		$employeeUid = $employee->code;
-		$personGuid = Container::getHcmLinkPersonRepository()->getById($employee->personId)?->code;
-
-		$fieldUids = [];
-		$documentFieldCode = $type->getDocumentFieldCode();
-		if ($documentFieldCode !== null)
-		{
-			$fieldUids[] = $documentFieldCode;
-		}
-		else
-		{
-			$fields = Container::getHcmLinkFieldRepository()
-				->getByCompanyIdAndEntityType($company->id, $type->getFieldEntityType())
-			;
-			/** @var Field $field */
-			foreach ($fields as $field)
+			$state = $recovery->recoverContext(
+				$context,
+				$legacyCutoff,
+				lockPinValue: $pin === null && !$repeatNotification,
+				requireExclusive: $observedJobId !== null,
+			);
+			if ($repeatNotification)
 			{
-				if ($field->field === PinService::FIELD_CODE)
+				if (!in_array($state['state'], ['PIN_PENDING', 'PIN_READY'], true))
 				{
-					continue;
+					$this->connection->rollbackTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+				$repository = Container::getHcmLinkJobRepository();
+				$pinJob = $repository->getByIdForUpdate($state['taskId'], false);
+				$fresh = $recovery->stateByJob($pinJob, $context);
+				if ($fresh['state'] === 'PIN_PENDING')
+				{
+					$this->connection->commitTransaction();
+					$transactionStarted = false;
+
+					return new JobServiceResult($pinJob);
+				}
+				if ($fresh['state'] !== 'PIN_READY' || (string)$fresh['pin'] === '')
+				{
+					$this->connection->rollbackTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+				$employee = $this->getOwnEmployee($userId, $companyId, $employeeId);
+				if ($employee === null || $employee->code !== $context['mapping']['employeeCode']
+					|| $employee->personId !== $context['mapping']['personId'])
+				{
+					$this->connection->rollbackTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+				$key = $this->buildRequestThrottleKey('pin_notification', $userId, $companyId, $employeeId, $type);
+				if (!$this->acquireProtectedRequestSlot($key, self::PIN_THROTTLE_SECONDS))
+				{
+					$this->connection->rollbackTransaction();
+					$transactionStarted = false;
+
+					return (new Result())->addError(new Error('Too many payroll requests', 'TOO_MANY_REQUESTS'));
+				}
+				if (($pinJob->settingsData->salaryVacationRecovery['pinNotificationAttemptedAt'] ?? null) === null)
+				{
+					$repository->updateSalaryVacationMetadata($pinJob->id, ['pinNotificationAttemptedAt' => time()]);
+				}
+				$this->connection->commitTransaction();
+				$transactionStarted = false;
+				try
+				{
+					$sent = Container::getHcmLinkSalaryVacationPinNotificationService()->deliverValidated(
+						$employee, $userId, (string)$fresh['pin'], $pinJob->id,
+					);
+				}
+				catch (\Throwable)
+				{
+					$sent = false;
 				}
 
-				$fieldUids[] = $field->field;
+				return $sent ? new JobServiceResult($pinJob)
+					: (new Result())->addError(new Error('PIN notification failed', 'PIN_NOTIFICATION_FAILED'));
+			}
+
+			$supersededJob = null;
+			if ($observedJobId !== null && $state['state'] !== 'OPERATION_BUSY')
+			{
+				if ($state['taskId'] !== $observedJobId)
+				{
+					$this->connection->commitTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+				$observedJob = Container::getHcmLinkJobRepository()->getByIdForUpdate($observedJobId, false);
+				$state = $recovery->stateByJob($observedJob, $context, lockPinValue: true);
+				if (in_array($state['state'], ['PIN_PENDING', 'REPORT_PENDING'], true) && $state['longWait']
+					&& ($observedJob->type !== JobType::PIN_REQUEST || (string)($recovery->getPinValue(
+						$observedJob, $context, true,
+					)?->value ?? '') === ''))
+				{
+					$supersededJob = $observedJob;
+				}
+				if ($state['state'] === 'NONE' || ($state['reason'] ?? null) === 'consumed')
+				{
+					$this->connection->commitTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+			}
+
+			$existing = $supersededJob === null ? $this->existingOperationResult($state, $pin === null, $recovery) : null;
+			if ($existing !== null)
+			{
+				$this->connection->commitTransaction();
+				$transactionStarted = false;
+
+				return $existing;
+			}
+			if (empty($context['documentFields']) || $context['pinFieldId'] === null)
+			{
+				$this->connection->rollbackTransaction();
+				$transactionStarted = false;
+
+				return (new Result())->addError(new Error('Payroll fields are not configured', 'PAYROLL_FIELDS_NOT_CONFIGURED'));
+			}
+
+			$pinJob = null;
+			$barrierPinJob = null;
+			if ($pin !== null && in_array($state['state'], ['PIN_PENDING', 'PIN_READY'], true))
+			{
+				$barrierPinJob = Container::getHcmLinkJobRepository()->getByIdForUpdate($state['taskId'], false);
+				$freshState = $recovery->stateByJob($barrierPinJob, $context);
+				if (!in_array($freshState['state'], ['PIN_PENDING', 'PIN_READY'], true))
+				{
+					$this->connection->rollbackTransaction();
+					$transactionStarted = false;
+
+					return $recovery->retryError();
+				}
+				if ($freshState['state'] === 'PIN_READY' && hash_equals((string)$freshState['pin'], $pin))
+				{
+					$pinJob = $barrierPinJob;
+				}
+			}
+			if ($pin !== null && $pinJob === null && $recovery->isKnownUnavailablePin($context, $pin))
+			{
+				$transactionStarted = false;
+				$this->rollbackRejectedRequest();
+
+				return (new Result())->addError(new Error('PIN is no longer reusable', 'PIN_NOT_REUSABLE'));
+			}
+			$key = $this->buildRequestThrottleKey(
+				$pin === null ? 'pin_request' : 'document_request', $userId, $companyId, $employeeId, $type,
+			);
+			if (!$this->acquireProtectedRequestSlot($key, self::PIN_THROTTLE_SECONDS))
+			{
+				$this->connection->rollbackTransaction();
+				$transactionStarted = false;
+
+				return (new Result())->addError(new Error('Too many payroll requests', 'TOO_MANY_REQUESTS'));
+			}
+			$job = $this->createOperationJob($context, $pin, $recovery);
+			$repository = Container::getHcmLinkJobRepository();
+			if ($supersededJob?->status === JobStatus::DONE)
+			{
+				// A status-only completion is still waiting for its payload.
+				$repository->updateSalaryVacationMetadata($supersededJob->id, ['supersededAt' => time()]);
+			}
+			elseif ($supersededJob !== null)
+			{
+				$repository->applySalaryVacationResult($supersededJob->id, [], JobStatus::EXPIRED);
+			}
+			$job = $repository->add($job);
+			if ($pin === null)
+			{
+				$job->settingsData->documentIdByEmployeeId = [$employeeId => $job->id];
+				$job->settingsData->salaryVacationRecovery['pinJobId'] = $job->id;
+				$repository->update($job);
+			}
+			else
+			{
+				$patch = ['documentJobId' => $job->id, 'attemptBarrierId' => $job->id];
+				if ($pinJob !== null)
+				{
+					$patch['pinJobId'] = $pinJob->id;
+					$patch['pinReservedAt'] = time();
+				}
+				if ($barrierPinJob !== null)
+				{
+					$repository->updateSalaryVacationMetadata($barrierPinJob->id, [
+						'documentJobId' => $job->id,
+						'pinReservedAt' => time(),
+						'attemptBarrierId' => $job->id,
+					]);
+				}
+				$repository->updateSalaryVacationMetadata($job->id, $patch);
+				$job->settingsData->salaryVacationRecovery = array_replace(
+					$job->settingsData->salaryVacationRecovery, $patch,
+				);
+			}
+			$this->connection->commitTransaction();
+			$transactionStarted = false;
+
+			// An uncertain send is durable: recovery resumes this job and never resends its event.
+			try
+			{
+				Container::getHcmLinkJobKillerService()->plan();
+				Container::getHcmLinkJobService()->sendJob($job);
+			}
+			catch (\Throwable)
+			{
+				return new JobServiceResult($job);
+			}
+
+			return new JobServiceResult($job);
+		}
+		catch (\Throwable)
+		{
+			if ($transactionStarted)
+			{
+				$this->connection->rollbackTransaction();
+			}
+
+			return $recovery->retryError();
+		}
+		finally
+		{
+			$this->connection->unlock($lock);
+		}
+	}
+
+	private function rollbackRejectedRequest(): void
+	{
+		try
+		{
+			$this->connection->rollbackTransaction();
+		}
+		catch (TransactionException $exception)
+		{
+			// MySQL reports the rollback to an enclosing transaction's savepoint after it succeeds.
+			if ($exception->getMessage() !== 'Nested rollbacks are unsupported.')
+			{
+				throw $exception;
+			}
+		}
+	}
+
+	private function existingOperationResult(
+		array $state,
+		bool $pinRequest,
+		SalaryVacationRecoveryService $recovery,
+	): Result|JobServiceResult|null
+	{
+		if ($state['state'] === 'OPERATION_BUSY')
+		{
+			return (new Result())->addError(new Error('Another payroll operation is pending', 'OPERATION_BUSY'));
+		}
+		$hasDocument = in_array($state['state'], ['REPORT_PENDING', 'REPORT_READY'], true);
+		if ($hasDocument && $pinRequest)
+		{
+			return $recovery->retryError();
+		}
+		$hasPin = in_array($state['state'], ['PIN_PENDING', 'PIN_READY'], true);
+		if ($hasDocument || ($hasPin && $pinRequest))
+		{
+			$job = Container::getHcmLinkJobRepository()->getByIdForUpdate($state['taskId'], false);
+
+			return $job !== null ? new JobServiceResult($job) : $recovery->retryError();
+		}
+
+		return null;
+	}
+
+	private function createOperationJob(
+		array $context,
+		?string $pin,
+		SalaryVacationRecoveryService $recovery,
+	): Job
+	{
+		$mapping = $context['mapping'];
+		$output = [
+			'company' => $mapping['myCompanyId'],
+			'companyUid' => $mapping['companyCode'],
+			'employees' => [$mapping['employeeCode']],
+			'persons' => [$mapping['personCode']],
+			'date' => (new DateTime())->format(\DateTimeInterface::ATOM),
+			'type' => $context['scope']['type'],
+		];
+		if ($pin !== null)
+		{
+			$output['pin'] = $pin;
+			$output['fields'] = array_values(array_unique(array_column($context['documentFields'], 'code')));
+			if ($context['scope']['period'] !== null)
+			{
+				$output['period'] = [
+					'month' => $context['scope']['period']['month'],
+					'year' => $context['scope']['period']['year'],
+				];
 			}
 		}
 
-		if (empty($fieldUids))
-		{
-			return (new Result())->addError(
-				new Error('No fields configured for the requested type in this company'),
-			);
-		}
-
-		if (!$this->acquireRequestSlot(
-			$this->buildRequestThrottleKey('document_request', $userId, $companyId, $employeeId, $type),
-			self::DOCUMENT_REQUEST_THROTTLE_SECONDS,
-		))
-		{
-			return (new Result())->addError(new Error('Too many document requests', 'TOO_MANY_REQUESTS'));
-		}
-
-		$outputData = [
-			'company' => $company->myCompanyId,
-			'companyUid' => $company->code,
-			'employees' => [$employeeUid],
-			'persons' => $personGuid !== null ? [$personGuid] : [],
-			'fields' => $fieldUids,
-			'date' => (new DateTime())->format(\DateTimeInterface::ATOM),
-			'type' => mb_strtolower($type->name),
-			'pin' => $pin,
-		];
-		if ($type->isPeriodRequired())
-		{
-			$outputData['period'] = [
-				'month' => $month,
-				'year' => $year,
-			];
-		}
-
-		$job = new Job(
-			companyId: $company->id,
-			type: JobType::SALARY_VACATION_REQUEST,
-			outputData: $outputData,
-			settingsData: new SettingsData(documentIdByEmployeeId: [$employeeId => $employeeId]),
+		return new Job(
+			companyId: $context['scope']['companyId'],
+			type: $pin === null ? JobType::PIN_REQUEST : JobType::SALARY_VACATION_REQUEST,
+			outputData: $output,
+			settingsData: new SettingsData(
+				documentIdByEmployeeId: [$context['scope']['employeeId'] => 0],
+				salaryVacationRecovery: $recovery->createMetadata($context, $pin === null),
+			),
 		);
+	}
 
-		return $this->dispatch($job);
+	private function recovery(): SalaryVacationRecoveryService
+	{
+		return new SalaryVacationRecoveryService(connection: $this->connection);
 	}
 
 	/**
@@ -398,11 +618,18 @@ class SalaryVacationApiService
 
 	private function getResultByJob(?Job $job, int $entityId): array
 	{
+		if ($job?->type === JobType::SALARY_VACATION_REQUEST
+			&& in_array(0, $job->settingsData?->documentIdByEmployeeId ?? [], true)
+			&& ($job->settingsData?->documentIdByEmployeeId[$entityId] ?? null) !== 0)
+		{
+			return ['job' => null, 'isActual' => false, 'values' => []];
+		}
 		$resultEntityId = $job?->type === JobType::FIELD_VALUES
 			? $entityId
 			: ($job?->settingsData?->documentIdByEmployeeId[$entityId] ?? $entityId);
 
 		$fieldIds = [];
+		$pinFieldIds = [];
 		if ($job !== null && in_array($job->type, [JobType::FIELD_VALUES, JobType::SALARY_VACATION_REQUEST], true))
 		{
 			$requestedUids = (array)($job->outputData['fields'] ?? []);
@@ -412,6 +639,10 @@ class SalaryVacationApiService
 				if (in_array($field->field, $requestedUids, true))
 				{
 					$fieldIds[] = $field->id;
+					if ($field->field === PinService::FIELD_CODE)
+					{
+						$pinFieldIds[] = $field->id;
+					}
 				}
 			}
 		}
@@ -420,21 +651,62 @@ class SalaryVacationApiService
 		$isActual = false;
 		if (!empty($fieldIds))
 		{
-			$fieldValueResult = Container::getHcmLinkFieldValueService()
-				->getFieldValue([$resultEntityId], $fieldIds)
-			;
-
-			if ($fieldValueResult instanceof GetFieldValueResult)
+			if ($job?->type === JobType::SALARY_VACATION_REQUEST && $resultEntityId === 0)
 			{
-				// Derive freshness from each value because the shared isActual flag has different semantics.
-				$isActual = $fieldValueResult->collection->count() === count($fieldIds);
-				foreach ($fieldValueResult->collection as $fieldValue)
+				$isActual = true;
+				foreach ($fieldIds as $fieldId)
 				{
-					if ($fieldValue->expiredAt === null || $fieldValue->expiredAt->getTimestamp() < time())
+					$snapshot = $job->inputData['fieldValues'][$entityId][$fieldId] ?? null;
+					if ($snapshot === null)
+					{
+						$isActual = false;
+
+						continue;
+					}
+
+					if ($snapshot['expiredAt'] <= time())
 					{
 						$isActual = false;
 					}
-					$values[] = $fieldValue->toArray();
+					$values[] = (new FieldValue(
+						entityId: $entityId,
+						fieldId: $fieldId,
+						value: $snapshot['value'],
+						createdAt: DateTime::createFromTimestamp($snapshot['createdAt']),
+						expiredAt: DateTime::createFromTimestamp($snapshot['expiredAt']),
+					))->toArray();
+				}
+			}
+			else
+			{
+				$fieldValueResult = Container::getHcmLinkFieldValueService()
+					->getFieldValue([$resultEntityId], $fieldIds)
+				;
+
+				if ($fieldValueResult instanceof GetFieldValueResult)
+				{
+					// Derive freshness from each value because the shared isActual flag has different semantics.
+					$isActual = $fieldValueResult->collection->count() === count($fieldIds);
+					foreach ($fieldValueResult->collection as $fieldValue)
+					{
+						if (in_array($fieldValue->fieldId, $pinFieldIds, true))
+						{
+							$expiresAt = PinService::getExpiresAt($fieldValue, $job);
+							if ($expiresAt <= time())
+							{
+								$isActual = false;
+
+								continue;
+							}
+							$fieldValue = clone $fieldValue;
+							$fieldValue->expiredAt = DateTime::createFromTimestamp($expiresAt);
+						}
+						if ($fieldValue->expiredAt === null || $fieldValue->expiredAt->getTimestamp() <= time())
+						{
+							$isActual = false;
+						}
+						$values[] = $fieldValue->toArray();
+					}
 				}
 			}
 		}
@@ -474,8 +746,7 @@ class SalaryVacationApiService
 		$value = $result->collection->getFirst();
 		if (
 			$value === null
-			|| $value->expiredAt === null
-			|| $value->expiredAt->getTimestamp() < time()
+			|| PinService::getExpiresAt($value, $job) <= time()
 		)
 		{
 			return null;
@@ -484,137 +755,84 @@ class SalaryVacationApiService
 		return (string)$value->value;
 	}
 
-	/**
-	 * Marks the PIN used by a completed document request as consumed and releases
-	 * the completed PIN and document request slots.
-	 */
-	private function consumePin(Job $documentJob, Employee $employee): void
+	/** Returns the legacy status keys together with the validated recovery state. */
+	public function getStatus(int $taskId, int $companyId, Employee $employee, ?int $userId = null): array
 	{
-		if ($documentJob->type !== JobType::SALARY_VACATION_REQUEST || $documentJob->status !== JobStatus::DONE)
+		$repository = Container::getHcmLinkJobRepository();
+		$job = $repository->getById($taskId);
+		$unavailable = ['status' => JobStatus::EXPIRED->name, 'jobId' => $taskId];
+		if ($job === null || $job->companyId !== $companyId || !$this->isJobForEmployee($job, $employee))
 		{
-			return;
+			return $unavailable;
 		}
-
-		$pin = (string)($documentJob->outputData['pin'] ?? '');
-		$type = $this->resolvePayrollType((string)($documentJob->outputData['type'] ?? ''));
-		$userId = Container::getHcmLinkPersonRepository()->getById($employee->personId)?->userId;
-		if ($pin === '' || $type === null || $userId === null || $userId <= 0 || $employee->id === null)
+		$metadata = $job->settingsData?->salaryVacationRecovery;
+		$type = $this->resolvePayrollType((string)($metadata['scope']['type'] ?? $job->outputData['type'] ?? ''));
+		$userId ??= (int)\Bitrix\Main\Engine\CurrentUser::get()->getId();
+		if ($type === null || !is_array($metadata))
 		{
-			return;
+			return $unavailable;
 		}
-
-		$pinJob = $this->findRecentPinJob(
-			$documentJob->companyId,
-			$employee->id,
-			$employee->code,
-			$type,
-			$pin,
+		$period = $metadata['scope']['period'] ?? null;
+		// PIN metadata has no period; a status read needs no document scope discovery.
+		$recovery = $this->recovery();
+		$context = $recovery->resolveContext(
+			$userId, $companyId, (int)$employee->id, $type,
+			$period['month'] ?? null, $period['year'] ?? null, $job->type === JobType::PIN_REQUEST,
 		);
-		if ($pinJob === null)
+		if ($context instanceof Result || !$recovery->matchesIdentity($metadata, $context))
 		{
-			return;
+			return $unavailable;
 		}
-
-		$pinRequestKey = $this->buildRequestThrottleKey(
-			'pin_request',
-			$userId,
-			$documentJob->companyId,
-			$employee->id,
-			$type,
-		);
-		$documentRequestKey = $this->buildRequestThrottleKey(
-			'document_request',
-			$userId,
-			$documentJob->companyId,
-			$employee->id,
-			$type,
-		);
-		if (!$this->connection->lock($pinRequestKey))
-		{
-			return;
-		}
-
 		try
 		{
-			$pinFieldValue = $this->getPinFieldValue($documentJob->companyId, $employee->id, $pinJob);
-			if (
-				$pinFieldValue?->id === null
-				|| !hash_equals($pinFieldValue->value, $pin)
-			)
+			$state = $recovery->recoverStatusContext($context);
+			$fresh = $repository->getById($taskId);
+			if ($fresh === null)
 			{
-				return;
+				return $unavailable;
 			}
-
-			Container::getHcmLinkFieldValueRepository()->removeByIds([$pinFieldValue->id]);
-			$this->storage->deleteMultiple([$pinRequestKey, $documentRequestKey]);
-		}
-		catch (StorageException)
-		{
-			// The PIN is already consumed; the request slot will expire on its own.
-		}
-		finally
-		{
-			$this->connection->unlock($pinRequestKey);
-		}
-	}
-
-	/**
-	 * Returns the controller status response and completed result data.
-	 * Unknown jobs and jobs owned by another employee are represented as EXPIRED.
-	 *
-	 * @return array{status: string, jobId: int, finishedAt?: ?string, pin?: ?string, documentHtml?: string}
-	 */
-	public function getStatus(int $taskId, int $companyId, Employee $employee): array
-	{
-		$job = Container::getHcmLinkJobRepository()->getById($taskId);
-
-		if (
-			$job === null
-			|| $job->companyId !== $companyId
-			|| !$this->isJobForEmployee($job, $employee)
-		)
-		{
-			return [
-				'status' => JobStatus::EXPIRED->name,
-				'jobId' => $taskId,
-			];
-		}
-
-		$response = [
-			'status' => $job->status->name,
-			'jobId' => $job->id,
-			'finishedAt' => $job->finishedAt?->format(\DateTimeInterface::ATOM),
-		];
-
-		if ($job->status !== JobStatus::DONE)
-		{
-			return $response;
-		}
-
-		if ($job->type === JobType::PIN_REQUEST)
-		{
-			$response['pin'] = $this->getPin($companyId, (int)$employee->id, $job);
-		}
-		elseif (in_array($job->type, [JobType::FIELD_VALUES, JobType::SALARY_VACATION_REQUEST], true))
-		{
-			$result = $this->getResultByJob($job, (int)$employee->id);
-			if (!empty($result['isActual']))
+			if ($state['taskId'] === $taskId
+				&& $fresh->id === $taskId
+				&& $fresh->type === JobType::PIN_REQUEST
+				&& $fresh->status->isFinished()
+				&& $state['state'] === 'PIN_PENDING')
 			{
-				// VACATION has no dedicated field contract yet, so the first value may contain unrelated employee data.
-				$value = $result['values'][0]['value'] ?? null;
-				if ($value !== null)
+				// A callback committed after recovery released the job lock. Recheck the current generation.
+				$state = $recovery->recoverStatusContext($context);
+			}
+			if ($job->type === JobType::PIN_REQUEST && $state['taskId'] !== $taskId)
+			{
+				$state = $recovery->response($context, 'TERMINAL', $fresh) + ['reason' => 'consumed'];
+			}
+			elseif ($state['taskId'] !== $taskId)
+			{
+				$state = $recovery->response($context, 'TERMINAL', $fresh) + ['reason' => 'expired'];
+				$state['jobStatus'] = JobStatus::EXPIRED->name;
+			}
+			elseif ($fresh?->id === $taskId
+				&& $fresh->type === JobType::SALARY_VACATION_REQUEST
+				&& $fresh->status->isFinished()
+				&& $state['state'] === 'REPORT_PENDING')
+			{
+				$documentState = $recovery->stateByJob($fresh, $context);
+				if ($documentState['taskId'] === $taskId)
 				{
-					$response['documentHtml'] = (string)$value;
+					$state = $documentState;
 				}
 			}
 
-			if ($job->type === JobType::SALARY_VACATION_REQUEST)
-			{
-				$this->consumePin($job, $employee);
-			}
+			return [
+				'status' => $state['jobStatus'] ?? JobStatus::EXPIRED->name,
+				'jobId' => $taskId,
+				'finishedAt' => in_array($state['state'], ['PIN_PENDING', 'REPORT_PENDING'], true)
+					? null
+					: $fresh->finishedAt?->format(\DateTimeInterface::ATOM),
+			] + $state;
 		}
-
-		return $response;
+		catch (\Throwable)
+		{
+			return $unavailable;
+		}
 	}
 
 	private function isJobForEmployee(Job $job, Employee $employee): bool
@@ -625,115 +843,6 @@ class SalaryVacationApiService
 		}
 
 		return in_array($employee->code, (array)($job->outputData['employees'] ?? []), true);
-	}
-
-	/**
-	 * Persists the job, schedules cleanup, and sends the REST event.
-	 */
-	private function dispatch(Job $job): Result|JobServiceResult
-	{
-		try
-		{
-			$jobRepository = Container::getHcmLinkJobRepository();
-			$job = $jobRepository->add($job);
-			if (
-				$job->type === JobType::PIN_REQUEST
-				&& !empty($job->settingsData?->documentIdByEmployeeId)
-			)
-			{
-				$job->settingsData->documentIdByEmployeeId = array_fill_keys(
-					array_keys($job->settingsData->documentIdByEmployeeId),
-					$job->id,
-				);
-				$job = $jobRepository->update($job);
-			}
-		}
-		catch (CreationFailedException)
-		{
-			return (new Result())->addError(new Error('Failed to create job'));
-		}
-
-		Container::getHcmLinkJobKillerService()->plan();
-
-		$sendResult = Container::getHcmLinkJobService()->sendJob($job);
-		if (!$sendResult->isSuccess())
-		{
-			return $sendResult;
-		}
-
-		return new JobServiceResult($job);
-	}
-
-	/**
-	 * Returns a recent PIN_REQUEST job for the employee within the throttle interval.
-	 */
-	private function findRecentPinJob(
-		int $companyId,
-		int $employeeId,
-		string $employeeUid,
-		PayrollType $type,
-		?string $pin = null,
-	): ?Job
-	{
-		$since = (new DateTime())->add('-' . self::PIN_THROTTLE_SECONDS . ' seconds');
-		$jobs = Container::getHcmLinkJobRepository()->getLastByTypeAndDate(
-			JobType::PIN_REQUEST,
-			$since,
-			$companyId,
-			[JobStatus::STARTED->value, JobStatus::IN_PROGRESS->value, JobStatus::DONE->value],
-			self::PIN_THROTTLE_SCAN_LIMIT,
-		);
-
-		foreach ($jobs as $job)
-		{
-			if (
-				!in_array($employeeUid, (array)($job->outputData['employees'] ?? []), true)
-				|| ($job->outputData['type'] ?? null) !== mb_strtolower($type->name)
-			)
-			{
-				continue;
-			}
-
-			if ($job->status !== JobStatus::DONE)
-			{
-				if ($pin === null)
-				{
-					return $job;
-				}
-
-				continue;
-			}
-
-			$currentPin = $this->getPin($companyId, $employeeId, $job);
-			if ($currentPin !== null && ($pin === null || hash_equals($currentPin, $pin)))
-			{
-				return $job;
-			}
-		}
-
-		return null;
-	}
-
-	private function getPinFieldValue(int $companyId, int $employeeId, ?Job $job = null): ?FieldValue
-	{
-		$pinField = Container::getHcmLinkFieldRepository()->getByUnique($companyId, PinService::FIELD_CODE);
-		if ($pinField === null)
-		{
-			return null;
-		}
-
-		$resultEntityId = $job?->settingsData?->documentIdByEmployeeId[$employeeId] ?? $employeeId;
-		$value = Container::getHcmLinkFieldValueRepository()->getByUnique($resultEntityId, $pinField->id);
-		if (
-			$value === null
-			|| $value->expiredAt === null
-			|| $value->expiredAt->getTimestamp() < time()
-		)
-		{
-			return null;
-		}
-
-		return $value;
 	}
 
 	private function resolvePayrollType(string $type): ?PayrollType
@@ -770,39 +879,15 @@ class SalaryVacationApiService
 		]);
 	}
 
-	private function acquireRequestSlot(string $key, int $ttl): bool
+	private function acquireProtectedRequestSlot(string $key, int $ttl): bool
 	{
-		if (!$this->connection->lock($key))
-		{
-			return false;
-		}
-
 		try
 		{
-			if ($this->storage->has($key))
-			{
-				return false;
-			}
-
-			return $this->storage->set($key, true, $ttl);
+			return !$this->storage->has($key) && $this->storage->set($key, true, $ttl);
 		}
 		catch (StorageException)
 		{
 			return false;
 		}
-		finally
-		{
-			$this->connection->unlock($key);
-		}
-	}
-
-	private function resolveEmployee(int $employeeId): ?Employee
-	{
-		if ($employeeId <= 0)
-		{
-			return null;
-		}
-
-		return Container::getHcmLinkEmployeeRepository()->getByIds([$employeeId])->getFirst();
 	}
 }

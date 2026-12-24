@@ -62,6 +62,7 @@ final class HostDocumentKey
 		$objectId = (int)$freshFile->getRealObjectId();
 		$context = $session->getContext();
 		$externalLinkId = (int)$session->getExternalLinkId();
+		$viewKey = DocumentSessionManager::extractVoMetadata($session)['viewKey'] ?? null;
 		if (
 			!in_array($editScopeVersion, [0, 1], true)
 			|| $session->getService() !== DocumentService::Vibeoffice
@@ -72,7 +73,7 @@ final class HostDocumentKey
 			|| (int)$context->getExternalLinkId() !== $externalLinkId
 			|| !in_array($session->getType(), [DocumentSession::TYPE_VIEW, DocumentSession::TYPE_EDIT], true)
 			|| ($session->isVersion() && !$session->isView())
-			|| ($editScopeVersion === 1 && (!$session->isEdit() || (int)$session->getVersionId() !== 0))
+			|| ($editScopeVersion === 1 && $session->isView() && ($viewKey !== 'edit' || $session->isVersion()))
 		)
 		{
 			throw new ArgumentException('Invalid Vibeoffice document scope.');
@@ -86,6 +87,7 @@ final class HostDocumentKey
 		];
 		if ($editScopeVersion === 1)
 		{
+			$scope['SESSION_TYPE'] = DocumentSession::TYPE_EDIT;
 			$scope['EXTERNAL_LINK_ID'] = 0;
 			$scope['EDIT_SCOPE_VERSION'] = 1;
 		}
@@ -96,6 +98,27 @@ final class HostDocumentKey
 	public static function create(array $scope, string $contentGeneration): string
 	{
 		return 'vo1_' . hash('sha256', self::scopeIdentity($scope) . ':' . $contentGeneration);
+	}
+
+	/** Isolated viewing rooms share content across entries and belong to one platform. */
+	public static function createIsolatedView(array $scope, string $generation, string $kind, string $namespace): string
+	{
+		$scope['EXTERNAL_LINK_ID'] = 0;
+		return 'vo1_' . hash('sha256', implode(':', [
+			'isolated-view-v1', $kind, $namespace, self::scopeIdentity($scope), $generation,
+		]));
+	}
+
+	public static function isIsolatedViewState(array $state): bool
+	{
+		if ((int)$state['SESSION_TYPE'] !== DocumentSession::TYPE_VIEW || (int)$state['EXTERNAL_LINK_ID'] !== 0
+			|| !isset($state['CONTENT_GENERATION'], $state['NAMESPACE']))
+		{
+			return false;
+		}
+
+		$kind = (int)$state['VERSION_ID'] > 0 ? 'version' : 'overflow';
+		return self::createIsolatedView($state, $state['CONTENT_GENERATION'], $kind, $state['NAMESPACE']) === $state['HOST_DOC_KEY'];
 	}
 
 	public static function scopeIdentity(array $scope): string

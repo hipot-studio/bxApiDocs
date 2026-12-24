@@ -4,9 +4,11 @@ namespace Bitrix\BIConnector\ExternalSource\Dataset\Connector;
 
 use Bitrix\BIConnector\DataSourceConnector\Aggregation\ScopeId;
 use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
+use Bitrix\BIConnector\DataSourceConnector\ConnectorDataResult;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Superset\Logger\Logger;
+use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Main\Config\ConfigurationException;
 use Bitrix\Main\DB;
 use Bitrix\Main\Error;
@@ -20,6 +22,9 @@ abstract class ExternalSql extends Sql
 {
 	private ?string $connectionError = null;
 	private ?int $sourceId = null;
+	private ?ExternalSource\Internal\ExternalDataset $dataset = null;
+	private ?ExternalSource\Internal\ExternalSource $source = null;
+	private bool $datasetLoaded = false;
 	private bool $connectionAttempted = false;
 	private ?string $querySql = null;
 	private bool $queryErrorLogged = false;
@@ -35,6 +40,19 @@ abstract class ExternalSql extends Sql
 	protected const ANALYTIC_TAG_DATASET = 'EXTERNAL_SQL';
 
 	abstract protected function getType(): Type;
+
+	public function getData(array $parameters, array $dateFormats = []): ConnectorDataResult
+	{
+		$this->getDataset();
+		if ($this->source?->getActive() === false)
+		{
+			return (new ConnectorDataResult())->addError(new UserFacingError(
+				Loc::getMessage('BICONNECTOR_EXTERNAL_SQL_CONNECTOR_CONNECTION_NOT_ACTIVE') ?? '',
+			));
+		}
+
+		return parent::getData($parameters, $dateFormats);
+	}
 
 	public function query(array $parameters, int $limit, array $dateFormats = []): \Generator
 	{
@@ -145,15 +163,7 @@ abstract class ExternalSql extends Sql
 		$this->connectionError = null;
 		$tableName = $this->getName();
 
-		$dataset = ExternalDatasetTable::getList([
-			'filter' => [
-				'=NAME' => $tableName,
-				'=TYPE' => $this->getType()->value,
-			],
-			'limit' => 1,
-		])
-			->fetchObject()
-		;
+		$dataset = $this->getDataset();
 
 		if (!$dataset)
 		{
@@ -165,7 +175,12 @@ abstract class ExternalSql extends Sql
 			return null;
 		}
 
-		$this->sourceId = $dataset->getSourceId();
+		if ($this->source?->getActive() === false)
+		{
+			$this->connection = null;
+
+			return null;
+		}
 
 		try
 		{
@@ -196,6 +211,29 @@ abstract class ExternalSql extends Sql
 		}
 
 		return $connection;
+	}
+
+	private function getDataset(): ?ExternalSource\Internal\ExternalDataset
+	{
+		if ($this->datasetLoaded)
+		{
+			return $this->dataset;
+		}
+
+		$this->datasetLoaded = true;
+		$this->dataset = ExternalDatasetTable::getList([
+			'filter' => [
+				'=NAME' => $this->getName(),
+				'=TYPE' => $this->getType()->value,
+			],
+			'limit' => 1,
+		])
+			->fetchObject()
+		;
+		$this->source = $this->dataset?->getSource();
+		$this->sourceId = $this->source?->getId() ?? $this->dataset?->getSourceId();
+
+		return $this->dataset;
 	}
 
 	protected function createExternalConnection(int $sourceId): ?DB\Connection

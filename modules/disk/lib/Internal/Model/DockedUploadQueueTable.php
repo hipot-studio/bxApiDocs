@@ -66,6 +66,9 @@ class DockedUploadQueueTable extends DataManager
 				->configureRequired()
 			,
 			(new DatetimeField('NEXT_CLEANUP_AT')),
+			(new IntegerField('UNIFIED_LINK_FOLDER_ID'))
+				->configureNullable()
+			,
 		];
 	}
 }

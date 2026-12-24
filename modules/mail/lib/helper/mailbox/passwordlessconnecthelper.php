@@ -456,7 +456,7 @@ final class PasswordlessConnectHelper
 				return $result;
 			}
 
-			$smtp = new Smtp($smtpHost, $smtpPort, $smtpTls, false, '', '');
+			$smtp = new Smtp($smtpHost, $smtpPort, $smtpTls, false, '', '', null, null, true);
 			$smtpError = [];
 			if (!$smtp->connect($smtpError))
 			{

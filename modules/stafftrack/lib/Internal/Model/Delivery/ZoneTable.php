@@ -79,6 +79,10 @@ class ZoneTable extends DataManager
 			(new DatetimeField('DATE_UPDATE'))
 				->configureNullable()
 			,
+			// The base the drivers of the zone start from.
+			(new IntegerField('BASE_ID'))
+				->configureNullable()
+			,
 		];
 	}
 }

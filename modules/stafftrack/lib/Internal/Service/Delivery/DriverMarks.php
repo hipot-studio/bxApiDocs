@@ -6,6 +6,7 @@ namespace Bitrix\StaffTrack\Internal\Service\Delivery;
 
 use Bitrix\Main\ORM\Fields\CryptoField;
 use Bitrix\Main\Type\Date;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Internal\Entity\CheckInType;
 use Bitrix\StaffTrack\Internal\Entity\StayEvent;
 use Bitrix\StaffTrack\Internal\Service\CheckIn\CheckInDayRowsReader;
@@ -18,6 +19,8 @@ use Bitrix\StaffTrack\Internal\Service\CheckIn\CheckInDayRowsReader;
  */
 class DriverMarks
 {
+	private const DRIVER_BATCH = 200;
+
 	/**
 	 * Returns the marks of the drivers with coordinates, in the order of the day.
 	 *
@@ -58,6 +61,49 @@ class DriverMarks
 		return $marks;
 	}
 
+	/**
+	 * Calendar search reads one week and one driver batch at a time.
+	 * The same date can be yielded again when its drivers span several batches.
+	 *
+	 * @param array<string, list<int>> $driverIdsByDate
+	 * @return \Generator<string, array<int, list<array{lat: float, lon: float}>>>
+	 */
+	public function readForDates(array $driverIdsByDate): \Generator
+	{
+		if ($driverIdsByDate === [] || !$this->isCryptoAvailable())
+		{
+			return;
+		}
+
+		$weeks = [];
+		foreach ($driverIdsByDate as $date => $driverIds)
+		{
+			$week = (new Date($date, 'Y-m-d'))->format('o-W');
+			foreach ($driverIds as $driverId)
+			{
+				$weeks[$week][$driverId][$date] = true;
+			}
+		}
+
+		$reader = $this->reader();
+		foreach ($weeks as $datesByDriver)
+		{
+			foreach (array_chunk($datesByDriver, self::DRIVER_BATCH, true) as $batch)
+			{
+				$marks = [];
+				foreach ($reader->iterateMarkersForDates($batch) as $date => $row)
+				{
+					$mark = $this->markOf($row);
+					if ($mark !== null)
+					{
+						$marks[$date][(int)$row['USER_ID']][] = $mark;
+					}
+				}
+				yield from $marks;
+			}
+		}
+	}
+
 	protected function reader(): CheckInDayRowsReader
 	{
 		return new CheckInDayRowsReader();
@@ -69,13 +115,16 @@ class DriverMarks
 	}
 
 	/**
-	 * @return array{lat: float, lon: float}|null null for a technical point and for a row without coordinates
+	 * @return array{lat: float, lon: float}|null null for a technical point, a web point and a row without coordinates
 	 */
 	private function markOf(array $row): ?array
 	{
 		$isMarker =
-			(int)($row['ENTITY_TYPE'] ?? 0) === CheckInType::MANUAL->value
-			|| in_array((string)($row['DESCRIPTION'] ?? ''), StayEvent::values(), true)
+			(int)($row['SOURCE'] ?? CheckInSource::MOBILE->value) !== CheckInSource::WEB->value
+			&& (
+				(int)($row['ENTITY_TYPE'] ?? 0) === CheckInType::MANUAL->value
+				|| in_array((string)($row['DESCRIPTION'] ?? ''), StayEvent::values(), true)
+			)
 		;
 		$latitude = $row['LATITUDE'] ?? null;
 		$longitude = $row['LONGITUDE'] ?? null;

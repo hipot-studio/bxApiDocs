@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\BIConnector\Configuration\Feature;
 
+use Bitrix\BIConnector\Configuration;
 use Bitrix\Main\Config\Feature\AbstractFlag;
 
 /**
@@ -13,4 +14,8 @@ use Bitrix\Main\Config\Feature\AbstractFlag;
  */
 final class ChartAnalysisFlag extends AbstractFlag
 {
+	public function getRequirements(): array
+	{
+		return [static fn(): bool => Configuration\Feature::isAiAvailable()];
+	}
 }

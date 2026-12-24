@@ -14,7 +14,7 @@ class GetPaymentQuery extends Query
 		$this->payment = $payment;
 	}
 
-	public function execute()
+	public function execute(): ?DtoItemData
 	{
 		if (is_null($this->payment))
 		{

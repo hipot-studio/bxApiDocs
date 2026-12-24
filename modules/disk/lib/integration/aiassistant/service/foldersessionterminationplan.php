@@ -9,10 +9,16 @@ use Bitrix\Disk\Folder;
 
 final class FolderSessionTerminationPlan
 {
-	/** @param list<BaseObject> $boards */
+	/**
+	 * @param list<BaseObject> $boards deprecated, no longer filled by LegacyFolderSessionTerminationScheduler: the
+	 *     documents of the subtree are looked for after the sharing is changed
+	 * @param int $operatorId the user who changes the access
+	 */
 	public function __construct(
 		public readonly Folder $folder,
-		public readonly array $boards,
+		/** @deprecated the documents of the subtree are not collected before the change of the sharing */
+		public readonly array $boards = [],
+		public readonly int $operatorId = 0,
 	)
 	{
 	}

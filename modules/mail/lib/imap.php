@@ -40,23 +40,47 @@ class Imap
 	protected $logLevel = 0, $logPath;
 
 	protected $options = array();
+	private ?Helper\Mailbox\OAuthFailureContext $oauthRefreshFailure = null;
+	private ?Main\Mail\Smtp\PublicEndpointResolver $endpointResolver = null;
+	private ?float $connectTimeout = null;
+
+	public function resetOAuthRefreshFailure(): void
+	{
+		$this->oauthRefreshFailure = null;
+	}
+
+	public function getOAuthRefreshFailure(): ?Helper\Mailbox\OAuthFailureContext
+	{
+		return $this->oauthRefreshFailure;
+	}
+
 
 	protected static $atomRegex    = '[^\x00-\x20\x22\x25\x28-\x2a\x5c\x5d\x7b\x7f-\xff]+';
 	protected static $qcharRegex   = '[^\x00\x0a\x0d\x22\x5c\x80-\xff]|\x5c[\x5c\x22]';
 	protected static $qcharExtRegex = '[^\x00\x0a\x0d\x22\x5c]|\x5c[\x5c\x22]'; // #119098
 	protected static $astringRegex = '[^\x00-\x20\x22\x25\x28-\x2a\x5c\x7b\x7f-\xff]+';
 
-	public function __construct($host, $port, $tls, $strict, $login, $password, $encoding = null)
+	public function __construct(
+		$host,
+		$port,
+		$tls,
+		$strict,
+		$login,
+		$password,
+		$encoding = null,
+		?Main\Mail\Smtp\PublicEndpointResolver $endpointResolver = null,
+	)
 	{
 		$this->reset();
 
 		$strict = (bool) $strict;
+		$this->endpointResolver = $endpointResolver ?? Helper\SmtpEndpointCapability::createResolver();
 
 		$this->options = array(
 			'host'    => $host,
 			'port'    => $port,
 			'tls'     => $tls,
-			'socket'  => sprintf('%s://%s:%s', ($tls ? 'ssl' : 'tcp'), $host, $port),
+			'socket'  => null,
 			'timeout' => \COption::getOptionInt('mail', 'connect_timeout', B_MAIL_TIMEOUT),
 			'context' => stream_context_create(array(
 				'ssl' => array(
@@ -166,10 +190,44 @@ class Imap
 		if (!empty($this->sessState))
 			return true;
 
-		$resource = @stream_socket_client(
-			$this->options['socket'], $errno, $errstr, $this->options['timeout'],
-			STREAM_CLIENT_CONNECT, $this->options['context']
-		);
+		$socketHosts = [$this->options['host']];
+		if ($this->endpointResolver !== null && $this->endpointResolver->isEnforced())
+		{
+			$endpoint = $this->endpointResolver->resolvePublicEndpoint((string)$this->options['host']);
+			if (!$endpoint->isSuccess())
+			{
+				$error = $this->errorMessage(Imap::ERR_CONNECT);
+
+				return false;
+			}
+			$endpointData = $endpoint->getData();
+			$socketHosts = $endpointData['socketHosts'];
+			stream_context_set_option($this->options['context'], 'ssl', 'peer_name', $endpointData['host']);
+		}
+
+		/*
+		 * As PHP does when it connects by name: the next checked address is tried only when the previous one
+		 * could not be reached (a failed TLS handshake leaves no errno), within one connection timeout.
+		 */
+		$errno = null;
+		$resource = false;
+		$deadline = hrtime(true) / 1e9 + max(1, (int)$this->options['timeout']);
+		foreach ($socketHosts as $socketHost)
+		{
+			$this->options['socket'] = sprintf(
+				'%s://%s:%s',
+				$this->options['tls'] ? 'ssl' : 'tcp',
+				$socketHost,
+				$this->options['port'],
+			);
+			$this->connectTimeout = $deadline - hrtime(true) / 1e9;
+			$resource = $this->openSocket($errno);
+			if ($resource !== false || !$errno || hrtime(true) / 1e9 >= $deadline)
+			{
+				break;
+			}
+		}
+		$this->connectTimeout = null;
 
 		if ($resource === false)
 		{
@@ -215,6 +273,14 @@ class Imap
 		}
 
 		return true;
+	}
+
+	protected function openSocket(?int &$errno)
+	{
+		return @stream_socket_client(
+			$this->options['socket'], $errno, $errstr, $this->connectTimeout ?? $this->options['timeout'],
+			STREAM_CLIENT_CONNECT, $this->options['context']
+		);
 	}
 
 	protected function starttls(&$error)
@@ -296,7 +362,20 @@ class Imap
 
 		if (preg_match('/ \x20 AUTH=XOAUTH2 ( \x20 | \r\n ) /ix', $this->sessCapability))
 		{
-			$token = Helper\OAuth::getTokenByMeta($this->options['password']);
+			$meta = Helper\OAuth::parseMeta($this->options['password']);
+			if ($meta && $meta['type'] === 'oauthb')
+			{
+				$oauth = Helper\OAuth::getInstanceByMeta($this->options['password']);
+				$token = $oauth ? $oauth->getStoredToken($meta['key']) : false;
+				if ($oauth && $oauth->getLastRefreshFailure() !== null)
+				{
+					$this->oauthRefreshFailure = $oauth->getLastRefreshFailure();
+				}
+			}
+			else
+			{
+				$token = Helper\OAuth::getTokenByMeta($this->options['password']);
+			}
 
 			if (!empty($token))
 			{
@@ -1611,6 +1690,112 @@ class Imap
 		$error = $this->errorMessage(array($error), $response);
 
 		return false;
+	}
+
+	/**
+	 * Subscribes one mailbox by its full name, so that the clients listing the subscribed folders see it.
+	 */
+	public function subscribe(string $path, &$error): bool
+	{
+		$error = null;
+
+		if (!$this->authenticate($error))
+		{
+			return false;
+		}
+
+		$response = $this->executeCommand(sprintf(
+			'SUBSCRIBE "%s"',
+			static::escapeQuoted($this->encodeUtf7Imap($path))
+		), $error);
+
+		if (!$error)
+		{
+			return true;
+		}
+
+		$error = $this->errorMessage(array($error), $response);
+
+		return false;
+	}
+
+	/**
+	 * Returns the first personal namespace of the account (RFC 2342).
+	 *
+	 * Null when the server does not announce NAMESPACE, has no personal namespace or the command
+	 * failed; only the last case sets the error. The delimiter is empty for a flat namespace.
+	 *
+	 * @return array{prefix: string, delimiter: string}|null
+	 */
+	public function getNamespace(&$error): ?array
+	{
+		$error = null;
+
+		if (!$this->authenticate($error))
+		{
+			return null;
+		}
+
+		if (!$this->hasCapability('NAMESPACE'))
+		{
+			return null;
+		}
+
+		$regex = '/^ \* \x20 NAMESPACE \x20 /ix';
+		$this->getUntagged($regex, true);
+
+		$response = $this->executeCommand('NAMESPACE', $error);
+
+		if ($error)
+		{
+			$error = $error == Imap::ERR_COMMAND_REJECTED ? null : $error;
+			$error = $this->errorMessage(array(Imap::ERR_LIST, $error), $response);
+
+			return null;
+		}
+
+		$personalRegex = sprintf(
+			'/^ \* \x20 NAMESPACE \x20 \( \( \x20* " (?<prefix> (?: %1$s )* ) " \x20+ (?<delim> NIL | " (?: %1$s ) " ) /ix',
+			self::$qcharExtRegex
+		);
+
+		$namespace = null;
+		foreach ($this->getUntagged($personalRegex, true) as [, $matches])
+		{
+			$delimiter = $matches['delim'];
+			$namespace = [
+				'prefix' => $this->decodeUtf7Imap(static::unescapeQuoted($matches['prefix'])),
+				'delimiter' => mb_strtoupper($delimiter) === 'NIL'
+					? ''
+					: static::unescapeQuoted(substr($delimiter, 1, -1)),
+			];
+		}
+
+		$this->getUntagged($regex, true);
+
+		return $namespace;
+	}
+
+	/**
+	 * Tells whether the server announces the capability in the authenticated session.
+	 */
+	public function hasCapability(string $name): bool
+	{
+		if ($name === '' || !preg_match('/^[\x21-\x7e]+$/', $name))
+		{
+			return false;
+		}
+
+		$error = null;
+		if (!$this->authenticate($error))
+		{
+			return false;
+		}
+
+		return (bool)preg_match(
+			sprintf('/ \x20 %s ( \x20 | \r\n | $ ) /ix', preg_quote($name, '/')),
+			(string)$this->sessCapability
+		);
 	}
 
 	public function moveMails($ids, $folderFrom, $folderTo)

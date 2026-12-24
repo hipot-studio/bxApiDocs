@@ -287,7 +287,7 @@ class Queue
 	{
 		$result = array();
 		$configCursor = ConfigTable::getList(array(
-			'select' => array('ID', 'PHONE_NAME', 'PORTAL_MODE'),
+			'select' => array('ID', 'PHONE_NAME', 'PORTAL_MODE', 'RENT_NUMBER' => 'NUMBER.NUMBER'),
 			'filter' => array(
 				'=QUEUE_ID' => $this->id
 			)
@@ -295,10 +295,19 @@ class Queue
 
 		while($row = $configCursor->fetch())
 		{
+			$title = \CVoxImplantConfig::GetPhoneName($row);
+			if (
+				$row['PORTAL_MODE'] === \CVoxImplantConfig::MODE_RENT
+				&& ($row['PHONE_NAME'] === '' || $row['PHONE_NAME'] === null)
+			)
+			{
+				$title = \CVoxImplantPhone::formatInternational($row['RENT_NUMBER']);
+			}
+
 			$result[] = array(
 				'TYPE' => 'CONFIG',
 				'ID' => $row['ID'],
-				'TITLE' => \CVoxImplantConfig::GetPhoneName($row),
+				'TITLE' => $title,
 				'URL' => \CVoxImplantMain::GetPublicFolder().'edit.php?ID='.(int)$row['ID']
 			);
 		}

@@ -42,6 +42,11 @@ final class Block implements EntityInterface, Arrayable
 		 * reach the storage and the pull exactly as they were loaded.
 		 */
 		public ?array $poolNode = null,
+		/**
+		 * The node was added but its settings were never saved (`node.unsavedSettings`). Written only when set,
+		 * so a configured node keeps no key at all; a pool and a frame never carry it.
+		 */
+		public bool $unsavedSettings = false,
 	)
 	{
 	}
@@ -84,7 +89,18 @@ final class Block implements EntityInterface, Arrayable
 			(bool)($data['node']['relationsAvailable'] ?? false),
 			self::readDefaultTitle($data['node']['defaultTitle'] ?? null),
 			$poolNode,
+			self::readUnsavedSettings($type, $data['node']['unsavedSettings'] ?? null),
 		);
+	}
+
+	private static function readUnsavedSettings(NodeType $type, mixed $value): bool
+	{
+		return $value === true && !self::isFlagless($type);
+	}
+
+	private static function isFlagless(NodeType $type): bool
+	{
+		return $type === NodeType::Pool || $type === NodeType::Frame;
 	}
 
 	private static function readDefaultTitle(mixed $value): ?string
@@ -121,6 +137,11 @@ final class Block implements EntityInterface, Arrayable
 		if ($this->type === NodeType::Pool)
 		{
 			$node = ['type' => NodeType::Pool->value] + ($this->poolNode ?? []) + $node;
+		}
+
+		if ($this->unsavedSettings && !self::isFlagless($this->type))
+		{
+			$node['unsavedSettings'] = true;
 		}
 
 		return [

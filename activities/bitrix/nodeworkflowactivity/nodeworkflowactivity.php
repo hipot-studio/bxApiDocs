@@ -11,6 +11,8 @@ use Bitrix\Bizproc\Internal\Entity\Activity\Interface\FlowCompositeActivity;
 use Bitrix\Bizproc\Internal\Entity\Workflow\RunFaultHolder;
 use Bitrix\Bizproc\Internal\Entity\Workflow\RunFaultMarkTrait;
 use Bitrix\Bizproc\Internal\Exception\Workflow\ExecLimitExceededException;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardHolder;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardMarkTrait;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\IterationBudgetHolder;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceHolder;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceMarkTrait;
@@ -22,11 +24,13 @@ use Bitrix\Main\Localization\Loc;
 final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements
 	IBPRootActivity,
 	TasksPresenceHolder,
+	LoopGuardHolder,
 	IterationBudgetHolder,
 	RunFaultHolder
 {
 	use FlowStateRouterTrait;
 	use TasksPresenceMarkTrait;
+	use LoopGuardMarkTrait;
 	use RunFaultMarkTrait;
 
 	private array $documentId = [];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\Debugger;
 
 use Bitrix\Bizproc\Activity\BaseActivity;
+use Bitrix\Bizproc\BaseType\Value\UserIterator;
 use Bitrix\Bizproc\Calc\Parser;
 use Bitrix\Bizproc\Internal\Entity\Debugger\DebugSession;
 use Bitrix\Bizproc\Internal\Entity\Debugger\DebugTrace;
@@ -849,12 +850,13 @@ final class NodeDataCollector
 			throw new \InvalidArgumentException('Trace array exceeds supported traversal bounds');
 		}
 
-		if ($this->normalizer === null)
+		if ($this->normalizer === null && !$value instanceof UserIterator)
 		{
 			return $value;
 		}
 
-		$captured = $this->normalizer->capture(
+		// a chain of employees is never written as it is: its object encodes to its issued steps only
+		$captured = ($this->normalizer ?? new TraceValueNormalizer())->capture(
 			$value,
 			(string)($fieldType['Type'] ?? ''),
 			\CBPHelper::getBool($fieldType['Multiple'] ?? null),

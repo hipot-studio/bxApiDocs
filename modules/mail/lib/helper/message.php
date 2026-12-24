@@ -21,6 +21,9 @@ use Bitrix\Main\Web\Uri;
 
 class Message
 {
+	/** Version of SEARCH_CONTENT built by prepareSearchContent(); stored in INDEX_VERSION of the letter. */
+	public const INDEX_VERSION = 3;
+
 	private const ORIGINAL_RECIPIENT_SEARCH_TOKEN_PREFIX = 'xrcpt';
 
 	// address columns are varchar(255), a value of exactly this length is a truncated one
@@ -54,7 +57,9 @@ class Message
 		}
 		else
 		{
-			return (int)Option::get('main', 'max_file_size');
+			$maxSize = (int)Option::get('main', 'max_file_size');
+
+			return $maxSize > 0 ? $maxSize : self::MAX_FILE_SIZE_MAIL_ATTACHMENT;
 		}
 	}
 

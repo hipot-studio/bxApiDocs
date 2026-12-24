@@ -11,11 +11,15 @@ namespace Bitrix\MailMobile\Internal\Services;
 final class LabelListMode
 {
 	public const VIRTUAL_FOLDER_LABEL = 'label';
+	public const SCOPE_MAILBOX = 'mailbox';
+	/** The label is opened over every mailbox of the reader, as the web list does it in the all mail mode. */
+	public const SCOPE_ALL = 'all';
 
 	/**
 	 * The label the list is asked for, or null when the mode is not active. A label of another user, a
 	 * label of another mailbox and a deleted label are indistinguishable from outside and all give null:
-	 * the answer is built from what $labelsLoader reports for this reader in this mailbox. The loader is
+	 * the answer is built from what $labelsLoader reports for this reader in this mailbox, or in all of
+	 * them for the scope SCOPE_ALL (the loader then gets a null mailbox). The loader is
 	 * injected rather than resolved here so this internal service does not carry a dependency on the
 	 * integration layer; the caller (the Transport controller) supplies it from the label catalog.
 	 *
@@ -28,6 +32,7 @@ final class LabelListMode
 		?int $labelId,
 		bool $available,
 		callable $labelsLoader,
+		string $scope = self::SCOPE_MAILBOX,
 	): ?array
 	{
 		if (
@@ -42,7 +47,11 @@ final class LabelListMode
 			return null;
 		}
 
-		foreach ($labelsLoader($userId, $mailboxId) as $label)
+		$labels = $scope === self::SCOPE_ALL
+			? $labelsLoader($userId, null)
+			: $labelsLoader($userId, $mailboxId)
+		;
+		foreach ($labels as $label)
 		{
 			if ((int)($label['id'] ?? 0) === $labelId)
 			{
@@ -51,6 +60,11 @@ final class LabelListMode
 		}
 
 		return null;
+	}
+
+	public static function normalizeScope(?string $scope): string
+	{
+		return $scope === self::SCOPE_ALL ? self::SCOPE_ALL : self::SCOPE_MAILBOX;
 	}
 
 	/**

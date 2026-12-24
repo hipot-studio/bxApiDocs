@@ -99,7 +99,10 @@ class EntityEditorFieldsProvider
 		$iteration = 0;
 		foreach ($this->itemData->contactIds as $contactId)
 		{
-			$isEntityReadPermitted = \CCrmContact::CheckReadPermission($contactId, $userPermissions);
+			$isEntityReadPermitted = Container::getInstance()->getUserPermissions()->item()->canRead(
+				\CCrmOwnerType::Contact,
+				(int)$contactId
+			);
 			$result['contact'][] = \CCrmEntitySelectorHelper::PrepareEntityInfo(
 				\CCrmOwnerType::ContactName,
 				$contactId,
@@ -182,13 +185,13 @@ class EntityEditorFieldsProvider
 				? [
 				'id' => 'paid',
 				'name' => mb_strtoupper(
-					Loc::getMessage('M_CRM_TL_FIELD_NAME_STATUS_VALUE_PAID')
+					Loc::getMessage('M_CRM_TL_FIELD_NAME_STATUS_VALUE_PAID') ?? ''
 				),
 			]
 				: [
 				'id' => 'unpaid',
 				'name' => mb_strtoupper(
-					Loc::getMessage('M_CRM_TL_FIELD_NAME_STATUS_VALUE_NOT_PAID')
+					Loc::getMessage('M_CRM_TL_FIELD_NAME_STATUS_VALUE_NOT_PAID') ?? ''
 				),
 			];
 
@@ -245,7 +248,7 @@ class EntityEditorFieldsProvider
 	{
 		$userId = $this->getResponsibleId();
 
-		$itemId = isset($this->itemData) ? $this->itemData->id : 0;
+		$itemId = isset($this->itemData) ? (int)$this->itemData->id : 0;
 		$fieldName = 'RESPONSIBLE_ID';
 
 		$displayItemValues =
@@ -280,9 +283,9 @@ class EntityEditorFieldsProvider
 	{
 		if (is_null($this->itemData))
 		{
-			$currentUser = CurrentUser::get();
+			$currentUserId = CurrentUser::get()->getId();
 
-			return $currentUser?->getId();
+			return $currentUserId === null ? null : (int)$currentUserId;
 		}
 
 		return $this->itemData->responsibleId;

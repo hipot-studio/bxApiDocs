@@ -9,6 +9,9 @@
 namespace Bitrix\Sender\Runtime;
 
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Sender\Internals\Model\LetterTable;
+use Bitrix\Sender\MailingManager;
+use Bitrix\Sender\Message;
 
 /**
  * Class RecipientBuilderJob
@@ -65,6 +68,28 @@ class RecipientBuilderJob extends Job
 		if (!$builder->isResult())
 		{
 			return self::getAgentName($postingId);
+		}
+
+		if (Env::isSenderJobCron() || Env::getJobExecutionTimeout() <= 0)
+		{
+			return '';
+		}
+
+		$letter = LetterTable::query()->setSelect(['ID'])
+			->where('POSTING_ID', $postingId)
+			->where('MESSAGE_CODE', Message\iBase::CODE_SMS)
+			->where('STATUS', LetterTable::STATUS_SEND)
+			->where('WAITING_RECIPIENT', 'N')
+			->where('IS_TRIGGER', 'N')->where('REITERATE', 'N')
+			->where('CAMPAIGN.ACTIVE', 'Y')
+			->where('AUTO_SEND_TIME', '<=', new DateTime())
+			->setLimit(1)
+			->fetch()
+		;
+		$letterId = (int)($letter['ID'] ?? 0);
+		if ($letterId > 0)
+		{
+			MailingManager::chainSend($letterId);
 		}
 
 		return '';

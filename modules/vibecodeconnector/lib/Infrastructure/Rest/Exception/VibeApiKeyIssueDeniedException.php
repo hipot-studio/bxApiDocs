@@ -11,7 +11,12 @@ final class VibeApiKeyIssueDeniedException extends RestException implements Skip
 {
 	protected const STATUS = \CRestServer::STATUS_FORBIDDEN;
 
-	public function __construct(private readonly string $vibeCode)
+	public function __construct(
+		private readonly string $vibeErrorCode,
+		private readonly ?string $userMessage,
+		private readonly ?string $url,
+		private readonly ?string $sliderCode,
+	)
 	{
 		parent::__construct();
 	}
@@ -23,7 +28,19 @@ final class VibeApiKeyIssueDeniedException extends RestException implements Skip
 
 	public function output(?string $responseLanguage = null): array
 	{
-		return [...parent::output($responseLanguage), 'vibeCode' => $this->vibeCode];
+		return [
+			...parent::output($responseLanguage),
+			'customData' => [
+				'vibeErrorCode' => $this->vibeErrorCode,
+				'sliderCode' => $this->sliderCode,
+				'url' => $this->url,
+			],
+		];
+	}
+
+	protected function getLocalMessage(string $languageCode): string
+	{
+		return $this->userMessage ?? parent::getLocalMessage($languageCode);
 	}
 
 	protected function getMessagePhraseCode(): string

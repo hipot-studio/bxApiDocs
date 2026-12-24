@@ -9,7 +9,6 @@ use Bitrix\Bizproc\Internal\Access\Service\TemplateAuthorshipProvider;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\Intranet;
 use Bitrix\Main\Entity\Query;
 use Bitrix\Main\EO_User_Collection;
@@ -29,10 +28,10 @@ Loader::includeModule('socialnetwork');
  * mention in the text keeps the `user` tag (TPL-01). The client declares the entity as `user`, passes this id
  * as `substituteEntityId` and the option `{templateId: int}`.
  *
- * Three gates come before any selection (ALG-01): the feature flag, the current user being an employee of the
- * portal, and their right on that template - the answer is a list of employees, and a caller outside that
- * circle must not learn it. Then the candidates: the roles granting EDIT or PUBLISH on this template or on all
- * templates, resolved to users through the access code table, the group of the portal administrators, whom no
+ * Three gates come before any selection (ALG-01): the editor module being installed, the current user being an
+ * employee of the portal, and their right on that template - the answer is a list of employees, and a caller
+ * outside that circle must not learn it. Then the candidates: the roles granting EDIT or PUBLISH on this template or
+ * on all templates, resolved to users through the access code table, the group of the portal administrators, whom no
  * role points at, plus the author of the template while some role carries the "own templates" sentinel - such a
  * role points at nobody through an access code either. The access code table is rebuilt lazily and lags in both
  * directions, so it only narrows the candidates: every candidate of the page is then asked directly
@@ -166,14 +165,12 @@ class TemplateEditorProvider extends UserProvider
 	}
 
 	/**
-	 * The flag of the note discussions belongs to the editor module, and it closes the whole server surface of
-	 * the feature. That module is optional for bizproc, so it is asked through the Loader and through its own
-	 * getter instead of reading its option here - the mirror of the way it asks bizproc about the flags bizproc
-	 * owns ({@see Feature::isPilotPublicationAvailable()}).
+	 * The note discussions belong to the editor module, which is optional for bizproc: without it the whole server
+	 * surface of the feature stays closed.
 	 */
 	protected static function isFeatureEnabled(): bool
 	{
-		return Loader::includeModule('bizprocdesigner') && Feature::instance()->areTemplateNotesAvailable();
+		return Loader::includeModule('bizprocdesigner');
 	}
 
 	protected static function accessService(): TemplateAccessService

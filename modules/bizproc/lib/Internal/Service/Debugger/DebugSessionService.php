@@ -16,6 +16,7 @@ use Bitrix\Bizproc\Internal\Exception\Debugger\DebuggerException;
 use Bitrix\Bizproc\Internal\Repository\Debugger\DebugSessionRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\Debugger\DebugTraceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\Debugger\TestRunNodeSnapshotRepository;
+use Bitrix\Bizproc\Internal\Repository\Mapper\DebugSessionOrmMapper;
 use Bitrix\Bizproc\Internal\Service\TestRun\DecisionReason;
 use Bitrix\Bizproc\Internal\Service\TestRun\IntentSanitizer;
 use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
@@ -55,6 +56,9 @@ final class DebugSessionService implements DebugSessionServiceInterface
 
 	/** @var \WeakMap<DebugSession, \WeakMap<Throwable, bool>>|null */
 	private ?\WeakMap $recordedThrowables = null;
+
+	/** @var \WeakMap<DebugSession, string>|null the fields of a session as this hit has last stored them */
+	private ?\WeakMap $storedSessionStates = null;
 
 	private DebugSessionRepositoryInterface $debugSessionRepository;
 	private DebugTraceRepositoryInterface $debugTraceRepository;
@@ -194,13 +198,22 @@ final class DebugSessionService implements DebugSessionServiceInterface
 	}
 
 	/**
+	 * @throws Throwable
+	 */
+	public function flushTraces(): void
+	{
+		$this->saveSession($this->getDebugSession(), true);
+	}
+
+	/**
 	 * Saves the session with its traces without making it the current one. The session, the snapshot of a new
 	 * protected test run and the traces are written together or not at all; the traces written are left behind,
-	 * so saving the session once more adds only what has been traced since.
+	 * so saving the session once more adds only what has been traced since. With `$keepUnchangedSession` the row of
+	 * the session is not written again while its fields are the ones this hit has last stored.
 	 *
 	 * @throws Throwable
 	 */
-	public function saveSession(DebugSession $session): void
+	public function saveSession(DebugSession $session, bool $keepUnchangedSession = false): void
 	{
 		$newSnapshot = $session->isNew() ? $session->getNodeSnapshot() : null;
 		if ($session->usesTestRunSideEffectsPolicy())
@@ -223,17 +236,31 @@ final class DebugSessionService implements DebugSessionServiceInterface
 		self::sanitizeOutcomePorts($session->getTraces());
 
 		$metadataBefore = $session->getMetadata();
+		$this->storedSessionStates ??= new \WeakMap();
+		$storedState = $keepUnchangedSession && !$session->isNew()
+			? ($this->storedSessionStates[$session] ?? null)
+			: null;
 		$connection = Application::getConnection();
+		// What an outer transaction stores may be rolled back with it, so it is not taken as stored.
+		$isOwnTransaction = method_exists($connection, 'isTransactionActive') && !$connection->isTransactionActive();
 		$connection->startTransaction();
 
 		try
 		{
-			$this->debugSessionRepository->save($session);
+			$state = $storedState;
+			$sessionState = $session->isNew() ? null : self::getStoredState($session);
+			// Stored inputs write the whole session once more in this transaction, after the traces.
+			$isSuperseded = $keepUnchangedSession && $session->getNodeInputTraceUpdates() !== [];
+			if ($sessionState === null || ($sessionState !== $storedState && !$isSuperseded))
+			{
+				$this->debugSessionRepository->save($session);
+				$state = $sessionState ?? self::getStoredState($session);
+			}
 			if ($newSnapshot !== null)
 			{
 				$this->snapshotRepository->add((int)$session->getId(), $newSnapshot);
 			}
-			$savedInputs = $this->saveTraces($session);
+			[$savedInputs, $state] = $this->saveTraces($session, $state, $keepUnchangedSession);
 
 			$connection->commitTransaction();
 		}
@@ -241,8 +268,17 @@ final class DebugSessionService implements DebugSessionServiceInterface
 		{
 			$connection->rollbackTransaction();
 			$session->setMetadata($metadataBefore);
+			unset($this->storedSessionStates[$session]);
 
 			throw $exception;
+		}
+		if ($isOwnTransaction && $state !== null)
+		{
+			$this->storedSessionStates[$session] = $state;
+		}
+		else
+		{
+			unset($this->storedSessionStates[$session]);
 		}
 
 		foreach ($savedInputs as [$trace, $id, $name])
@@ -269,8 +305,21 @@ final class DebugSessionService implements DebugSessionServiceInterface
 		}
 	}
 
-	/** New traces share one batch; only open inputs require identities for a later update. */
-	private function saveTraces(DebugSession $session): array
+	/**
+	 * The fields of the session as its row stores them.
+	 */
+	private static function getStoredState(DebugSession $session): string
+	{
+		return serialize((new DebugSessionOrmMapper())->convertToOrm($session)->collectValues());
+	}
+
+	/**
+	 * New traces share one batch; only open inputs require identities for a later update.
+	 *
+	 * @return array{0: list<array{DebugTrace, int, ?string}>, 1: ?string} the saved inputs and the stored state of
+	 * the session after them, null when it is not known
+	 */
+	private function saveTraces(DebugSession $session, ?string $state, bool $keepUnchangedSession): array
 	{
 		$updates = $session->getNodeInputTraceUpdates();
 		$batch = new DebugTraceCollection();
@@ -319,10 +368,15 @@ final class DebugSessionService implements DebugSessionServiceInterface
 		}
 		if ($savedInputs !== [])
 		{
-			$this->debugSessionRepository->save($storedSession);
+			$storedState = self::getStoredState($storedSession);
+			if (!$keepUnchangedSession || $storedState !== $state)
+			{
+				$this->debugSessionRepository->save($storedSession);
+			}
+			$state = $storedState;
 		}
 
-		return $savedInputs;
+		return [$savedInputs, $state];
 	}
 
 	/**

@@ -2,6 +2,7 @@
 namespace Bitrix\BIConnector\Services;
 
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLogFilter;
+use Bitrix\BIConnector\Internal\Cache\BodyCapture;
 use Bitrix\BIConnector\LimitManager;
 use Bitrix\BIConnector\Manager;
 use Bitrix\BIConnector\Service;
@@ -13,6 +14,7 @@ use Bitrix\Main\Web\Json;
 class MicrosoftPowerBI extends Service
 {
 	protected static $serviceId = 'pbi';
+	private ?BodyCapture $bodyCapture = null;
 	public static $dateFormats = [
 		'datetime_format' => 'YYYY-MM-DD HH:MI:SS',
 		'datetime_format_php' => 'Y-m-d H:i:s',
@@ -37,6 +39,30 @@ class MicrosoftPowerBI extends Service
 		;
 		$result = new \Bitrix\Main\EventResult(\Bitrix\Main\EventResult::SUCCESS, ($isUrlOk ? 1 : 0));
 		return $result;
+	}
+
+	/**
+	 * Sets the capture that receives a copy of every chunk printed by printQuery(), for the query result cache.
+	 *
+	 * @param BodyCapture|null $capture Capture of the next queries, or null to stop capturing.
+	 *
+	 * @return void
+	 */
+	public function setBodyCapture(?BodyCapture $capture): void
+	{
+		$this->bodyCapture = $capture;
+	}
+
+	/**
+	 * Tells whether everything printQuery() prints reaches the body capture. Only the built-in services
+	 * qualify: a subclass, for example one returned by OnBIConnectorCreateServiceInstance, may print past
+	 * the capture from any method it overrides, and caching its answer would store an incomplete body.
+	 *
+	 * @return bool
+	 */
+	public function isBodyCaptureSupported(): bool
+	{
+		return in_array(static::class, [self::class, ApacheSuperset::class, YandexDataLens::class], true);
 	}
 
 	/**
@@ -124,7 +150,7 @@ class MicrosoftPowerBI extends Service
 		{
 			foreach ($queryResult as $item)
 			{
-				echo $item;
+				$this->printResponseChunk((string)$item);
 				$size += strlen((string)$item);
 			}
 		}
@@ -135,7 +161,7 @@ class MicrosoftPowerBI extends Service
 				if (!$firstLinePrinted)
 				{
 					$output = "[\n" . Json::encode($fields, JSON_UNESCAPED_UNICODE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 					$size += strlen($output);
 					$firstLinePrinted = true;
 				}
@@ -164,7 +190,7 @@ class MicrosoftPowerBI extends Service
 					}
 
 					$output = ',' . Json::encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE) . "\n";
-					echo $output;
+					$this->printResponseChunk($output);
 					$size += strlen($output);
 
 					$count++;
@@ -188,7 +214,7 @@ class MicrosoftPowerBI extends Service
 			if (!$firstLinePrinted)
 			{
 				$output = "[\n" . Json::encode($fields, JSON_UNESCAPED_UNICODE) . "\n";
-				echo $output;
+				$this->printResponseChunk($output);
 				$size += strlen($output);
 			}
 
@@ -209,13 +235,13 @@ class MicrosoftPowerBI extends Service
 				];
 
 				$output = ',' . Json::encode($errorRow, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE) . "\n";
-				echo $output;
+				$this->printResponseChunk($output);
 
 				$isOverLimit = true;
 			}
 
 			$output = ']';
-			echo $output;
+			$this->printResponseChunk($output);
 			$size += strlen($output);
 		}
 		elseif ($queryReturnData['aggregationApplied'] ?? false)
@@ -262,11 +288,24 @@ class MicrosoftPowerBI extends Service
 	{
 		$errorRow = $this->buildErrorRow($queryResult);
 		$output = ',' . Json::encode($errorRow, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE) . "\n]";
-		echo $output;
+		$this->printResponseChunk($output);
 
 		$this->markErrorStreamed($result);
 
 		return strlen($output);
+	}
+
+	/**
+	 * Prints a chunk of the response and hands the same chunk to the body capture, if one is set.
+	 *
+	 * @param string $chunk Printed bytes.
+	 *
+	 * @return void
+	 */
+	final protected function printResponseChunk(string $chunk): void
+	{
+		echo $chunk;
+		$this->bodyCapture?->append($chunk);
 	}
 
 	protected function buildErrorRow(Result $result): array

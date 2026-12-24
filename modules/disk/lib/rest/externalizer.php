@@ -138,6 +138,10 @@ final class Externalizer
 				$toArray['DETAIL_URL'] = $this->host . $this->urlManager->getPathFileDetail($model);
 			}
 		}
+		if ($model instanceof Disk\File || $model instanceof Disk\Version)
+		{
+			$toArray['IS_PASSWORD_PROTECTED'] = $model->isPasswordProtected();
+		}
 		if($model instanceof Disk\Version)
 		{
 			$toArray['DOWNLOAD_URL'] = \CRestUtil::getDownloadUrl(array('id' => $model->getId(), 'service' => 'version'), $this->restServer);

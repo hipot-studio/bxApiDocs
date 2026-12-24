@@ -6,12 +6,15 @@ namespace Bitrix\Intranet\Infrastructure\ImplementationSection\Dto;
 
 final class PageDto extends Dto
 {
-	/** @param list<SectionDto> $sections */
+	/**
+	 * @param DtoCollection<SectionDto> $sections
+	 */
 	public function __construct(
 		public readonly HeaderDto $header,
-		public readonly array $sections,
+		public readonly DtoCollection $sections,
 		public readonly ProgressDto $overallProgress,
 	)
 	{
+		$sections->assertType(SectionDto::class);
 	}
 }

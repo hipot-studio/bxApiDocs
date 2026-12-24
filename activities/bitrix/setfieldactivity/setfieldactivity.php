@@ -505,35 +505,10 @@ class CBPSetFieldActivity extends CBPActivity implements
 					'options' => $arCurrentValues['new_field_options'][$k] ?? null,
 				];
 
-				try
-				{
-					$newCode = $documentService->AddDocumentField($documentType, $arFieldsTmp);
-				}
-				catch (\Bitrix\Main\SystemException $exception)
-				{
-					$errors[] = [
-						'code' => $exception->getCode(),
-						'parameter' => $code,
-						'message' => $exception->getMessage(),
-					];
-
-					return false;
-				}
+				$newCode = $documentService->AddDocumentField($documentType, $arFieldsTmp);
 
 				if (!is_string($newCode) || $newCode === '')
 				{
-					$error = $documentService->getLastAddDocumentFieldError();
-					if (is_string($error) && $error !== '')
-					{
-						$errors[] = [
-							'code' => 0,
-							'parameter' => $code,
-							'message' => $error,
-						];
-
-						return false;
-					}
-
 					continue;
 				}
 

@@ -4,6 +4,9 @@ namespace Bitrix\StaffTrack\Public\Provider;
 
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\StaffTrack\Access\Model\OfficeModel;
+use Bitrix\StaffTrack\Access\OfficeAccessController;
+use Bitrix\StaffTrack\Access\OfficeAction;
 use Bitrix\StaffTrack\Access\OfficeCustody;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\StructureViewAccess;
@@ -43,6 +46,16 @@ class OfficeProvider
 		return $this->officeItemMapper->mapList($this->officeRepository->getList(), $viewerId);
 	}
 
+	public function getPage(int $viewerId, int $limit, int $offset, string $titleQuery = ''): OfficeCollection
+	{
+		return $this->officeItemMapper->mapList(
+			$this->officeRepository->getPage($limit, $offset, trim($titleQuery)),
+			$viewerId,
+			withOfficeManagers: true,
+			withDescriptions: true,
+		);
+	}
+
 	public function getById(int $officeId, int $viewerId): ?Office
 	{
 		$office = $this->officeRepository->getById($officeId);
@@ -52,6 +65,28 @@ class OfficeProvider
 		}
 
 		return $this->officeItemMapper->map($office, $viewerId);
+	}
+
+	public function getSummaryById(int $officeId, int $viewerId): ?Office
+	{
+		$office = $this->officeRepository->getById($officeId);
+		if ($office === null)
+		{
+			return null;
+		}
+
+		$offices = $this->officeItemMapper->mapList(
+			[$office],
+			$viewerId,
+			withOfficeManagers: true,
+			withDescriptions: true,
+		);
+		foreach ($offices as $item)
+		{
+			return $item;
+		}
+
+		return null;
 	}
 
 	public function exists(int $officeId): bool
@@ -100,6 +135,18 @@ class OfficeProvider
 		return $result->setData($this->employeeService->getPage($officeId, $afterUserId, $query));
 	}
 
+	/**
+	 * @param int[] $officeIds
+	 * @return array<int, OfficeEmployeeCollection>
+	 */
+	public function getPlateEmployees(array $officeIds, int $viewerId, int $limit): array
+	{
+		return $this->employeeService->getFirstEmployeesOfOffices(
+			$this->employeeListVisibility->filterVisible($officeIds, $viewerId),
+			$limit,
+		);
+	}
+
 	public function getUnassignedEmployeesPage(int $viewerId, int $afterUserId = 0): Result
 	{
 		$result = new Result();
@@ -121,6 +168,14 @@ class OfficeProvider
 		;
 	}
 
+	public function getUnassignedEmployeesCount(int $viewerId): int
+	{
+		return $this->getOfficeCustody()->isMember($viewerId)
+			? $this->getEmployeeService()->countUnassigned()
+			: 0
+		;
+	}
+
 	public function searchEmployees(string $query, int $viewerId): EmployeeSearchResult
 	{
 		return $this->getEmployeeSearchService()->search($query, $viewerId);
@@ -139,6 +194,37 @@ class OfficeProvider
 		return $this->getOfficeCustody()->isMember($userId)
 			&& $this->getMapSourceAvailability()->isConfigured()
 		;
+	}
+
+	public function canCreateOfficeByCoordinates(int $userId): bool
+	{
+		return $this->getOfficeCustody()->isMember($userId);
+	}
+
+	public function canUpdateOffice(int $userId, int $officeId): bool
+	{
+		return OfficeAccessController::getInstance($userId)
+			->check(OfficeAction::UPDATE, OfficeModel::createFromId($officeId))
+		;
+	}
+
+	public function canDeleteOffice(int $userId, int $officeId): bool
+	{
+		return OfficeAccessController::getInstance($userId)
+			->check(OfficeAction::DELETE, OfficeModel::createFromId($officeId))
+		;
+	}
+
+	public function canManageOfficeAccess(int $userId, int $officeId): bool
+	{
+		return OfficeAccessController::getInstance($userId)
+			->check(OfficeAction::MANAGE_ACCESS, OfficeModel::createFromId($officeId))
+		;
+	}
+
+	public function canViewOfficeEmployees(int $userId, int $officeId): bool
+	{
+		return $this->employeeListVisibility->isVisibleTo($officeId, $userId);
 	}
 
 	protected function getOfficeCustody(): OfficeCustody

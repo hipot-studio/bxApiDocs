@@ -5,25 +5,27 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\Result;
+use Bitrix\StaffTrack\Internal\Model\CheckInTable;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Im\Model\RelationTable;
+use Bitrix\Im\V2\Chat;
 use Bitrix\Im\V2\Service\Locator;
 use Bitrix\Im\V2\MessageCollection;
 use Bitrix\Im\V2\Message\Delete\DeleteService;
 use Bitrix\Im\V2\Message\Delete\DeletionMode;
-use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Feature;
-use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\DepartmentProvider;
+use Bitrix\StaffTrack\Internal\Integration\Disk\ExecutorChatAttachments;
 use Bitrix\StaffTrack\Internal\Integration\Im\Blocks\CheckInBlocksMessageSender;
 use Bitrix\StaffTrack\Internal\Integration\Im\Blocks\CheckInMapActionWriter;
-use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionCodec;
 
 class MessageService
 {
 	public const COMPONENT_MESSAGE_ID = 'CheckInMessage';
 	private const BANNER_COMPONENT_ID = 'SupervisorEnableFeatureMessage';
+	private const OFFICES_TARIFF_CHAT_ENTITY_TYPE = 'STAFFTRACK_OFFICES_TARIFF';
 
 	/**
 	 * @param CheckInDto $checkInDto
@@ -34,10 +36,6 @@ class MessageService
 	public static function send(CheckInDto $checkInDto): Result
 	{
 		$result = new Result();
-		if (!$checkInDto)
-		{
-			return $result->addError(new Error('parameter checkInDto is required'));
-		}
 
 		if (!self::isImModuleLoaded())
 		{
@@ -71,6 +69,114 @@ class MessageService
 		return $result->setData([
 			'messageIds' => $messageIds,
 		]);
+	}
+
+	/**
+	 * The durable delivery worker rechecks the selected chat using the check-in author.
+	 *
+	 * @param \Closure(): bool $beginSend
+	 */
+	public static function sendExecutorCheckInToDialog(
+		CheckInDto $dto,
+		string $dialogId,
+		\Closure $beginSend,
+	): ExecutorChatSendOutcome
+	{
+		$actorId = $dto->userId;
+		if (!self::isImModuleLoaded())
+		{
+			throw new \RuntimeException('IM module is not available');
+		}
+		if ($actorId > 0 && preg_match('/^sg[0-9]+$/iD', $dialogId))
+		{
+			$chatId = self::getChatId($dialogId, $actorId);
+			if ($chatId <= 0)
+			{
+				// Project chat provisioning can return zero after a transient failure.
+				throw new \RuntimeException('Cannot resolve the executor project chat');
+			}
+			$dialogId = 'chat' . $chatId;
+		}
+		if (!self::canSendToDialog($dialogId, $actorId))
+		{
+			return ExecutorChatSendOutcome::Skipped;
+		}
+
+		$dto = clone $dto;
+		$dto->dialogIds = [$dialogId];
+		$attachments = new ExecutorChatAttachments($actorId);
+		$sendAllowed = null;
+		$startSend = static function () use ($beginSend, &$sendAllowed): bool {
+			return $sendAllowed = $beginSend();
+		};
+		try
+		{
+			$dto->setFileIds($attachments->stage($dto->fileIds));
+			if (Feature::isCheckInV2MessageAvailable())
+			{
+				$result = (new CheckInBlocksMessageSender())->sendAs($dto, $actorId, $startSend);
+				if (in_array($dialogId, $result->getData()['skippedDialogIds'] ?? [], true))
+				{
+					return ExecutorChatSendOutcome::Skipped;
+				}
+				$messageIds = $result->getData()['messageIds'] ?? [];
+			}
+			else
+			{
+				$messageId = self::sendPlainToDialog($dto, $dialogId, $actorId, $dto->fileIds, $startSend);
+				if ($messageId === 0 && $sendAllowed === null)
+				{
+					return ExecutorChatSendOutcome::Skipped;
+				}
+				$messageIds = $messageId > 0 ? [$messageId] : [];
+			}
+		}
+		finally
+		{
+			$attachments->discard();
+		}
+
+		if ($sendAllowed === false)
+		{
+			return ExecutorChatSendOutcome::LeaseLost;
+		}
+
+		if ($messageIds === [])
+		{
+			throw new \RuntimeException('Executor check-in chat send has no confirmed message');
+		}
+
+		self::linkExecutorChatMessages($dto->id, $messageIds);
+
+		return ExecutorChatSendOutcome::Sent;
+	}
+
+	/** @param list<int> $messageIds */
+	private static function linkExecutorChatMessages(int $checkInId, array $messageIds): void
+	{
+		$connection = CheckInTable::getEntity()->getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$query = CheckInTable::query()->setSelect(['ID'])->where('ID', $checkInId);
+			$connection->query($query->getQuery() . ' FOR UPDATE')->fetch();
+			$point = CheckInTable::getByPrimary($checkInId, ['select' => ['MESSAGE_IDS']])->fetch();
+			if (is_array($point))
+			{
+				$ids = array_values(array_unique(array_merge((array)$point['MESSAGE_IDS'], $messageIds)));
+				if (!CheckInTable::update($checkInId, ['MESSAGE_IDS' => $ids])->isSuccess())
+				{
+					throw new \RuntimeException('Cannot link executor check-in chat message');
+				}
+			}
+			$connection->commitTransaction();
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
 	}
 
 	public static function appendMapAction(CheckInDto $checkInDto): void
@@ -108,6 +214,68 @@ class MessageService
 
 		self::addUserToChat($chatId, $headId);
 		self::addBannerMessage($chatId);
+
+		return $result->setData(['chatId' => $chatId]);
+	}
+
+	public function findOfficesTariffChatId(int $userId): int
+	{
+		$row = RelationTable::query()
+			->setSelect(['CHAT_ID'])
+			->where('USER_ID', $userId)
+			->where('CHAT.ENTITY_TYPE', self::OFFICES_TARIFF_CHAT_ENTITY_TYPE)
+			->where('CHAT.ENTITY_ID', (string)$userId)
+			->setOrder(['CHAT_ID' => 'DESC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return (int)($row['CHAT_ID'] ?? 0);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	public function addMissingMembers(int $chatId, array $userIds): void
+	{
+		$memberIds = array_map('intval', array_values(Chat::getInstance($chatId)->getRelations()->getUserIds()));
+		$missingIds = array_values(array_diff($userIds, $memberIds));
+		if (empty($missingIds))
+		{
+			return;
+		}
+
+		(new \CIMChat(0))->AddUser($chatId, $missingIds, null, true);
+	}
+
+	/**
+	 * @param int[] $adminIds
+	 */
+	public function createOfficesTariffChat(int $userId, array $adminIds): Result
+	{
+		$result = new Result();
+
+		$createChatResult = Locator::getMessenger()->createChat([
+			'TITLE' => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_OFFICES_TARIFF_TITLE'),
+			'ENTITY_TYPE' => self::OFFICES_TARIFF_CHAT_ENTITY_TYPE,
+			'ENTITY_ID' => (string)$userId,
+			'AUTHOR_ID' => $userId,
+			'USERS' => $adminIds,
+			'SEND_GREETING_MESSAGES' => 'Y',
+		]);
+		if (!$createChatResult->isSuccess())
+		{
+			return $result->addErrors($createChatResult->getErrors());
+		}
+
+		$chatId = (int)$createChatResult->getResult()['CHAT_ID'];
+
+		\CIMMessenger::Add([
+			'TO_CHAT_ID' => $chatId,
+			'SYSTEM' => 'Y',
+			'MESSAGE_TYPE' => 'C',
+			'MESSAGE' => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_OFFICES_TARIFF_MESSAGE'),
+		]);
 
 		return $result->setData(['chatId' => $chatId]);
 	}
@@ -153,9 +321,16 @@ class MessageService
 	}
 
 	/**
-	 * @param list<int> $fileIds
+	 * @param int[] $fileIds
+	 * @param (\Closure(): bool)|null $beginSend
 	 */
-	public static function sendPlainToDialog(CheckInDto $checkInDto, string $dialogId, int $userId, array $fileIds): int
+	public static function sendPlainToDialog(
+		CheckInDto $checkInDto,
+		string $dialogId,
+		int $userId,
+		array $fileIds,
+		?\Closure $beginSend = null,
+	): int
 	{
 		$chatId = self::getChatId($dialogId, $userId);
 		if (empty($chatId))
@@ -163,16 +338,29 @@ class MessageService
 			return 0;
 		}
 
-		$messageText = !empty(trim($checkInDto->description)) ? $checkInDto->description : Loc::getMessage('STAFFTRACK_DEFAULT_CHECK_IN_DESCRIPTION');
-		self::sendBaseMessage($dialogId, $chatId, $userId, $messageText, $fileIds);
+		$description = (string)$checkInDto->description;
+		$messageText = !empty(trim($description))
+			? $description
+			: (string)Loc::getMessage('STAFFTRACK_DEFAULT_CHECK_IN_DESCRIPTION')
+		;
+		if ($beginSend !== null && !$beginSend())
+		{
+			return 0;
+		}
+
+		$baseMessageId = self::sendBaseMessage($dialogId, $chatId, $userId, $messageText, $fileIds);
+		if ($checkInDto->snapshotUrl === null || $checkInDto->snapshotUrl === '')
+		{
+			return $baseMessageId;
+		}
 
 		return self::sendGeoMessage($checkInDto, $dialogId, $userId, $messageText);
 	}
 
 	/**
-	 * @param list<int> $fileIds
+	 * @param int[] $fileIds
 	 */
-	private static function sendBaseMessage(string $dialogId, int $chatId, int $userId, string $message, array $fileIds): void
+	private static function sendBaseMessage(string $dialogId, int $chatId, int $userId, string $message, array $fileIds): int
 	{
 		if (!empty($fileIds))
 		{
@@ -186,21 +374,21 @@ class MessageService
 				$diskFileIds[] = 'disk' . $fileId;
 			}
 
-			\CIMDisk::UploadFileFromDisk(
+			$result = \CIMDisk::UploadFileFromDisk(
 				$chatId,
 				$diskFileIds,
 				$message,
 				$params
 			);
+
+			return (int)($result['MESSAGE_ID'] ?? 0);
 		}
-		else
-		{
-			\CIMChat::AddMessage([
-				'DIALOG_ID' => $dialogId,
-				'FROM_USER_ID' => $userId,
-				'MESSAGE' => $message,
-			]);
-		}
+
+		return (int)\CIMChat::AddMessage([
+			'DIALOG_ID' => $dialogId,
+			'FROM_USER_ID' => $userId,
+			'MESSAGE' => $message,
+		]);
 	}
 
 	private static function sendGeoMessage(CheckInDto $checkInDto, string $dialogId, int $userId, string $message): int
@@ -227,20 +415,6 @@ class MessageService
 		return (int)$messageId;
 	}
 
-	public static function saveLastSelectedDialogId(int $userId, ?array $dialogIds): void
-	{
-		if ($dialogIds === null)
-		{
-			return;
-		}
-
-		OptionService::getInstance()->save(
-			$userId,
-			Option::LAST_SELECTED_DIALOG_ID,
-			(new DialogSelectionCodec())->encode($dialogIds),
-		);
-	}
-
 	/**
 	 * @param string|null $dialogId
 	 * @param int $userId
@@ -253,6 +427,7 @@ class MessageService
 			'dialogId' => null,
 			'dialogName' => null,
 			'dialogAvatar' => null,
+			'dialogType' => null,
 		];
 
 		if (!self::isImModuleLoaded())
@@ -269,6 +444,7 @@ class MessageService
 		{
 			$dialogName = null;
 			$dialogAvatar = '';
+			$dialogType = null;
 			if (\Bitrix\Im\Dialog::hasAccess($dialogId, $userId))
 			{
 				$chatId = (int)\Bitrix\Im\Dialog::getChatId($dialogId, $userId);
@@ -277,6 +453,7 @@ class MessageService
 				{
 					$dialogName = $chat->getTitle();
 					$dialogAvatar = $chat->getAvatar();
+					$dialogType = $chat->getExtendedType();
 				}
 			}
 		}
@@ -288,15 +465,18 @@ class MessageService
 				return $defaultResult;
 			}
 
+			// @phpstan-ignore argument.type (the PHPDoc of Im\User::getInstance() types the user id as null)
 			$user = \Bitrix\Im\User::getInstance($dialogId);
 			$dialogName = $user->getFullName(false);
 			$dialogAvatar = $user->getAvatar();
+			$dialogType = 'private';
 		}
 
 		return [
 			'dialogId' => $dialogId,
 			'dialogName' => $dialogName,
 			'dialogAvatar' => $dialogAvatar !== '' ? $dialogAvatar : null,
+			'dialogType' => $dialogType,
 		];
 	}
 
@@ -405,7 +585,7 @@ class MessageService
 		}
 	}
 
-	private static function isImModuleLoaded(): bool
+	public static function isImModuleLoaded(): bool
 	{
 		return Loader::includeModule('im');
 	}

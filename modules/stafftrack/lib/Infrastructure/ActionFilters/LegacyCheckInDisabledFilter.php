@@ -13,7 +13,7 @@ use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
 
 final class LegacyCheckInDisabledFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (!Loader::includeModule('stafftrackmobile'))
 		{

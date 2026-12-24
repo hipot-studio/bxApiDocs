@@ -19,6 +19,12 @@ final class Rest extends Base
 		return $field;
 	}
 
+	protected function getFieldDescription(ExternalDatasetField $datasetField): string
+	{
+		// DESCRIPTION of a REST field is its full description, it is published as FIELD_DESCRIPTION_FULL
+		return $datasetField->getName();
+	}
+
 	protected function getResultTableName(): string
 	{
 		return $this->getDataset()->getName();

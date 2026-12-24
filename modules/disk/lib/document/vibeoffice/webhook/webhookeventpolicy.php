@@ -99,9 +99,47 @@ final class WebhookEventPolicy
 			return $fallbackId;
 		}
 
+		// A save the platform vouches for as one of an earlier room may name a subject whose binding a later
+		// room has already closed or moved forward.
 		return $registry->resolveActorForPlacement(
 			$placement['hostDocKey'], $subject, $placement['editorKey'], $placement['rev'],
+			includeLaterPlacements: $placement['newerRoomsContainSnapshot'],
 		) ?? $fallbackId;
+	}
+
+	public static function getSingleAuditSubject(array $payload): int|string|null
+	{
+		$users = $payload['users'] ?? null;
+		$subject = is_array($users) && count($users) === 1 ? ($users[0] ?? null) : null;
+
+		return is_int($subject) || is_string($subject) ? $subject : null;
+	}
+
+	/** @param iterable<int> $participantUserIds */
+	public static function resolveAuditParticipantId(array $payload, iterable $participantUserIds): ?int
+	{
+		$subject = self::getSingleAuditSubject($payload);
+		if (is_string($subject))
+		{
+			if (preg_match('/^[0-9]+$/D', $subject) !== 1 || (string)(int)$subject !== ltrim($subject, '0'))
+			{
+				return null;
+			}
+			$subject = (int)$subject;
+		}
+		if ($subject === null || $subject <= 0)
+		{
+			return null;
+		}
+		foreach ($participantUserIds as $userId)
+		{
+			if ($userId === $subject)
+			{
+				return $subject;
+			}
+		}
+
+		return null;
 	}
 
 	public function classify(string $event, array $payload): Result
@@ -192,6 +230,8 @@ final class WebhookEventPolicy
 		}
 		$data['source'] = $source;
 		$data['snapshotSeq'] = $seq;
+		// The platform states that every newer room of the document was built from this snapshot or a later one.
+		$data['newerRoomsContainSnapshot'] = ($payload['newer_rooms_contain_snapshot_v1'] ?? null) === true;
 		if ($data['legacy'])
 		{
 			$data['finalization'] = in_array($source, ['save', 'forgotten'], true)

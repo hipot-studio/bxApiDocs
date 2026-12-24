@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Config;
 
-use Bitrix\Bizproc\Public\Feature\Template\TemplateVersionHistoryFlag;
 use Bitrix\Main\Config\Option;
 
 /**
@@ -22,11 +21,6 @@ class TemplateHistory
 	private const DEFAULT_VERSION_LIMIT = 10;
 	private const DEFAULT_MERGE_WINDOW = 1800;
 	private const DEFAULT_RETENTION_DAYS = 90;
-
-	public static function isEnabled(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(TemplateVersionHistoryFlag::class);
-	}
 
 	/**
 	 * How many published versions keep their body; the rest stay in the journal as events only.

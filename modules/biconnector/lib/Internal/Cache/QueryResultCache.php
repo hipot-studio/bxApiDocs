@@ -48,7 +48,7 @@ final class QueryResultCache
 	}
 
 	/**
-	 * Builds a capture sink bounded by {@see getMaxEntryBytes()}.
+	 * Builds a response body capture bounded by {@see getMaxEntryBytes()}.
 	 */
 	public static function createCapture(): BodyCapture
 	{

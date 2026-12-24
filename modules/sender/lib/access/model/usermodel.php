@@ -4,6 +4,7 @@ namespace Bitrix\Sender\Access\Model;
 
 use Bitrix\Sender\Access\Permission\PermissionTable;
 use Bitrix\Sender\Access\Role\RoleRelationTable;
+use Bitrix\Sender\Access\Service\RoleDealCategoryService;
 
 /**
  * Bitrix Framework
@@ -33,10 +34,11 @@ class UserModel extends \Bitrix\Main\Access\User\UserModel
 				return $this->roles;
 			}
 
-			$res = RoleRelationTable::query()
+			$query = RoleRelationTable::query()
 				->addSelect('ROLE_ID')
 				->whereIn('RELATION', $this->getAccessCodes())
-				->exec();
+			;
+			$res = RoleDealCategoryService::filterRelationsByExistingDealCategories($query)->exec();
 			foreach ($res as $row)
 			{
 				$this->roles[] = (int) $row['ROLE_ID'];

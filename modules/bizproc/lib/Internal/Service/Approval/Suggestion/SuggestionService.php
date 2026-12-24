@@ -104,8 +104,8 @@ class SuggestionService
 	 */
 	public function reconcile(int $userId, DocumentComplexType $type, string $package, mixed $answer): ?array
 	{
-		$candidates = $this->package->unsign($package, $userId, $type->getKey());
-		if ($candidates === null)
+		$read = $this->package->read($package, $userId, $type->getKey());
+		if ($read === null)
 		{
 			return null;
 		}
@@ -118,8 +118,9 @@ class SuggestionService
 
 		return $this->reconciler->reconcile(
 			$rawRules,
-			$candidates,
+			$read['candidates'],
 			\CBPDocument::signDocumentType($type->toArray()),
+			legacyPackage: $read['version'] < CandidatePackage::VERSION,
 		);
 	}
 
@@ -240,7 +241,7 @@ class SuggestionService
 
 			if ($document)
 			{
-				$evidence[] = new Evidence($decision->taskId, $decision->approve, $document);
+				$evidence[] = new Evidence($decision->taskId, $decision->approve, $document, $decision->decidedAt);
 			}
 		}
 

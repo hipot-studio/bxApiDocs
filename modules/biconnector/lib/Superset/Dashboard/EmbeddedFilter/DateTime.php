@@ -30,6 +30,7 @@ class DateTime extends UrlFilter
 
 	public const PERIOD_DEFAULT = 'default';
 	public const PERIOD_NONE = 'none';
+	public const NO_TIME_RANGE = 'No filter';
 
 	/**
 	 * Superset time_range tokens matching the calendar periods of the global BI setting.
@@ -73,13 +74,8 @@ class DateTime extends UrlFilter
 	}
 
 	/**
-	 * Tells whether the dashboard itself resolves the period: its author has set a
-	 * default value for the time filter in the Superset builder. Such a dashboard is
-	 * left alone — neither the embedded url ({@see NativeFilterBuilder}) nor the assistant
-	 * ({@see \Bitrix\BIConnector\Internal\Integration\AiAssistant\Filter\AppliedFilters})
-	 * imposes the period of the global BI setting on it.
-	 *
-	 * @param array $nativeFilterConfig Native filter config of the dashboard, as Superset returns it.
+	 * Presence of a truthy time default, including legacy non-string values and "No filter".
+	 * The getter's string selection and noTimeRangeAsUnset mode do not affect this embedding check.
 	 */
 	public static function isResolvedByDashboard(array $nativeFilterConfig): bool
 	{
@@ -99,12 +95,73 @@ class DateTime extends UrlFilter
 	}
 
 	/**
+	 * First nonempty string default, or null; noTimeRangeAsUnset also skips "No filter".
+	 */
+	public static function getConfiguredDefaultValue(
+		array $nativeFilterConfig,
+		bool $noTimeRangeAsUnset = false,
+	): ?string
+	{
+		foreach ($nativeFilterConfig as $filterConfig)
+		{
+			if (
+				!is_array($filterConfig)
+				|| ($filterConfig['filterType'] ?? '') !== self::getFilterType()
+				|| !self::hasConfiguredDefault($filterConfig)
+			)
+			{
+				continue;
+			}
+
+			$value = $filterConfig['defaultDataMask']['filterState']['value'];
+			if (!is_string($value) || ($noTimeRangeAsUnset && $value === self::NO_TIME_RANGE))
+			{
+				continue;
+			}
+
+			return $value;
+		}
+
+		return null;
+	}
+
+	/**
 	 * The same question about a single filter of the config.
 	 * The config comes from Superset, so scalars and missing keys must not break the check.
 	 */
 	public static function hasConfiguredDefault(array $filterConfig): bool
 	{
-		return !empty($filterConfig['defaultDataMask']['filterState']['value']);
+		return self::getConfiguredRange($filterConfig) !== null;
+	}
+
+	public static function hasNativeDateRangePreset(array $nativeFilterConfig): bool
+	{
+		foreach ($nativeFilterConfig as $filter)
+		{
+			if (!is_array($filter) || ($filter['filterType'] ?? null) !== self::getFilterType())
+			{
+				continue;
+			}
+			$range = self::getConfiguredRange($filter);
+			if ($range !== null && strcasecmp($range, 'No filter') !== 0)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public static function getConfiguredRange(array $filter): ?string
+	{
+		$mask = $filter['defaultDataMask'] ?? [];
+		$range = $mask['extraFormData']['time_range'] ?? $mask['filterState']['value'] ?? null;
+		if (is_array($range) && array_is_list($range) && count($range) === 1)
+		{
+			$range = $range[0];
+		}
+
+		return is_string($range) && trim($range) !== '' ? trim($range) : null;
 	}
 
 	private function isRange(): bool

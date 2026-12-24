@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Internal\Service\OnlyOffice\Save;
 
 use Bitrix\Disk\Document\Models\DocumentSession;
+use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Document\Models\GuestUser;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
@@ -44,6 +45,44 @@ final class RevokedOnKeyCheck
 		}
 
 		return $this->isRevokedAmong($terminatedSessions, $liveSessions);
+	}
+
+	/**
+	 * Says whether one of the people has an editing session on the key not ended yet and has lost the right to edit
+	 * by every session of his on it: a revoke whose pass has not reached the document yet.
+	 *
+	 * @param int[] $userIds
+	 */
+	public function hasLiveEditorWithoutTheRight(string $documentKey, array $userIds): bool
+	{
+		if ($userIds === [])
+		{
+			return false;
+		}
+
+		$sessions = DocumentSession::getModelList([
+			'filter' => [
+				'=EXTERNAL_HASH' => $documentKey,
+				'@USER_ID' => $userIds,
+				'=TYPE' => DocumentSession::TYPE_EDIT,
+				'!@STATUS' => DocumentSessionTable::TERMINAL_STATUSES,
+			],
+		]);
+
+		$sessionsByUser = [];
+		foreach ($sessions as $session)
+		{
+			$sessionsByUser[(int)$session->getUserId()][] = $session;
+		}
+		foreach ($sessionsByUser as $userSessions)
+		{
+			if ($this->isRevoked($userSessions))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

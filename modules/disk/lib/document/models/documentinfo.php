@@ -176,6 +176,15 @@ final class DocumentInfo extends Model
 		return $this->getContentStatus() === self::CONTENT_STATUS_SAVED;
 	}
 
+	public function keepsOnlyOfficeEditorContent(): bool
+	{
+		return in_array(
+			$this->getContentStatus(),
+			[self::CONTENT_STATUS_SAVE_REJECTED, self::CONTENT_STATUS_INTERRUPTED],
+			true,
+		);
+	}
+
 	public function wasForceSaved(): bool
 	{
 		$forceSavedStatuses = [

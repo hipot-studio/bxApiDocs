@@ -16,6 +16,7 @@ trait ConditionalGlobalFieldMutationTrait
 		array $property,
 		string $expectedVisibility,
 		?int $userId = null,
+		?array $expectedField = null,
 	): UpdateResult
 	{
 		$fields = static::prepareFieldsByProperty($property, $userId);
@@ -46,7 +47,14 @@ trait ConditionalGlobalFieldMutationTrait
 		$fieldsToDb = static::replaceFieldName($fieldsToDb);
 		if ($fieldsToDb)
 		{
-			static::updateByFilter(['=ID' => $id, '=VISIBILITY' => $expectedVisibility], $fieldsToDb);
+			$filter = ['=ID' => $id, '=VISIBILITY' => $expectedVisibility];
+			if ($expectedField !== null)
+			{
+				// null matches a NULL column as '' does (CSQLWhere), so a value read from the row matches it again
+				$filter['=PROPERTY_TYPE'] = $expectedField['RawType'] ?? null;
+				$filter['=IS_MULTIPLE'] = $expectedField['RawMultiple'] ?? null;
+			}
+			static::updateByFilter($filter, $fieldsToDb);
 			$result->setAffectedRowsCount($entity->getConnection());
 			static::cleanCache();
 		}

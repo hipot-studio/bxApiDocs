@@ -61,6 +61,28 @@ class TableLinkRepository
 	}
 
 	/**
+	 * @param string[] $tableCodes
+	 *
+	 * @return TableLink[] The links where any of the tables is the child or the parent, by ID ascending.
+	 */
+	public function findTouching(array $tableCodes): array
+	{
+		if ($tableCodes === [])
+		{
+			return [];
+		}
+
+		return $this->fetchLinks([
+			'filter' => [
+				'LOGIC' => 'OR',
+				'@TABLE_CODE' => $tableCodes,
+				'@PARENT_TABLE_CODE' => $tableCodes,
+			],
+			'order' => ['ID' => 'ASC'],
+		]);
+	}
+
+	/**
 	 * Adds a link without an ID and updates the link with one.
 	 *
 	 * @throws DuplicateEntryException When the table already has another link.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\Approval;
 
+use Bitrix\Bizproc\Internal\Repository\Approval\RunRepository;
 use Bitrix\Bizproc\Internal\Service\Approval\Messenger\Entity\ApprovalTaskMessage;
 use Bitrix\Main\Diag\LoggerFactory;
 use Psr\Log\LoggerInterface;
@@ -32,6 +33,7 @@ class TaskListener
 	public function __construct(
 		private readonly AvailabilityService $availability = new AvailabilityService(),
 		private readonly RuleChainProvider $chainProvider = new RuleChainProvider(),
+		private readonly RunRepository $runs = new RunRepository(),
 	)
 	{
 	}
@@ -97,6 +99,33 @@ class TaskListener
 		}
 
 		$this->send(new ApprovalTaskMessage($taskId, $workflowId, $userIds));
+		$this->markQueued($taskId, $workflowId, $userIds);
+	}
+
+	/**
+	 * The mark of the list of processes: the task waits for the automation. The message is already sent,
+	 * so a failure here costs the mark alone and is logged.
+	 *
+	 * @param list<int> $userIds
+	 */
+	private function markQueued(int $taskId, string $workflowId, array $userIds): void
+	{
+		try
+		{
+			$this->runs->markQueued($taskId, $workflowId, $userIds);
+		}
+		catch (\Throwable $error)
+		{
+			$this->getLogger()?->warning(
+				'Bizproc: an approval task queued for the automation was not marked as queued: {message}',
+				[
+					'taskId' => $taskId,
+					'workflowId' => $workflowId,
+					'message' => $error->getMessage(),
+					'errorClass' => get_class($error),
+				],
+			);
+		}
 	}
 
 	/**
@@ -113,9 +142,10 @@ class TaskListener
 
 	/**
 	 * Null while the logger is switched off in the registry: there is nothing to write the diagnostics
-	 * to, and the creation of the task must not pay for the attempt.
+	 * to, and the creation of the task must not pay for the attempt. The only member of the diagnostics a
+	 * test replaces.
 	 */
-	private function getLogger(): ?LoggerInterface
+	protected function getLogger(): ?LoggerInterface
 	{
 		return (new LoggerFactory(alwaysReturnLogger: false))->createById(self::LOGGER_ID);
 	}

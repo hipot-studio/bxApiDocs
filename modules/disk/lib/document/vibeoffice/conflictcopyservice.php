@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Document\Vibeoffice;
 
+use Bitrix\Disk\Document\Vibeoffice\Logging\SaveFailureDiagnostic;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
@@ -19,14 +20,30 @@ final class ConflictCopyService
 {
 	/** The bound copy cannot receive the editor result any more: removed, trashed, moved or read-only. */
 	public const ERROR_STALE_COPY = 'vibeoffice_conflict_copy_stale';
+	public const ERROR_QUOTA = 'vibeoffice_conflict_copy_quota';
+
+	public static function getNameForOriginal(File $original): string
+	{
+		return self::getCopyName($original->getName(), $original->getExtension());
+	}
+
+	public static function getCopyName(string $fileName, string $extension): string
+	{
+		$name = $extension === '' ? $fileName : mb_substr($fileName, 0, -mb_strlen($extension) - 1);
+
+		return (string)Loc::getMessage('DISK_VIBEOFFICE_CONFLICT_COPY_NAME', ['#NAME#' => $name]);
+	}
 
 	/** The caller owns the document transaction and commits the copy together with the receipt. */
 	public function save(
-		File $original,
+		string $name,
+		string $extension,
 		array $stagedFile,
 		int $ownerId,
 		?int $existingCopyId,
 		bool $disableJoin = true,
+		?int $originalObjectId = null,
+		array $writeOptions = [],
 	): Result
 	{
 		if ($ownerId <= 0)
@@ -46,17 +63,30 @@ final class ConflictCopyService
 			$row = DocumentStateRepository::fetchForUpdate($query);
 			$copy = $row ? File::buildFromArray($row) : null;
 			if (
-				!$copy || $copy->isDeleted() || (int)$copy->getId() === (int)$original->getId()
+				!$copy || $copy->isDeleted() || (int)$copy->getId() === $originalObjectId
 				|| (int)$copy->getStorageId() !== (int)$storage->getId()
 				|| (int)$copy->getCreatedBy() !== $ownerId || !$copy->canUpdate($securityContext)
 			)
 			{
 				return $this->failure('The conflict copy is no longer writable.', self::ERROR_STALE_COPY);
 			}
-			$version = $copy->addVersion($stagedFile, $ownerId, $disableJoin, ['commentAttachedObjects' => false]);
+			$version = $copy->addVersion(
+				$stagedFile, $ownerId, $disableJoin, ['commentAttachedObjects' => false] + $writeOptions,
+			);
 			if (!$version || (int)$copy->getFileId() !== (int)$stagedFile['ID'])
 			{
-				return $this->failure('Could not save the conflict copy version.');
+				$reason = !$version ? SaveFailureDiagnostic::reasonFromErrors($copy->getErrors()) : null;
+
+				return match ($reason)
+				{
+					'quota_exceeded' => $this->failure(
+						'The conflict copy exceeds the storage quota.', self::ERROR_QUOTA,
+					),
+					'format_restricted' => $this->failure(
+						'The conflict copy version was refused.', 'format_restricted',
+					),
+					default => $this->failure('Could not save the conflict copy version.'),
+				};
 			}
 
 			return (new Result())->setData(['file' => $copy, 'versionId' => (int)$version->getId()]);
@@ -69,7 +99,7 @@ final class ConflictCopyService
 		}
 		if (\Bitrix\Disk\Configuration::isEnabledStorageSizeRestriction() && !$storage->isPossibleToUpload((int)$stagedFile['FILE_SIZE']))
 		{
-			return $this->failure('The conflict copy exceeds the storage quota.');
+			return $this->failure('The conflict copy exceeds the storage quota.', self::ERROR_QUOTA);
 		}
 		$rightsManager = $driver->getRightsManager();
 		$ownerCode = 'U' . $ownerId;
@@ -88,10 +118,6 @@ final class ConflictCopyService
 			];
 		}
 		$rights[] = ['ACCESS_CODE' => $ownerCode, 'TASK_ID' => $fullTask, 'NEGATIVE' => 0];
-		$extension = $original->getExtension();
-		$name = Loc::getMessage('DISK_VIBEOFFICE_CONFLICT_COPY_NAME', [
-			'#NAME#' => $extension === '' ? $original->getName() : mb_substr($original->getName(), 0, -mb_strlen($extension) - 1),
-		]);
 		if (!$name)
 		{
 			return $this->failure('The conflict copy name is unavailable.');
@@ -102,6 +128,10 @@ final class ConflictCopyService
 			'SIZE' => (int)$stagedFile['FILE_SIZE'],
 			'CREATED_BY' => $ownerId,
 		], $rights, true);
+		if (!$copy && SaveFailureDiagnostic::reasonFromErrors($folder->getErrors()) === 'quota_exceeded')
+		{
+			return $this->failure('The conflict copy exceeds the storage quota.', self::ERROR_QUOTA);
+		}
 		if (!$copy || $rightsManager->getErrors())
 		{
 			return $this->failure('Could not create a private conflict copy.');

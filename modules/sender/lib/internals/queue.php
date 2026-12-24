@@ -225,7 +225,7 @@ class Queue
 	/**
 	 * Return next item from list.
 	 * Save item to DB if $isAutoSaveEnabled is true.
-	 * Check item as User if $isUserCheckEnabled is true.
+	 * Check item as active User if $isUserCheckEnabled is true; return null if no item passes the check.
 	 * Check item for work time if $isWorkTimeCheckEnabled is true.
 	 *
 	 * @return string|null
@@ -263,7 +263,12 @@ class Queue
 
 		if (!$nextItem)
 		{
-			$nextItem = $reservedItem ? $reservedItem : $list[0];
+			$nextItem = $reservedItem ?: ($this->isUserCheckEnabled ? null : $list[0]);
+		}
+
+		if ($nextItem === null)
+		{
+			return null;
 		}
 
 		$this->setLastItem($nextItem);
@@ -344,7 +349,14 @@ class Queue
 			return false;
 		}
 
-		$row = UserTable::getRowById($userId);
+		$row = UserTable::getRow([
+			'select' => ['ID'],
+			'filter' => [
+				'=ID' => (int)$userId,
+				'=ACTIVE' => 'Y',
+			],
+		]);
+
 		return is_array($row);
 	}
 

@@ -200,7 +200,7 @@ class EmployeeSearchService
 		foreach ($userIds as $userId)
 		{
 			$officeId = $officeIds[$userId] ?? null;
-			if ($officeId !== null && $userId !== $viewerId)
+			if ($officeId !== null)
 			{
 				$officeIdByUserId[$userId] = $officeId;
 			}

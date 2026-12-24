@@ -6,6 +6,7 @@ use Bitrix\Mail;
 use Bitrix\Mail\Helper\MailboxDirectoryHelper;
 use Bitrix\Mail\Helper\Message\MessageInternalDateHandler;
 use Bitrix\Mail\Internal\Entity\SourceGeneration\Context;
+use Bitrix\Mail\Internal\Service\Folder\FailedSubscriptions;
 use Bitrix\Mail\Internal\Service\SourceGeneration\GenerationScope;
 use Bitrix\Mail\Internal\Service\SourceGeneration\Matching\CanonicalMessageData;
 use Bitrix\Mail\Internal\Service\SourceGeneration\Matching\MatchDecision;
@@ -202,7 +203,12 @@ class Imap extends Mail\Helper\Mailbox
 	{
 		parent::__construct($mailbox);
 
-		$this->client = new Mail\Imap(
+		$this->client = $this->createImapClient($mailbox);
+	}
+
+	private function createImapClient(array $mailbox): Mail\Imap
+	{
+		return new Mail\Imap(
 			$mailbox['SERVER'],
 			$mailbox['PORT'],
 			$mailbox['USE_TLS'] == 'Y' || $mailbox['USE_TLS'] == 'S',
@@ -210,6 +216,87 @@ class Imap extends Mail\Helper\Mailbox
 			$mailbox['LOGIN'],
 			$mailbox['PASSWORD']
 		);
+	}
+
+	private int $oauthAttemptClientErrorCount = 0;
+
+	protected function prepareOAuthSyncAttempt(): bool
+	{
+		$pool = Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$mailbox = Mail\MailboxTable::getById((int)$this->mailbox['ID'])->fetch();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+
+		if (!$mailbox || (int)$mailbox['SYNC_LOCK'] !== (int)$this->mailbox['SYNC_LOCK'])
+		{
+			return false;
+		}
+		foreach (['PASSWORD', 'LOGIN', 'SERVER', 'PORT', 'USE_TLS', 'SERVICE_ID', 'USER_ID'] as $field)
+		{
+			if ((string)($mailbox[$field] ?? '') !== (string)($this->mailbox[$field] ?? ''))
+			{
+				return false;
+			}
+		}
+
+		// A retained authenticated connection can still use the token from before same-UID recovery.
+		$this->client = $this->createImapClient($mailbox);
+
+		return true;
+	}
+
+	protected function resetOAuthSyncFailure(): void
+	{
+		$this->oauthAttemptClientErrorCount = count($this->client->getErrors());
+		$this->client->resetOAuthRefreshFailure();
+		$this->stoppedOnTimeQuota = false;
+	}
+
+	protected function isOAuthSyncInterrupted(): bool
+	{
+		return parent::isOAuthSyncInterrupted() || $this->stoppedOnTimeQuota;
+	}
+
+	protected function hasOAuthSyncErrors(): bool
+	{
+		return parent::hasOAuthSyncErrors()
+			|| count($this->client->getErrors()) > $this->oauthAttemptClientErrorCount;
+	}
+
+	protected function getOAuthSyncFailure(): ?OAuthFailureContext
+	{
+		$refreshFailure = $this->client->getOAuthRefreshFailure();
+		if ($refreshFailure !== null)
+		{
+			return $refreshFailure;
+		}
+
+		$errors = array_slice($this->client->getErrors()->toArray(), $this->oauthAttemptClientErrorCount);
+		if (self::hasTransportError($errors))
+		{
+			$meta = Mail\Helper\OAuth::parseMeta($this->mailbox['PASSWORD']);
+
+			return new OAuthFailureContext(
+				provider: strtolower($meta['service'] ?? ''),
+				stage: 'imap',
+				transportFailure: true,
+				httpStatus: null,
+				oauthError: null,
+				microsoftCode: null,
+				refreshRequired: false,
+				refreshPresent: false,
+				refreshSupported: false,
+				providerRestricted: false,
+			);
+		}
+
+		return null;
 	}
 
 	public function getSyncStatusTotal()
@@ -1960,6 +2047,7 @@ class Imap extends Mail\Helper\Mailbox
 		];
 
 		$this->cacheDirs();
+		$this->retryFailedSubscriptions();
 
 		$currentDir = null;
 
@@ -2028,6 +2116,26 @@ class Imap extends Mail\Helper\Mailbox
 		}
 
 		return $syncReport;
+	}
+
+	/**
+	 * The folders the portal created while the server refused to subscribe them are subscribed again,
+	 * so that the other clients of the mailbox see them. The repeat has a small budget of its own and is
+	 * skipped when the pass has no time left for letters.
+	 */
+	protected function retryFailedSubscriptions(): void
+	{
+		if ($this->isTimeQuotaExceeded())
+		{
+			return;
+		}
+
+		$treePaths = array_map(
+			static fn ($dir): string => (string)$dir->getPath(),
+			array_values($this->getDirsHelper()->getDirs()),
+		);
+
+		(new FailedSubscriptions())->retry((int)$this->mailbox['ID'], $this->client, $treePaths);
 	}
 
 	/**
@@ -2257,6 +2365,7 @@ class Imap extends Mail\Helper\Mailbox
 			$where,
 			Main\Entity\Query::buildFilterSql($entity, ['@ID' => $messageIds]),
 		));
+		MessageInternalDateHandler::clearStartInternalDate((int)$mailboxId, $dir->getDirMd5());
 
 		return false;
 	}
@@ -2549,7 +2658,8 @@ class Imap extends Mail\Helper\Mailbox
 					},
 				);
 
-				if ($failOnLocalError)
+				// Lease loss stops the pass without a verdict on the interrupted message
+				if ($failOnLocalError && !$this->hasLostSyncLock())
 				{
 					if ($syncResult === false)
 					{
@@ -4785,6 +4895,12 @@ class Imap extends Mail\Helper\Mailbox
 
 		if ($messageId === 0 && false !== $message['__parts'])
 		{
+			// A pass whose lease went to another process leaves the letter DOWNLOADED to the new holder
+			if (!$this->keepSyncLock())
+			{
+				return false;
+			}
+
 			$dir = $this->getDirsHelper()->getDirByPath($dirPath);
 
 			$messageId = $this->cacheMessage(
@@ -4844,7 +4960,18 @@ class Imap extends Mail\Helper\Mailbox
 		}
 		elseif (!$this->linkMessage($fields['ID'], $messageId))
 		{
-			return false;
+			$linkedId = $this->resolveLostLink((string)$fields['ID'], (int)$messageId);
+			if ($linkedId <= 0)
+			{
+				return false;
+			}
+
+			if ($linkedId !== (int)$messageId)
+			{
+				$hashesMap[$fields['HEADER_MD5']] = $linkedId;
+
+				return $this->completeMessageSync($fields['ID']);
+			}
 		}
 
 		if (Mail\Helper\Label\LabelsFeature::isEnabled())
@@ -5647,7 +5774,7 @@ class Imap extends Mail\Helper\Mailbox
 
 		$params['log_parts'] = $message['__parts'];
 
-		return \CMailMessage::saveMessage(
+		$messageId = \CMailMessage::saveMessage(
 			$this->mailbox['ID'],
 			$dummyBody,
 			$message['__header'],
@@ -5656,6 +5783,11 @@ class Imap extends Mail\Helper\Mailbox
 			$attachments,
 			$params
 		);
+
+		// A parsed letter is saved past the parent method, so the projection is brought up to date here as well
+		Mail\Helper\Message::syncConversationProjection((int)$this->mailbox['ID'], (int)$messageId);
+
+		return $messageId;
 	}
 
 	/**

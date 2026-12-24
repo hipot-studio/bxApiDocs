@@ -13,6 +13,7 @@ final class AuditSettingsState implements JsonSerializable
 	public function __construct(
 		public readonly bool $enabled,
 		public readonly string $retentionPeriod,
+		public readonly array $availableRetentionPeriods,
 		public readonly bool $wasEverEnabled,
 		public readonly bool $canCollect,
 		public readonly bool $canView,
@@ -28,6 +29,7 @@ final class AuditSettingsState implements JsonSerializable
 		return [
 			'enabled' => $this->enabled,
 			'retentionPeriod' => $this->retentionPeriod,
+			'availableRetentionPeriods' => $this->availableRetentionPeriods,
 			'wasEverEnabled' => $this->wasEverEnabled,
 			'canCollect' => $this->canCollect,
 			'canView' => $this->canView,

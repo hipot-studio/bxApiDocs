@@ -33,7 +33,8 @@ use Bitrix\Main\Type\DateTime;
  *
  * The shared call window (a list of Unix timestamps) is stored in
  * {@see \Bitrix\Main\Data\Cache} with a TTL equal to the window, mirroring
- * {@see \Bitrix\AiAssistant\External\AiNode\Limiter\RateLimiter}.
+ * {@see \Bitrix\AiAssistant\External\AiNode\Limiter\RateLimiter}, and is read, checked and written
+ * under a named lock per user of its own, the same way as the destructive window.
  */
 class BiToolsRateLimiter
 {
@@ -46,7 +47,8 @@ class BiToolsRateLimiter
 	private const CACHE_DIR = '/biconnector/ai_tools_ratelimit/';
 	public const DESTRUCTIVE_KEY_PREFIX = 'destructive:';
 	private const DESTRUCTIVE_LOCK_PREFIX = 'biconnector_bi_destructive_';
-	private const DESTRUCTIVE_LOCK_TIMEOUT_SECONDS = 2;
+	public const CALLS_LOCK_PREFIX = 'biconnector_bi_tools_rate_';
+	private const LOCK_TIMEOUT_SECONDS = 2;
 
 	private readonly SqlLabLockManager $lockManager;
 	private readonly bool $ownsLockManager;
@@ -72,27 +74,29 @@ class BiToolsRateLimiter
 	 */
 	public function consume(int $userId): array
 	{
-		$key = $this->getCacheKey($userId);
-		$cacheDir = $this->getCacheDir($userId);
-		$now = time();
+		return $this->underUserLock(self::CALLS_LOCK_PREFIX . $userId, function () use ($userId): array {
+			$key = $this->getCacheKey($userId);
+			$cacheDir = $this->getCacheDir($userId);
+			$now = time();
 
-		$timestamps = self::filterWithinWindow($this->read($key, $cacheDir), $now);
+			$timestamps = self::filterWithinWindow($this->read($key, $cacheDir), $now);
 
-		if (count($timestamps) >= self::MAX_REQUESTS)
-		{
+			if (count($timestamps) >= self::MAX_REQUESTS)
+			{
+				return [
+					'allowed' => false,
+					'retryAfter' => self::retryAfter($timestamps, $now),
+				];
+			}
+
+			$timestamps[] = $now;
+			$this->write($key, $cacheDir, $timestamps);
+
 			return [
-				'allowed' => false,
-				'retryAfter' => self::retryAfter($timestamps, $now),
+				'allowed' => true,
+				'retryAfter' => 0,
 			];
-		}
-
-		$timestamps[] = $now;
-		$this->write($key, $cacheDir, $timestamps);
-
-		return [
-			'allowed' => true,
-			'retryAfter' => 0,
-		];
+		});
 	}
 
 	/**
@@ -113,8 +117,35 @@ class BiToolsRateLimiter
 	 */
 	public function consumeObject(int $userId, string $objectKey): array
 	{
-		$lockName = self::DESTRUCTIVE_LOCK_PREFIX . $userId;
-		if (!$this->lockManager->acquire($lockName, self::DESTRUCTIVE_LOCK_TIMEOUT_SECONDS))
+		return $this->underUserLock(
+			self::DESTRUCTIVE_LOCK_PREFIX . $userId,
+			function () use ($userId, $objectKey): array {
+				try
+				{
+					return $this->consumeObjectLocked($userId, $objectKey);
+				}
+				catch (\Throwable)
+				{
+					return [
+						'allowed' => false,
+						'retryAfter' => 1,
+					];
+				}
+			},
+		);
+	}
+
+	/**
+	 * Runs a read-check-write of a window under the named lock of the user's window: parallel calls of one
+	 * user cannot all take the same free place. A call that could not take the lock in time is refused with
+	 * a retry in a second.
+	 *
+	 * @param \Closure(): array{allowed: bool, retryAfter: int} $consume
+	 * @return array{allowed: bool, retryAfter: int}
+	 */
+	private function underUserLock(string $lockName, \Closure $consume): array
+	{
+		if (!$this->lockManager->acquire($lockName, self::LOCK_TIMEOUT_SECONDS))
 		{
 			return [
 				'allowed' => false,
@@ -124,14 +155,7 @@ class BiToolsRateLimiter
 
 		try
 		{
-			return $this->consumeObjectLocked($userId, $objectKey);
-		}
-		catch (\Throwable)
-		{
-			return [
-				'allowed' => false,
-				'retryAfter' => 1,
-			];
+			return $consume();
 		}
 		finally
 		{

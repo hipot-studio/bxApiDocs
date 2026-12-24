@@ -43,7 +43,7 @@ class CheckInByDayTable extends DataManager
 		return 'b_stafftrack_check_in_by_day';
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			new IntegerField(

@@ -346,6 +346,17 @@ class MessageMail implements Message\iBase, Message\iMailable
 	 */
 	public function saveConfiguration(Message\Configuration $configuration)
 	{
+		return $this->saveMailConfiguration($configuration, false);
+	}
+
+	public function saveTriggerPresetConfiguration(Message\Configuration $configuration): Result
+	{
+		// The preset selector has no agreement field.
+		return $this->saveMailConfiguration($configuration, !$configuration->getId());
+	}
+
+	private function saveMailConfiguration(Message\Configuration $configuration, bool $isTriggerPreset): Result
+	{
 		$this->configuration = $configuration;
 
 		try
@@ -373,25 +384,31 @@ class MessageMail implements Message\iBase, Message\iMailable
 			return $result;
 		}
 
-		if (Integration\Bitrix24\Service::isCloud())
+		$isCloud = $this->isCloud();
+		if ($isCloud)
 		{
 			if ($mailBody && mb_strpos($mailBody, '#UNSUBSCRIBE_LINK#') === false)
 			{
 				$result = new Result();
 				$result->addError(new Error(Loc::getMessage('SENDER_INTEGRATION_MAIL_MESSAGE_ERR_NO_UNSUB_LINK')));
-			}
-
-			if (
-				$mailBody
-				&& $configuration->getOption('APPROVE_CONFIRMATION')->getValue() === 'Y'
-				&& !$configuration->getOption('APPROVE_CONFIRMATION_CONSENT')->getValue()
-			)
-			{
-				$result = new Result();
-				$result->addError(new Error(Loc::getMessage('SENDER_INTEGRATION_MAIL_MESSAGE_ERR_NO_APPROVE_CONFIRMATION_CONSENT')));
 
 				return $result;
 			}
+		}
+
+		if (
+			($isCloud || !$isTriggerPreset)
+			&& $mailBody
+			&& $configuration->getOption('APPROVE_CONFIRMATION')->getValue() === 'Y'
+			&& !$configuration->getOption('APPROVE_CONFIRMATION_CONSENT')->getValue()
+		)
+		{
+			$result = new Result();
+			$result->addError(new Error(
+				Loc::getMessage('SENDER_INTEGRATION_MAIL_MESSAGE_ERR_NO_APPROVE_CONFIRMATION_CONSENT'),
+			));
+
+			return $result;
 		}
 		parse_str(
 			$this->configuration->getOption('LINK_PARAMS')->getValue(),
@@ -418,10 +435,21 @@ class MessageMail implements Message\iBase, Message\iMailable
 		{
 			$this->configuration->getOption('TRACK_MAIL')->setValue('N');
 		}
-		return Entity\Message::create()
+		$message = Entity\Message::create()
 			->setCode($this->getCode())
 			->setUtm($utm)
-			->saveConfiguration($this->configuration);
+		;
+		try
+		{
+			return $message->saveConfiguration($this->configuration);
+		}
+		finally
+		{
+			if ($isTriggerPreset && $message->getId() && !$configuration->getId())
+			{
+				$configuration->setId($message->getId());
+			}
+		}
 	}
 
 	/**
@@ -435,6 +463,11 @@ class MessageMail implements Message\iBase, Message\iMailable
 		return Entity\Message::create()
 			->setCode($this->getCode())
 			->copyConfiguration($id);
+	}
+
+	protected function isCloud(): bool
+	{
+		return Integration\Bitrix24\Service::isCloud();
 	}
 
 	/**

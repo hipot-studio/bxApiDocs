@@ -154,6 +154,40 @@ class AppMapper
 		return $ormModel;
 	}
 
+	public function convertToRow(App $app): array
+	{
+		$status = $app->getStoredStatus() !== '' || $app->isStatusChanged()
+			? AppStatus::fromComponents($app->getOrigin(), $app->getPricingModel(), $app->getLicenseState())->value
+			: '';
+
+		return [
+			'ID' => (string)$app->getId(),
+			'CLIENT_ID' => $app->getClientId(),
+			'CODE' => $app->getCode(),
+			'ACTIVE' => $app->isActive() ? 'Y' : 'N',
+			'INSTALLED' => $app->isInstalled() ? 'Y' : 'N',
+			'INSTALL_COMPLETION_MODE' => $app->getInstallCompletionMode()->value,
+			'URL' => $app->getUrl(),
+			'URL_DEMO' => $app->getUrlDemo(),
+			'URL_INSTALL' => $app->getUrlInstall(),
+			'URL_SETTINGS' => $app->getUrlSettings(),
+			'VERSION' => $app->getVersion(),
+			'SCOPE' => implode(',', $app->getScope()),
+			'STATUS' => $status,
+			'DATE_CREATE' => $app->getDateCreate(),
+			'DATE_INSTALL' => $app->getDateInstall(),
+			'DATE_FINISH' => $app->getDateFinish(),
+			'IS_TRIALED' => $app->isTrialed() ? 'Y' : 'N',
+			'SHARED_KEY' => $app->getSharedKey(),
+			'CLIENT_SECRET' => $app->getClientSecret(),
+			'APP_NAME' => $app->getAppName(),
+			'APPLICATION_TOKEN' => $app->getApplicationToken(),
+			'MOBILE' => $app->isMobile() ? 'Y' : 'N',
+			'USER_INSTALL' => $app->isUserInstall() ? 'Y' : 'N',
+			'ACCESS' => (string)$app->getAccess(),
+		];
+	}
+
 	public function convertAttributeFromOrm(EO_AppAttribute $ormModel): AppAttribute
 	{
 		$attribute = new AppAttribute(

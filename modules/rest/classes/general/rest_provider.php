@@ -306,8 +306,8 @@ class CRestProvider extends IRestService
 					}
 					$queryData = parse_url($call);
 
-					$method = $queryData['path'];
-					$query = $queryData['query'];
+						$method = $queryData['path'] ?? '';
+						$query = $queryData['query'] ?? null;
 
 					$arParams = CRestUtil::ParseBatchQuery($query, $arResult);
 					if (method_exists('CSecurityFilter', 'processVar'))
@@ -315,7 +315,14 @@ class CRestProvider extends IRestService
 						$arParams = CSecurityFilter::processVar($arParams);
 					}
 
-					if (
+						if (str_starts_with($call, '/'))
+						{
+							$res = [
+								'error' => RestException::ERROR_METHOD_NOT_FOUND,
+								'error_description' => 'Method not found!',
+							];
+						}
+						elseif (
 						$method === CRestUtil::METHOD_DOWNLOAD
 						|| $method === CRestUtil::METHOD_UPLOAD
 						|| $method === Client::METHOD_BATCH
@@ -646,6 +653,11 @@ class CRestProvider extends IRestService
 				'CODE_EMPTY',
 				CRestServer::STATUS_WRONG_REQUEST
 			);
+		}
+
+		if (!is_string($params['CODE']))
+		{
+			throw new Exceptions\ArgumentTypeException('CODE', 'string');
 		}
 
 		if(\Bitrix\Main\ModuleManager::isModuleInstalled('bitrix24') && Loader::includeModule('bitrix24'))

@@ -9,21 +9,26 @@ use Bitrix\Intranet\User\ActionRule\ActionRule;
 use Bitrix\Intranet\User\ActionRule\ActionRuleFactory;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
-use Bitrix\Main\Data\Cache;
+use Bitrix\Main\Data\ManagedCache;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 
 class UserService
 {
 	private Contract\Repository\UserRepository $intranetUserRepository;
-	private Cache $cache;
-	private const BASE_CACHE_DIR = 'intranet/user/';
+	private ManagedCache $cache;
+	private const CACHE_TABLE_ID = 'intranet_user';
+	private const ADMIN_IDS_CACHE_ID = 'intranet_admin_id_list';
+	private const INTEGRATOR_IDS_CACHE_ID = 'intranet_integrator_id_list';
 	private const CACHE_TTL = 86400;
 
-	public function __construct(?Contract\Repository\UserRepository $userRepository = null)
+	public function __construct(
+		?Contract\Repository\UserRepository $userRepository = null,
+		?ManagedCache $managedCache = null,
+	)
 	{
 		$this->intranetUserRepository = $userRepository ?? ServiceContainer::getInstance()->userRepository();
-		$this->cache = Application::getInstance()->getCache();
+		$this->cache = $managedCache ?? Application::getInstance()->getManagedCache();
 	}
 
 	public function getEmployeeGroupIds(string $siteId): array
@@ -33,49 +38,37 @@ class UserService
 
 	public function getAdminUserIds(): array
 	{
-		if ($this->cache->initCache(self::CACHE_TTL, 'admin_id_list', self::BASE_CACHE_DIR))
+		if ($this->cache->read(self::CACHE_TTL, self::ADMIN_IDS_CACHE_ID, self::CACHE_TABLE_ID))
 		{
-			$ids = $this->cache->getVars();
+			return $this->cache->get(self::ADMIN_IDS_CACHE_ID);
 		}
-		else
-		{
-			$ids = $this->intranetUserRepository
-				->findUsersByUserGroup(1)
-				->getIds()
-			;
 
-			if ($this->cache->startDataCache())
-			{
-				$this->cache->endDataCache($ids);
-			}
-		}
+		$ids = $this->intranetUserRepository
+			->findUsersByUserGroup(1)
+			->getIds()
+		;
+		$this->cache->set(self::ADMIN_IDS_CACHE_ID, $ids);
 
 		return $ids;
 	}
 
 	public function getIntegratorUserIds(): array
 	{
-		if ($this->cache->initCache(self::CACHE_TTL, 'integrator_id_list', self::BASE_CACHE_DIR))
+		if ($this->cache->read(self::CACHE_TTL, self::INTEGRATOR_IDS_CACHE_ID, self::CACHE_TABLE_ID))
 		{
-			$ids = $this->cache->getVars();
+			return $this->cache->get(self::INTEGRATOR_IDS_CACHE_ID);
 		}
-		else
+
+		$ids = [];
+
+		if (Loader::includeModule('bitrix24'))
 		{
-			$ids = [];
-
-			if (Loader::includeModule('bitrix24'))
-			{
-				$ids = $this->intranetUserRepository
-					->findUsersByUserGroup(\CBitrix24::getIntegratorGroupId())
-					->getIds()
-				;
-			}
-
-			if ($this->cache->startDataCache())
-			{
-				$this->cache->endDataCache($ids);
-			}
+			$ids = $this->intranetUserRepository
+				->findUsersByUserGroup(\CBitrix24::getIntegratorGroupId())
+				->getIds()
+			;
 		}
+		$this->cache->set(self::INTEGRATOR_IDS_CACHE_ID, $ids);
 
 		return $ids;
 	}
@@ -175,7 +168,7 @@ class UserService
 
 	public function clearCache(): void
 	{
-		$this->cache->cleanDir(self::BASE_CACHE_DIR);
+		$this->cache->cleanDir(self::CACHE_TABLE_ID);
 	}
 
 	public function isActionAvailableForUser(User $user, UserActionDictionary $action): bool

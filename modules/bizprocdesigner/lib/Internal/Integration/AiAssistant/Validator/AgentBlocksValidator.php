@@ -15,7 +15,6 @@ use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Cache\BlockDescriptionCache;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
-use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexConstruction;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSetting;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSettingCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolLanesView;
@@ -768,10 +767,7 @@ final class AgentBlocksValidator
 			{
 				foreach ($rule->constructions as $constructionIndex => $construction)
 				{
-					if (
-						$construction->type !== AgentComplexConstruction::TYPE_ACTION
-						&& $construction->type !== AgentComplexConstruction::TYPE_FILTER
-					)
+					if (!$construction->carriesSettings())
 					{
 						continue;
 					}
@@ -783,7 +779,9 @@ final class AgentBlocksValidator
 						continue;
 					}
 
-					$location = "block:{$block->id}|port:{$portId}|rule:{$rule->id}|construction:{$constructionIndex}";
+					$location = "block:{$block->id}|port:{$portId}|rule:{$rule->id}"
+						. "|construction:{$constructionIndex}|kind:{$construction->type}"
+					;
 					$restrictedNames = $this->restrictedSettings->namesFor($activityCode, $documentType);
 					foreach ($settings as $name => $value)
 					{

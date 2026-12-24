@@ -41,6 +41,11 @@ class RuleDraftService
 	public const CONTEXT_ID = 'approval_rule_draft';
 	/** The label of the i-th candidate of a question about candidates is this prefix and i, counted from 1. */
 	public const LABEL_PREFIX = 'V';
+	/** The most options of one list the question names: a list longer than that is shown cut. */
+	public const MAX_PROMPT_OPTIONS = 50;
+
+	/** the operators that compare a list with the code of an option rather than with its printed name */
+	private const OPTION_OPERATORS = [Condition::OPERATOR_EQUAL, Condition::OPERATOR_NOT_EQUAL];
 
 	public function __construct(
 		private readonly AvailabilityService $availability = new AvailabilityService(),
@@ -132,11 +137,12 @@ class RuleDraftService
 		}
 
 		$operators = $this->operatorsOfFields($documentFields);
+		$options = $this->optionsOfFields($documentFields);
 
 		$rules = [];
 		foreach (array_slice($read['rules'], 0, ApprovalRules::MAX_RULES) as $rawRule)
 		{
-			$rule = is_array($rawRule) ? $this->readRule($rawRule, count($rules) + 1, $operators) : null;
+			$rule = is_array($rawRule) ? $this->readRule($rawRule, count($rules) + 1, $operators, $options) : null;
 			if ($rule !== null)
 			{
 				$rules[] = $rule;
@@ -241,6 +247,7 @@ class RuleDraftService
 			$fieldLines[] = '- ' . $id
 				. ' (' . ($name === '' ? $id : $name) . '): '
 				. ($operators ? implode(', ', $operators) : 'no operators allowed')
+				. $this->optionsLegend($field['options'] ?? null)
 			;
 		}
 
@@ -269,6 +276,8 @@ class RuleDraftService
 			'',
 			'Use no field and no operator beside the ones listed above; leave out a rule you cannot'
 				. ' express with them.',
+			'A field with listed values is compared with the code of a value: put the code, the text before'
+				. ' the name in parentheses, as the value of eq and ne.',
 			'',
 			'Description of the employee:',
 			$text,
@@ -304,8 +313,8 @@ class RuleDraftService
 			$type = trim($this->asString($field['type'] ?? null));
 
 			$candidateLines[] = '- ' . self::labelOf($index)
-				. ': field ' . $candidate->field
-				. ' (' . ($name === '' ? $candidate->field : $name) . ')'
+				. ': field id ' . $candidate->field
+				. ', field name "' . ($name === '' ? $candidate->field : $name) . '"'
 				. ', type ' . ($type === '' ? 'unknown' : $type)
 				. ', operator ' . $candidate->operator
 				. ', outcome ' . $candidate->outcome
@@ -328,7 +337,8 @@ class RuleDraftService
 				. ' REJECT rejects it. Rules are tried in the order you list them, and the first one that holds'
 				. ' decides.',
 			'Build every condition out of one labelled condition only: its field, its operator and its label as'
-				. ' the value. A rule may only use conditions whose outcome is the outcome of the rule. Use no other'
+				. ' the value. Write only the field id into "field", without the field name.'
+				. ' A rule may only use conditions whose outcome is the outcome of the rule. Use no other'
 				. ' field, operator, value, outcome or kind of condition; leave out a rule you cannot build from'
 				. ' the labelled conditions. Prefer rules backed by more decisions.',
 			'',
@@ -337,6 +347,25 @@ class RuleDraftService
 			'Labelled conditions, with the number of decisions behind each:',
 			implode("\n", $candidateLines),
 		]);
+	}
+
+	/**
+	 * The values of a list as the question names them, code and name; nothing for any other field.
+	 */
+	private function optionsLegend(mixed $options): string
+	{
+		if (!is_array($options) || !$options)
+		{
+			return '';
+		}
+
+		$values = [];
+		foreach (array_slice($options, 0, self::MAX_PROMPT_OPTIONS, true) as $code => $name)
+		{
+			$values[] = $code . ' (' . $this->asString($name) . ')';
+		}
+
+		return '; values: ' . implode(', ', $values);
 	}
 
 	/**
@@ -424,10 +453,11 @@ class RuleDraftService
 
 	/**
 	 * @param array<string, string[]> $operators
+	 * @param array<string, array<string, string>> $options
 	 * @return array|null null when the rule is not shown at all: its outcome or its logic is outside the
 	 *         closed list, or nothing was left of its conditions
 	 */
-	private function readRule(array $rule, int $index, array $operators): ?array
+	private function readRule(array $rule, int $index, array $operators, array $options): ?array
 	{
 		$logic = $this->readLogic($rule['logic'] ?? null);
 		$outcome = strtoupper(trim($this->asString($rule['outcome'] ?? null)));
@@ -447,7 +477,15 @@ class RuleDraftService
 		$groups = [];
 		foreach (array_slice($rawGroups, 0, ApprovalRules::MAX_GROUPS) as $rawGroup)
 		{
-			$group = is_array($rawGroup) ? $this->readGroup($rawGroup, count($groups) + 1, $operators) : null;
+			$group = is_array($rawGroup)
+				? $this->readGroup($rawGroup, count($groups) + 1, $operators, $options)
+				: null
+			;
+			if ($group === false)
+			{
+				return null;
+			}
+
 			if ($group !== null)
 			{
 				$groups[] = $group;
@@ -471,8 +509,10 @@ class RuleDraftService
 
 	/**
 	 * @param array<string, string[]> $operators
+	 * @param array<string, array<string, string>> $options
+	 * @return array|false|null false when a condition of the group makes the whole rule unreadable
 	 */
-	private function readGroup(array $group, int $index, array $operators): ?array
+	private function readGroup(array $group, int $index, array $operators, array $options): array|false|null
 	{
 		$logic = $this->readLogic($group['logic'] ?? null);
 		if ($logic === null)
@@ -485,7 +525,12 @@ class RuleDraftService
 		$conditions = [];
 		foreach (array_slice($rawConditions, 0, ApprovalRules::MAX_CONDITIONS) as $rawCondition)
 		{
-			$condition = is_array($rawCondition) ? $this->readCondition($rawCondition, $operators) : null;
+			$condition = is_array($rawCondition) ? $this->readCondition($rawCondition, $operators, $options) : null;
+			if ($condition === false)
+			{
+				return false;
+			}
+
 			if ($condition !== null)
 			{
 				$conditions[] = $condition;
@@ -497,8 +542,10 @@ class RuleDraftService
 
 	/**
 	 * @param array<string, string[]> $operators
+	 * @param array<string, array<string, string>> $options
+	 * @return array|false|null false when the condition makes the whole rule unreadable
 	 */
-	private function readCondition(array $condition, array $operators): ?array
+	private function readCondition(array $condition, array $operators, array $options): array|false|null
 	{
 		$kind = strtoupper(trim($this->asString($condition['kind'] ?? null)));
 		if ($kind === '')
@@ -517,14 +564,18 @@ class RuleDraftService
 
 		return $kind === Condition::KIND_AI
 			? $this->readAiCondition($condition, $operators)
-			: $this->readFieldCondition($condition, $operators)
+			: $this->readFieldCondition($condition, $operators, $options)
 		;
 	}
 
 	/**
 	 * @param array<string, string[]> $operators
+	 * @param array<string, array<string, string>> $options
+	 * @return array|false|null null when the condition is dropped; false when a value of a list names no
+	 *         option: dropping such a condition alone would widen the rule - an approving rule of a group
+	 *         "AND" would then approve more than the employee meant - so the whole rule goes
 	 */
-	private function readFieldCondition(array $condition, array $operators): ?array
+	private function readFieldCondition(array $condition, array $operators, array $options): array|false|null
 	{
 		$field = trim($this->asString($condition['field'] ?? null));
 		$allowed = $operators[$field] ?? null;
@@ -552,6 +603,15 @@ class RuleDraftService
 			if (mb_strlen($value) > ApprovalRules::MAX_TEXT_LENGTH)
 			{
 				return null;
+			}
+
+			if (isset($options[$field]) && in_array($operator, self::OPTION_OPERATORS, true))
+			{
+				$value = $this->codeOfOption($value, $options[$field]);
+				if ($value === null)
+				{
+					return false;
+				}
 			}
 		}
 
@@ -612,6 +672,44 @@ class RuleDraftService
 		];
 	}
 
+	/**
+	 * A list is compared with the code of an option, while a model often writes the name the employee
+	 * used. The code is taken as it is, then a code or a name differing only in case and spaces; a value
+	 * that is none of them never matches a document.
+	 *
+	 * @param array<string, string> $options code => name
+	 */
+	private function codeOfOption(string $value, array $options): ?string
+	{
+		if (isset($options[$value]))
+		{
+			return $value;
+		}
+
+		$wanted = mb_strtolower(trim($value));
+
+		$byCode = [];
+		$byName = [];
+		foreach ($options as $code => $name)
+		{
+			$code = (string)$code;
+			if (mb_strtolower(trim($code)) === $wanted)
+			{
+				$byCode[$code] = $code;
+			}
+
+			if (mb_strtolower(trim($name)) === $wanted)
+			{
+				$byName[$code] = $code;
+			}
+		}
+
+		$found = $byCode ?: $byName;
+
+		// two options answering one spelling leave the choice of the model unknown
+		return count($found) === 1 ? reset($found) : null;
+	}
+
 	private function readLogic(mixed $logic): ?string
 	{
 		$read = strtoupper(trim($this->asString($logic)));
@@ -644,6 +742,27 @@ class RuleDraftService
 		}
 
 		return $operators;
+	}
+
+	/**
+	 * @param array<int, array{id: string, options?: array<string, string>}> $documentFields
+	 * @return array<string, array<string, string>> the options of every list, code => name, by field id
+	 */
+	private function optionsOfFields(array $documentFields): array
+	{
+		$options = [];
+		foreach ($documentFields as $field)
+		{
+			if (is_array($field) && is_scalar($field['id'] ?? null) && is_array($field['options'] ?? null))
+			{
+				if ($field['options'])
+				{
+					$options[(string)$field['id']] = array_map($this->asString(...), $field['options']);
+				}
+			}
+		}
+
+		return $options;
 	}
 
 	private function asString(mixed $value): string

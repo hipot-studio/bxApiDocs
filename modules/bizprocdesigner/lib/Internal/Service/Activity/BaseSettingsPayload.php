@@ -25,6 +25,8 @@ final class BaseSettingsPayload
 	 */
 	private const HOST_METADATA_PROPERTIES = ['Title', 'EditorComment'];
 
+	private static array $isWithoutParametersByActionType = [];
+
 	/** Properties the construction owns: its payload without the host metadata the save path injects. */
 	public static function extractProperties(BaseSettingsExpressionDto $expression): array
 	{
@@ -45,8 +47,12 @@ final class BaseSettingsPayload
 	 */
 	public static function extractHostMergedProperties(BaseSettingsExpressionDto $expression): array
 	{
-		$properties = self::extractProperties($expression);
+		return self::withoutNodeGraphProperties(self::extractProperties($expression));
+	}
 
+	/** The properties without the service properties of the node graph. */
+	public static function withoutNodeGraphProperties(array $properties): array
+	{
 		foreach (self::nodeGraphProperties() as $key)
 		{
 			unset($properties[$key]);
@@ -58,7 +64,43 @@ final class BaseSettingsPayload
 	/** Whether the form behind the construction holds nothing the user put there. */
 	public static function isFormEmpty(BaseSettingsExpressionDto $expression): bool
 	{
-		return self::isEmptyValue(self::extractProperties($expression));
+		if (!self::isEmptyValue(self::extractProperties($expression)))
+		{
+			return false;
+		}
+
+		$hasDocument = $expression->document !== null && $expression->document !== '';
+
+		return !(
+			$expression->actionId !== null
+			&& !empty($expression->activityData)
+			&& $hasDocument
+			&& self::isActionWithoutParameters($expression->actionId)
+		);
+	}
+
+	public static function isActionWithoutParameters(string $actionType): bool
+	{
+		if (array_key_exists($actionType, self::$isWithoutParametersByActionType))
+		{
+			return self::$isWithoutParametersByActionType[$actionType];
+		}
+
+		if (preg_match('#\A[a-zA-Z0-9_]+\z#', $actionType) !== 1)
+		{
+			return self::$isWithoutParametersByActionType[$actionType] = false;
+		}
+
+		$activity = null;
+		if (\CBPRuntime::getRuntime()->includeActivityFile($actionType))
+		{
+			$activity = \CBPActivity::createInstance($actionType, $actionType, ['Properties' => []]);
+		}
+
+		return self::$isWithoutParametersByActionType[$actionType] =
+			$activity instanceof \CBPActivity
+			&& array_diff($activity->getRawPropertyNames(), self::HOST_METADATA_PROPERTIES) === []
+		;
 	}
 
 	/**

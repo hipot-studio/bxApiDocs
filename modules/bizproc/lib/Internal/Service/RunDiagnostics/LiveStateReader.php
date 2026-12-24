@@ -11,8 +11,10 @@ use Bitrix\Bizproc\Workflow\Task\TaskTable;
 use Bitrix\Main\Type\DateTime;
 
 /**
- * What a live run is doing at the moment of the read, by activity: waiting for a task, a timer or an event, or
- * executing. The stored state is unpacked once and without the lock of the run, the run is not changed.
+ * What a live run waits for at the moment of the read, by activity: a task, a timer or an event; whether a hit
+ * holds the lock of the run and when the state of the run was stored last. The stored state is unpacked once and
+ * without the lock of the run, the run is not changed. What the run executes is not read from the stored state:
+ * during a hit it is out of date.
  */
 final class LiveStateReader
 {
@@ -28,10 +30,9 @@ final class LiveStateReader
 	}
 
 	/**
-	 * @return array<string, array{state: 'running'|'waiting', waitKind: ?string}>|null activity name => what it does;
-	 *     null - the run is not live; an empty map - the state of the run does not restore
+	 * @return LiveState|null null - the run is not live; no activities - the state of the run does not restore
 	 */
-	public function read(string $workflowId): ?array
+	public function read(string $workflowId): ?LiveState
 	{
 		if ($workflowId === '')
 		{
@@ -48,19 +49,22 @@ final class LiveStateReader
 			return null;
 		}
 
+		$isLocked = $this->isLocked($instance);
+		$modified = $instance['MODIFIED'] ?? null;
+		$savedAt = $modified instanceof DateTime ? $modified->getTimestamp() : null;
 		$root = $this->unpack($workflowId);
 		if ($root === null)
 		{
-			return [];
+			return new LiveState([], $isLocked, $savedAt);
 		}
 
 		try
 		{
-			return $this->classify($workflowId, $root, $instance);
+			return new LiveState($this->classify($workflowId, $root, $instance), $isLocked, $savedAt);
 		}
 		catch (\Throwable)
 		{
-			return [];
+			return new LiveState([], $isLocked, $savedAt);
 		}
 	}
 
@@ -84,7 +88,6 @@ final class LiveStateReader
 			}
 		}
 
-		$subscribed = [];
 		foreach ((array)$root->arEventsMap as $eventName => $handlers)
 		{
 			$eventName = (string)$eventName;
@@ -92,27 +95,9 @@ final class LiveStateReader
 			{
 				continue;
 			}
-			$subscribed[$eventName] = true;
 			if (!in_array($eventName, $pauseNames, true))
 			{
 				$states[$eventName] ??= $this->waiting(self::WAIT_EVENT);
-			}
-		}
-
-		if ($this->isLocked($instance))
-		{
-			foreach ($root->walkRecursive() as $activity)
-			{
-				$name = $activity->getName();
-				if (
-					$activity->executionStatus === \CBPActivityExecutionStatus::Executing
-					&& !$activity instanceof \CBPCompositeActivity
-					&& !isset($subscribed[$name])
-					&& !in_array($name, $pauseNames, true)
-				)
-				{
-					$states[$name] ??= ['state' => self::STATE_RUNNING, 'waitKind' => null];
-				}
 			}
 		}
 

@@ -30,7 +30,7 @@ class UserStatisticsHashTable extends DataManager
 		return 'b_stafftrack_user_statistics_hash';
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))

@@ -3,7 +3,9 @@
 namespace Bitrix\Sender\Posting;
 
 use Bitrix\Main\DB\Result;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sender\Connector;
 use Bitrix\Sender\Entity\Segment;
@@ -836,7 +838,7 @@ INNER JOIN (
 			'EMAIL' => '=EMAIL',
 			'PHONE' => '=PHONE',
 			'IM' => '=IM',
-			'NAME' => 'NAME',
+			'NAME' => '%NAME',
 			'SENDER_RECIPIENT_TYPE_ID' => "",
 		];
 
@@ -869,27 +871,23 @@ INNER JOIN (
 	 */
 	public function getData(PageNavigation $nav = null, bool $useFilterId = true): Result
 	{
-		$params = [
-			'select' => [
-				'*',
-				'CRM_COMPANY_ID' => 'COMPANY_ID',
-				'CRM_CONTACT_ID' => 'CONTACT_ID',
-			],
-			'filter' => $this->prepareFilter($useFilterId),
-		];
+		$query = $this->getFilteredDataQuery($useFilterId)->setSelect([
+			'*',
+			'CRM_COMPANY_ID' => 'COMPANY_ID',
+			'CRM_CONTACT_ID' => 'CONTACT_ID',
+		]);
 
 		if ($nav)
 		{
-			$params['limit'] = $nav->getLimit();
-			$params['offset'] = $nav->getOffset();
+			$query->setLimit($nav->getLimit())->setOffset($nav->getOffset());
 		}
 
-		return SegmentDataTable::getList($params);
+		return $query->exec();
 	}
 
-	private function prepareFilter(bool $useFilterId = true)
+	private function getFilteredDataQuery(bool $useFilterId): Query
 	{
-		$filter = [];
+		$filter = $this->dataFilter;
 		$filter['=GROUP_ID'] = $this->groupId;
 
 		if ($useFilterId)
@@ -897,12 +895,14 @@ INNER JOIN (
 			$filter['=FILTER_ID'] = $this->filterId;
 		}
 
-		if ($this->dataFilter)
+		$namePart = $filter['%NAME'] ?? null;
+		if (is_string($namePart))
 		{
-			$filter = array_merge($this->dataFilter, $filter);
+			$pattern = '%' . strtr($namePart, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+			$filter['%NAME'] = new SqlExpression('UPPER(?s)', $pattern);
 		}
 
-		return $filter;
+		return SegmentDataTable::query()->setFilter($filter);
 	}
 
 	/**
@@ -944,7 +944,12 @@ INNER JOIN (
 	 */
 	public function getDataCount(bool $useFilterId = true): int
 	{
-		return SegmentDataTable::getCount($this->prepareFilter($useFilterId));
+		$row = $this->getFilteredDataQuery($useFilterId)
+			->addSelect(new Entity\ExpressionField('CNT', 'COUNT(1)'))
+			->fetch()
+		;
+
+		return (int)$row['CNT'];
 	}
 
 	private function connectorIterable()

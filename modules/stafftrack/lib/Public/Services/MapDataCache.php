@@ -315,7 +315,7 @@ class MapDataCache
 		return self::ENC_PREFIX . base64_encode($encrypted);
 	}
 
-	private static function decodePayload($stored): ?array
+	private static function decodePayload(mixed $stored): ?array
 	{
 		if (!is_string($stored) || $stored === '')
 		{

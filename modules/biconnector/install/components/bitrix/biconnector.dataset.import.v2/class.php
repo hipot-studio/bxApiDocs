@@ -27,16 +27,13 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\BIConnector\ExternalSource;
 use Bitrix\BIConnector\ExternalSource\Const;
 use Bitrix\BIConnector\ExternalSource\FieldType;
-use Bitrix\BIConnector\ExternalSource\DatasetManager;
 use Bitrix\BIConnector\ExternalSource\Source;
-use Bitrix\BIConnector\Configuration\DataTimezone;
 use Bitrix\BIConnector\DataSource\SystemDatasetProvider;
 use Bitrix\Main\Type;
 use Bitrix\Main\Web\Uri;
 
 class DatasetImportV2Component extends CBitrixComponent
 {
-	private const FIRST_N_ROW = 20;
 	private const SYSTEM_PREVIEW_ROWS = 30;
 
 	private ?TableAccessChecker $tableAccessChecker = null;
@@ -149,13 +146,7 @@ class DatasetImportV2Component extends CBitrixComponent
 		$this->arResult['initialData'] = [
 			'config' => [
 				'fileProperties' => $this->getDefaultFileProperties(),
-				'dataFormats' => [
-					FieldType::Date->value => Const\Date::Ymd_dash->value,
-					FieldType::DateTime->value => Const\DateTime::Ymd_dash_His_colon->value,
-					FieldType::Double->value => Const\DoubleDelimiter::DOT->value,
-					FieldType::Money->value => Const\MoneyDelimiter::DOT->value,
-					FieldType::Timezone->value => DataTimezone::getTimezone(),
-				],
+				'dataFormats' => ExternalSource\Dataset\DatasetFieldsPreparation::getDefaultDataFormats(),
 				'sectionsConfig' => $this->arParams['sectionsConfig'],
 			],
 		];
@@ -187,11 +178,7 @@ class DatasetImportV2Component extends CBitrixComponent
 	 */
 	private function getDefaultFileProperties(): array
 	{
-		return [
-			'encoding' => Const\Encoding::UTF8->value,
-			'separator' => Const\Delimiter::COMMA->value,
-			'firstLineHeader' => true,
-		];
+		return ExternalSource\Dataset\CsvParsingDefaults::getFileProperties();
 	}
 
 	/**
@@ -649,21 +636,26 @@ class DatasetImportV2Component extends CBitrixComponent
 	private function loadDataset(): void
 	{
 		$datasetId = $this->arParams['datasetId'];
-		$dataset = DatasetManager::getById($datasetId);
-		if (!$dataset || !$this->canViewTable((string)$dataset->getName()))
+		$userId = (int)\Bitrix\Main\Engine\CurrentUser::get()->getId();
+		$metadata = (new ExternalSource\DatasetMetadataReader())->readWithCsvPreview($userId, $datasetId);
+		if ($metadata['status'] === 'inactive_source')
+		{
+			$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BICONNECTOR_CONNECTION_NOT_ACTIVE');
+			$this->arResult['ERROR_DESCRIPTIONS'][] = Loc::getMessage('BICONNECTOR_CONNECTION_NOT_ACTIVE_DESC_MSGVER_1');
+
+			return;
+		}
+		if ($metadata['status'] !== 'ready')
 		{
 			$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BICONNECTOR_DATASET_NOT_FOUND_MSGVER_1');
 
 			return;
 		}
-
-		$datasetFields = DatasetManager::getDatasetFieldsById($datasetId);
-		$datasetSettings = DatasetManager::getDatasetSettingsById($datasetId);
-
+		$dataset = $metadata['dataset'];
 		$result = [
 			'datasetProperties' => $this->internalizeDataset($dataset),
-			'fieldsSettings' => $this->internalizeDatasetFields($datasetFields),
-			'dataFormats' => $this->internalizeDatasetSettings($datasetSettings),
+			'fieldsSettings' => $metadata['fieldsSettings'],
+			'dataFormats' => $metadata['dataFormats'],
 		];
 
 		$canEdit = $this->getTableAccessChecker()->canDo(ActionDictionary::ACTION_BIC_TABLE_EDIT, $dataset->getName());
@@ -679,14 +671,6 @@ class DatasetImportV2Component extends CBitrixComponent
 			$source = $dataset->getSource();
 			if ($source)
 			{
-				if (!$source->getActive())
-				{
-					$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BICONNECTOR_CONNECTION_NOT_ACTIVE');
-					$this->arResult['ERROR_DESCRIPTIONS'][] = Loc::getMessage('BICONNECTOR_CONNECTION_NOT_ACTIVE_DESC_MSGVER_1');
-
-					return;
-				}
-
 				if ($source->getType() === \Bitrix\BIConnector\ExternalSource\Type::Rest->value)
 				{
 					$isSupportMapping = ExternalSourceRestTable::getList([
@@ -710,7 +694,7 @@ class DatasetImportV2Component extends CBitrixComponent
 
 				// A stored table opens by the rights on tables;
 				// a connection without access stays unnamed, as in the grid.
-				if (SourceAccessGuard::checkUse((int)$source->getId()) !== null)
+				if (SourceAccessGuard::checkUse((int)$source->getId(), $userId) !== null)
 				{
 					$connectionProperties['connectionName'] = '';
 				}
@@ -747,7 +731,7 @@ class DatasetImportV2Component extends CBitrixComponent
 
 		if ($dataset->getEnumType() === ExternalSource\Type::Csv)
 		{
-			$this->arResult['initialData']['previewData']['rows'] = $this->loadPreviewData($dataset);
+			$this->arResult['initialData']['previewData']['rows'] = $metadata['previewRows'];
 		}
 	}
 
@@ -786,117 +770,6 @@ class DatasetImportV2Component extends CBitrixComponent
 			'externalName' => $dataset->getExternalName() ?? '',
 			'externalDatasets' => $this->loadSupersetDatasets($dataset),
 		];
-	}
-
-	private function internalizeDatasetFields(ExternalSource\Internal\ExternalDatasetFieldCollection $datasetFields): array
-	{
-		$result = [];
-
-		foreach ($datasetFields as $field)
-		{
-			$result[] = [
-				'id' => $field->getId() ?? 0,
-				'visible' => $field->getVisible() ?? true,
-				'type' => $field->getType() ?? '',
-				'name' => $field->getName() ?? '',
-				'originalName' => $field->getExternalCode() ?? '',
-				'externalCode' => $field->getExternalCode() ?? '',
-				'description' => $field->getDescription() ?? '',
-			];
-		}
-
-		return $result;
-	}
-
-	private function internalizeDatasetSettings(ExternalSource\Internal\ExternalDatasetFieldFormatCollection $datasetSettings): array
-	{
-		$result = [
-			FieldType::Money->value => '',
-			FieldType::Date->value => '',
-			FieldType::DateTime->value => '',
-			FieldType::Double->value => '',
-			FieldType::Timezone->value => '',
-		];
-
-		foreach ($datasetSettings as $setting)
-		{
-			$format = $setting->getFormat();
-			if (
-				(
-					$setting->getType() === FieldType::Date->value
-					&& Const\Date::tryFrom($format) === null
-				)
-				||
-				(
-					$setting->getType() === FieldType::DateTime->value
-					&& Const\DateTime::tryFrom($format) === null
-					&& $format !== Const\DateTime::ISO_8601
-				)
-			)
-			{
-				// Custom formats are passed to the frontend in ISO 8601 notation, predefined ones as is.
-				$format = Const\DateTimeFormatConverter::phpToIso8601($format);
-			}
-
-			$result[mb_strtolower($setting->getType())] = $format;
-		}
-
-		return $result;
-	}
-
-	private function loadPreviewData(ExternalSource\Internal\ExternalDataset $dataset): array
-	{
-		$type = $dataset->getEnumType();
-
-		$dataSource = Source\Factory::getSource($type, $dataset->getSourceId() ?? 0, $dataset->getId());
-		$data = $dataSource->getFirstNData($dataset->getName(), self::FIRST_N_ROW);
-
-		$result = [];
-		$fields = DatasetManager::getDatasetFieldsById($dataset->getId());
-		$codeList = $fields->getNameList();
-
-		foreach ($data as $row)
-		{
-			$resultRow = [];
-			foreach ($codeList as $code)
-			{
-				if (array_key_exists($code, $row))
-				{
-					$resultRow[$code] = $row[$code];
-				}
-			}
-			$result[] = $this->preparePreviewRow($resultRow);
-		}
-
-		return $result;
-	}
-
-	private function preparePreviewRow(array $row): array
-	{
-		$result = [];
-
-		foreach (array_values($row) as $index => $value)
-		{
-			if ($value instanceof Type\DateTime)
-			{
-				$value->setTimeZone(DataTimezone::getConfigTimezone());
-				$result[] = $value->format('Y-m-d H:i:s');
-			}
-			elseif ($value instanceof Type\Date)
-			{
-				$result[] = $value->format('Y-m-d');
-			}
-			elseif ($this->arResult['initialData']['config']['fieldsSettings'][$index]['type'] === FieldType::Money->value)
-			{
-				$result[] = number_format($value, 2, '.', '');
-			}
-			else
-			{
-				$result[] = $value;
-			}
-		}
-
-		return $result;
 	}
 
 	private function fillAppParams(): void

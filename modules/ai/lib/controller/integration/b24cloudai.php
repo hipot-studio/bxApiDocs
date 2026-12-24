@@ -23,8 +23,6 @@ class B24CloudAi extends Controller
 {
 	public function configureActions(): array
 	{
-		$cloudPreFilters = $this->getDefaultCloudPreFilters();
-
 		return [
 			'verifyDomain' => [
 				'prefilters' => [],
@@ -34,14 +32,15 @@ class B24CloudAi extends Controller
 					}
 				]
 			],
+			// aiproxy diagnostics sign no callback url for the echo, so its token is not bound to a job.
 			'testEcho' => [
-				'prefilters' => $cloudPreFilters,
+				'prefilters' => $this->getDefaultCloudPreFilters(),
 			],
 			'callbackSuccess' => [
-				'prefilters' => $cloudPreFilters,
+				'prefilters' => $this->getDefaultCloudPreFilters(['hash']),
 			],
 			'callbackError' => [
-				'prefilters' => $cloudPreFilters,
+				'prefilters' => $this->getDefaultCloudPreFilters(['hash']),
 			],
 		];
 	}
@@ -51,7 +50,10 @@ class B24CloudAi extends Controller
 		return parent::getDefaultPreFilters();
 	}
 
-	private function getDefaultCloudPreFilters(): array
+	/**
+	 * @param list<string> $integrityGetKeys Query keys the token must sign, see Authorization.
+	 */
+	private function getDefaultCloudPreFilters(array $integrityGetKeys = []): array
 	{
 		$filters = [
 			new Engine\Cloud\ActionFilter\CloudProxyEnabled(),
@@ -66,7 +68,10 @@ class B24CloudAi extends Controller
 		$cloudRegistrationData = $configuration->getCloudRegistrationData();
 		if ($cloudRegistrationData)
 		{
-			$filters[] = new Engine\Cloud\ActionFilter\Authorization($cloudRegistrationData->secretKey);
+			$filters[] = new Engine\Cloud\ActionFilter\Authorization(
+				$cloudRegistrationData->secretKey,
+				$integrityGetKeys,
+			);
 		}
 
 		return $filters;

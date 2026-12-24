@@ -668,7 +668,7 @@ final class Driver implements IErrorable
 		}
 		$dataNotify['NOTIFY_MODULE'] = self::INTERNAL_MODULE_ID;
 		$dataNotify['TO_USER_ID'] = $toUserId;
-		switch($dataNotify['NOTIFY_TYPE'])
+		switch($dataNotify['NOTIFY_TYPE'] ?? null)
 		{
 			case 'IM_NOTIFY_FROM':
 				$dataNotify['NOTIFY_TYPE'] = IM_NOTIFY_FROM;
@@ -737,11 +737,13 @@ final class Driver implements IErrorable
 		foreach ($storageIds as $id)
 		{
 			$cache->clean("new_storage_tr_{$id}", 'disk');
+			$cache->clean("new_storage_tr2_{$id}", 'disk');
 		}
 
 		foreach ($storageIds as $id)
 		{
 			$cache->clean("storage_tr_{$id}", 'disk');
+			$cache->clean("storage_tr2_{$id}", 'disk');
 		}
 	}
 

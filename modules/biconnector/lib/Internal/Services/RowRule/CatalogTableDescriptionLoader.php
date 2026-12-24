@@ -4,14 +4,13 @@ namespace Bitrix\BIConnector\Internal\Services\RowRule;
 
 use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\Manager;
+use Bitrix\BIConnector\Services\ApacheSuperset;
 
 /**
  * Description of a table of the catalog of BI Builder with its name; a table outside the catalog is absent.
  */
 final class CatalogTableDescriptionLoader implements TableDescriptionLoaderInterface
 {
-	private const SERVICE_ID = 'superset';
-
 	public function load(string $tableCode): ?array
 	{
 		$titles = TableCatalogService::getTableTitles();
@@ -20,7 +19,8 @@ final class CatalogTableDescriptionLoader implements TableDescriptionLoaderInter
 			return null;
 		}
 
-		$connector = Manager::getInstance()->createService(self::SERVICE_ID)?->getDataSourceConnector($tableCode);
+		// Built directly: Manager::createService() would switch the service the current request is logged under.
+		$connector = (new ApacheSuperset(Manager::getInstance()))->getDataSourceConnector($tableCode);
 
 		return [
 			'NAME' => $titles[$tableCode],

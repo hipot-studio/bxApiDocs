@@ -92,11 +92,12 @@ class Auth
 					$error = true;
 				}
 
+				$admission = null;
 				if (!$error)
 				{
 					try
 					{
-						Access::ensureIsAvailable($tokenInfo['client_id']);
+						$admission = Access::admit($tokenInfo['client_id']);
 						$accessException = null;
 					}
 					catch(Throwable $e)
@@ -182,7 +183,7 @@ class Auth
 							$error = true;
 						}
 					}
-					elseif (!\CRestUtil::makeAuth($tokenInfo, self::AUTH_TYPE, $application->getId() ?? 0))
+					elseif (!\CRestUtil::makeAuth($tokenInfo, self::AUTH_TYPE, $application->getId() ?? 0, $admission))
 					{
 						$tokenInfo = array('error' => 'authorization_error', 'error_description' => 'Unable to authorize user');
 						$error = true;

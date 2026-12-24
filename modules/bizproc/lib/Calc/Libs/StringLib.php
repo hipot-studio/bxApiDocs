@@ -242,13 +242,17 @@ class StringLib extends BaseLib
 	public function callTrim(Arguments $args)
 	{
 		$array = $args->getFlatArray();
+		$formFeed = trim("\f") === '' ? '\f' : '';
+		$whitespace = '[ \x00\t\n\r\x0B' . $formFeed . '\x{00A0}]';
+		$pattern = "/\A{$whitespace}++|(?<!{$whitespace}){$whitespace}++\z/u";
 
 		$result = [];
 		foreach ($array as $str)
 		{
 			if (is_scalar($str) || (is_object($str) && method_exists($str, '__toString')))
 			{
-				$result[] = trim((string)$str);
+				$value = (string)$str;
+				$result[] = preg_replace($pattern, '', $value) ?? trim($value);
 			}
 		}
 

@@ -378,8 +378,6 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 			return new StartResult();
 		}
 
-		$parameters = $this->addTrustedParameters($parameters);
-
 		return (new StarterService())
 			->getStarterForManualDocumentScenario(
 				templateIds: [(int)$template['ID']],
@@ -391,6 +389,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 				parameters: [(int)$template['ID'] => $parameters],
 			)
 			->setUser($this->getTargetUserId())
+			->setSystemParameters($this->addTrustedParameters([], $this->getDeclaredParameters($template)))
 			->setParentWorkflow($this->createParentWorkflow())
 			->setValidateParameters(false)
 			->setCheckConstants(false)
@@ -415,9 +414,10 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 					complexDocumentType: $trigger->documentType,
 				),
 				userId: $this->getTargetUserId(),
-				parameters: $this->addTrustedParameters($parameters),
+				parameters: $parameters,
 				triggerName: $trigger->name,
 			)
+			->setSystemParameters($this->addTrustedParameters([], $this->getDeclaredParameters($template)))
 			->setParentWorkflow($this->createParentWorkflow())
 			->setValidateParameters(false)
 			->setCheckConstants(false)
@@ -442,10 +442,17 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 		return new ParentWorkflowDto($this->getWorkflowInstanceId(), $parentTemplateId);
 	}
 
+	private function getDeclaredParameters(array $template): array
+	{
+		return is_array($template['PARAMETERS'] ?? null) ? $template['PARAMETERS'] : [];
+	}
+
 	/**
 	 * The parameters the child may trust because they are set here and never by the settings of the node.
+	 *
+	 * @param array $declaredParameters the parameters the template of the child declares
 	 */
-	protected function addTrustedParameters(array $parameters): array
+	protected function addTrustedParameters(array $parameters, array $declaredParameters = []): array
 	{
 		// a workflow started by a stage automation keeps acting on behalf of its initiator
 		$initiatorId = $this->getAutomationInitiatorId();
@@ -462,10 +469,14 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 		$parameters[CBPDocument::PARAM_AUTOMATION_INITIATOR_TRUSTED] = true;
 
 		// a run started by a process control handler, at any depth, is heard by no process control node;
-		// an explicit null keeps the settings of the node from marking the child
-		$parameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] =
-			(new LoopGuard())->getOriginWorkflowId($this->getRootActivity())
-		;
+		// an explicit null keeps the settings of the node from marking the child. A parameter of that name
+		// declared by the template of the child is its own: the marker goes to the mark of the root instead
+		if (!array_key_exists(CBPDocument::PARAM_PROCESS_CONTROL_GUARD, $declaredParameters))
+		{
+			$parameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] =
+				(new LoopGuard())->getOriginWorkflowId($this->getRootActivity())
+			;
+		}
 
 		return $parameters;
 	}
@@ -1008,7 +1019,10 @@ class CBPStartWorkflowActivity extends CBPActivity implements
 				{
 					$field['FieldName'] = 'bpswfatemplate_' . $fieldId;
 					$result .= '<div class="bizproc-automation-popup-settings">';
-					$result .= "<span class=bizproc-automation-popup-settings-title>{$field['Name']}: </span>";
+					$result .= '<span class=bizproc-automation-popup-settings-title>'
+						. htmlspecialcharsbx($field['Name'])
+						. ': </span>'
+					;
 
 					$result .= $dialog->renderFieldControl($field, $currentValues[$fieldId] ?? null);
 

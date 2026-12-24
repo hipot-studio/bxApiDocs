@@ -191,6 +191,13 @@ final class ContextHeaders
 
 				if (strlen($token) > self::MAX_TOKEN_BYTES)
 				{
+					if ($bizprocContext->isCompanyQuota())
+					{
+						self::log('warning', 'BP billing context too long');
+
+						return null;
+					}
+
 					unset($claims['bp']);
 					self::log('warning', 'BP context dropped: token too long');
 					$token = JWT::encode($claims, $secret, 'HS256');

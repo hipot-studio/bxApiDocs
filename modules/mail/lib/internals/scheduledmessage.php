@@ -69,8 +69,9 @@ final class ScheduledMessageTable extends DataManager
 				->configureSize(255)
 				->configureDefaultValue('')
 			,
+			// A letter that carries only a file has an empty body: the row keeps it as it is.
 			(new TextField('BODY'))
-				->configureRequired()
+				->configureDefaultValue('')
 			,
 			self::largeAttachmentsField(),
 			(new StringField('IN_REPLY_TO'))

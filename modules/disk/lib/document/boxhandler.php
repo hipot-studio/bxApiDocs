@@ -2,7 +2,7 @@
 
 namespace Bitrix\Disk\Document;
 
-use Bitrix\Disk\Document\Contract\CloudImportInterface;
+use Bitrix\Disk\Document\Contract\CloudImportFolderPageInterface;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\SpecificFolder;
 use Bitrix\Disk\TypeFile;
@@ -13,7 +13,7 @@ use Bitrix\Main\Web\Json;
 
 Loc::loadMessages(__FILE__);
 
-class BoxHandler extends DocumentHandler implements CloudImportInterface
+class BoxHandler extends DocumentHandler implements CloudImportFolderPageInterface
 {
 	const API_URL_V2 = 'https://api.box.com/2.0';
 
@@ -84,6 +84,11 @@ class BoxHandler extends DocumentHandler implements CloudImportInterface
 		return \CSocServBoxAuth::ID;
 	}
 
+	protected function getOAuthServiceClass(): string
+	{
+		return \CSocServBoxAuth::class;
+	}
+
 
 	/**
 	 * Return link for authorize user in external service.
@@ -124,8 +129,7 @@ class BoxHandler extends DocumentHandler implements CloudImportInterface
 		}
 
 		$boxOAuth = new \CSocServBoxAuth($this->userId);
-		//this bug. SocServ fill entityOAuth in method getUrl.....
-		$boxOAuth->getUrl('modal');
+		$boxOAuth->getEntityOAuth();
 		$this->accessToken = $boxOAuth->getStorageToken();
 
 		return $this;
@@ -299,20 +303,35 @@ class BoxHandler extends DocumentHandler implements CloudImportInterface
 	 */
 	public function listFolder($path, $folderId)
 	{
+		return $this->listFolderInternal($path, $folderId, false, null)['items'] ?? null;
+	}
+
+	public function listPickerFolderPage(string $path, string $folderId, ?string $cursor): ?array
+	{
+		return $this->listFolderInternal($path, $folderId, true, $cursor);
+	}
+
+	private function listFolderInternal(mixed $path, mixed $folderId, bool $withPagination, ?string $cursor): ?array
+	{
 		if($path === '/')
 		{
 			$folderId = '0';
 		}
 
-		$http = new HttpClient(array(
-			'socketTimeout' => 10,
-			'streamTimeout' => 30,
-			'version' => HttpClient::HTTP_1_1,
-		));
+		$http = $this->createFolderHttpClient();
 		$http->setHeader('Content-Type', 'application/json; charset=UTF-8');
 		$http->setHeader('Authorization', "Bearer {$this->getAccessToken()}");
 
-		if($http->get(self::API_URL_V2 . "/folders/{$folderId}/items?fields=name,size,modified_at") === false)
+		$url = self::API_URL_V2 . "/folders/{$folderId}/items?fields=name,size,modified_at";
+		if ($withPagination)
+		{
+			$url .= '&usemarker=true';
+			if ($cursor !== null)
+			{
+				$url .= '&marker=' . rawurlencode($cursor);
+			}
+		}
+		if ($http->get($url) === false)
 		{
 			$errorString = implode('; ', array_keys($http->getError()));
 			$this->errorCollection->add(array(
@@ -368,7 +387,7 @@ class BoxHandler extends DocumentHandler implements CloudImportInterface
 		}
 		unset($item);
 
-		return $reformatItems;
+		return ['items' => $reformatItems, 'nextCursor' => $withPagination ? ($items['next_marker'] ?? null) : null];
 	}
 
 	/**

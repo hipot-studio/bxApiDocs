@@ -364,94 +364,150 @@ final class Registry
 		}
 	}
 
+	/**
+	 * Checks the rule as plugging it in would, every fault of it in the order of that check, and registers nothing:
+	 * the rules, the sets put aside and the journal stay as they are. A code registered already does not stop the
+	 * conditions, an alternative of the choice that is not a group does; a condition is refused at the first link of
+	 * its chain that fails, and in its values once for every value that fails.
+	 */
+	public function checkRuleFully(RuleDefinition $rule): Result
+	{
+		$result = new Result();
+		$this->inspectRule($rule, static function (Error $error) use ($result): bool {
+			$result->addError($error);
+
+			return true;
+		});
+
+		return $result;
+	}
+
 	private function checkRule(RuleDefinition $rule): ?Error
+	{
+		$first = null;
+		$this->inspectRule($rule, static function (Error $error) use (&$first): bool {
+			$first = $error;
+
+			return false;
+		});
+
+		return $first;
+	}
+
+	/**
+	 * The one order of the check of a rule, for plugging it in and for checking it fully.
+	 *
+	 * @param \Closure(Error): bool $refuse takes a fault and tells whether the check goes on
+	 */
+	private function inspectRule(RuleDefinition $rule, \Closure $refuse): void
 	{
 		if (isset($this->rules[$rule->code]))
 		{
-			return new Error(
+			$repeated = new Error(
 				'Rule "' . $rule->code . '" is already registered',
 				self::ERROR_DUPLICATE_RULE,
 				['rule' => $rule->code],
 			);
+			if (!$refuse($repeated))
+			{
+				return;
+			}
 		}
 
 		if (!self::hasOnlyGroupAlternatives($rule->choice))
 		{
-			return new Error(
+			$refuse(new Error(
 				'Rule "' . $rule->code . '" has an alternative that is not a group of conditions',
 				self::ERROR_INVALID_DEFINITION,
 				['rule' => $rule->code],
-			);
+			));
+
+			return;
 		}
 
 		$conditions = [...self::collectConditions($rule->conditions), ...self::collectChoiceConditions($rule->choice)];
 		foreach ($conditions as $condition)
 		{
-			$error = $this->checkCondition($condition, $rule);
-			if ($error !== null)
+			if (!$this->checkCondition($condition, $rule, $refuse))
 			{
-				return $error;
+				return;
 			}
 		}
-
-		return null;
 	}
 
-	private function checkCondition(Condition $condition, RuleDefinition $rule): ?Error
+	/**
+	 * @param \Closure(Error): bool $refuse
+	 * @return bool whether the check goes on
+	 */
+	private function checkCondition(Condition $condition, RuleDefinition $rule, \Closure $refuse): bool
 	{
 		$ruleCode = $rule->code;
 		$fact = $this->facts[$condition->factCode] ?? null;
 		if ($fact === null)
 		{
-			return self::conditionError(self::ERROR_UNKNOWN_FACT, 'the fact is not registered', $condition, $ruleCode);
+			return $refuse(
+				self::conditionError(self::ERROR_UNKNOWN_FACT, 'the fact is not registered', $condition, $ruleCode),
+			);
 		}
 
 		if ($fact->channel !== null && $fact->channel !== $rule->channel)
 		{
-			return self::conditionError(
+			return $refuse(self::conditionError(
 				self::ERROR_FACT_OUTSIDE_CHANNEL,
 				'the fact serves the rules of channel "' . $fact->channel . '" only',
 				$condition,
 				$ruleCode,
-			);
+			));
 		}
 
 		if (!self::fits($condition->operator, $fact->type))
 		{
-			return self::conditionError(
+			return $refuse(self::conditionError(
 				self::ERROR_OPERATOR_MISMATCH,
 				$condition->operator->name . ' does not fit a fact of type ' . $fact->type->name,
 				$condition,
 				$ruleCode,
-			);
+			));
 		}
 
 		return match ($condition->operator)
 		{
-			Operator::InSet, Operator::Enumeration => self::checkValues($condition, $fact, $ruleCode),
+			Operator::InSet, Operator::Enumeration => self::checkValues($condition, $fact, $ruleCode, $refuse),
 			Operator::Range => self::checkBounds(
 				$condition,
 				static fn(mixed $bound): bool => is_int($bound) || is_float($bound),
 				$ruleCode,
+				$refuse,
 			),
 			Operator::DateRange => self::checkBounds(
 				$condition,
 				static fn(mixed $bound): bool => $bound instanceof Date,
 				$ruleCode,
+				$refuse,
 			),
 		};
 	}
 
 	/**
 	 * An enumeration names only values its fact declares, and so does a set of a fact that declares its
-	 * values; a set of an open fact names any value of its type.
+	 * values; a set of an open fact names any value of its type. A value is refused once, for its type first.
+	 *
+	 * @param \Closure(Error): bool $refuse
+	 * @return bool whether the check goes on
 	 */
-	private static function checkValues(Condition $condition, FactDefinition $fact, string $ruleCode): ?Error
+	private static function checkValues(
+		Condition $condition,
+		FactDefinition $fact,
+		string $ruleCode,
+		\Closure $refuse,
+	): bool
 	{
 		$values = $condition->params[Condition::PARAM_VALUES] ?? [];
 		if (!is_array($values))
 		{
-			return self::conditionError(self::ERROR_INVALID_PARAMS, 'the values are not a list', $condition, $ruleCode);
+			return $refuse(
+				self::conditionError(self::ERROR_INVALID_PARAMS, 'the values are not a list', $condition, $ruleCode),
+			);
 		}
 
 		$mustBeDeclared = $condition->operator === Operator::Enumeration
@@ -461,60 +517,83 @@ final class Registry
 		{
 			if (!self::isValueOf($fact->type, $value))
 			{
-				return self::conditionError(
+				$error = self::conditionError(
 					self::ERROR_INVALID_PARAMS,
 					'a value is not of type ' . $fact->type->name,
 					$condition,
 					$ruleCode,
 				);
 			}
-
-			if ($mustBeDeclared && !in_array($value, $fact->allowedValues, true))
+			elseif ($mustBeDeclared && !in_array($value, $fact->allowedValues, true))
 			{
-				return self::conditionError(
+				$error = self::conditionError(
 					self::ERROR_UNDECLARED_VALUE,
 					'the value "' . $value . '" is not declared by the fact',
 					$condition,
 					$ruleCode,
 				);
 			}
+			else
+			{
+				continue;
+			}
+
+			if (!$refuse($error))
+			{
+				return false;
+			}
 		}
 
-		return null;
+		return true;
 	}
 
 	/**
+	 * Every bound that does not fit the operator is refused, and the order of the bounds is checked when both fit.
+	 *
 	 * @param \Closure(mixed): bool $isBound
+	 * @param \Closure(Error): bool $refuse
+	 * @return bool whether the check goes on
 	 */
-	private static function checkBounds(Condition $condition, \Closure $isBound, string $ruleCode): ?Error
+	private static function checkBounds(
+		Condition $condition,
+		\Closure $isBound,
+		string $ruleCode,
+		\Closure $refuse,
+	): bool
 	{
 		$from = $condition->params[Condition::PARAM_FROM] ?? null;
 		$to = $condition->params[Condition::PARAM_TO] ?? null;
 
+		$fitting = true;
 		foreach ([$from, $to] as $bound)
 		{
 			if ($bound !== null && !$isBound($bound))
 			{
-				return self::conditionError(
+				$fitting = false;
+				$error = self::conditionError(
 					self::ERROR_INVALID_PARAMS,
 					'a bound does not fit the operator',
 					$condition,
 					$ruleCode,
 				);
+				if (!$refuse($error))
+				{
+					return false;
+				}
 			}
 		}
 
-		if ($from !== null && $to !== null && self::position($from) > self::position($to))
+		if ($fitting && $from !== null && $to !== null && self::position($from) > self::position($to))
 		{
-			return self::conditionError(
+			return $refuse(self::conditionError(
 				self::ERROR_INVALID_PARAMS,
 				'the range ends before it starts',
 				$condition,
 				$ruleCode,
-			);
+			));
 		}
 
-		return null;
+		return true;
 	}
 
 	private static function fits(Operator $operator, FactType $type): bool

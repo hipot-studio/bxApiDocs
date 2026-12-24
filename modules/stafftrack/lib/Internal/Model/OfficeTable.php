@@ -3,6 +3,7 @@
 namespace Bitrix\StaffTrack\Internal\Model;
 
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Fields\ArrayField;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\FloatField;
 use Bitrix\Main\ORM\Fields\IntegerField;
@@ -48,7 +49,7 @@ class OfficeTable extends DataManager
 		return OfficeCollection::class;
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))
@@ -114,6 +115,9 @@ class OfficeTable extends DataManager
 			,
 			// ISO days of the week as a bit mask, Monday = 1 ... Sunday = 64; no days at all are NULL, never 0.
 			(new IntegerField('WORK_DAYS'))
+				->configureNullable()
+			,
+			(new ArrayField('NETWORKS'))
 				->configureNullable()
 			,
 		];

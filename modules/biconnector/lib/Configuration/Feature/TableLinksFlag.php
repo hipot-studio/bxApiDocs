@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\BIConnector\Configuration\Feature;
 
+use Bitrix\BIConnector\Access\Table\PermissionCacheResetNotifier;
 use Bitrix\Main\Config\Feature\AbstractFlag;
 
 /**
@@ -14,4 +15,19 @@ use Bitrix\Main\Config\Feature\AbstractFlag;
  */
 final class TableLinksFlag extends AbstractFlag
 {
+	/**
+	 * The links narrow the rows of the child tables as soon as they are on: a long cache would go on opening them.
+	 */
+	protected function onEnable(): void
+	{
+		PermissionCacheResetNotifier::notifyChanged(true);
+	}
+
+	/**
+	 * And widen them when off: a long cache would go on hiding the rows the links hid.
+	 */
+	protected function onDisable(): void
+	{
+		PermissionCacheResetNotifier::notifyChanged(true);
+	}
 }

@@ -15,10 +15,42 @@ final class BizprocContext
 		public readonly ?string $templateId = null,
 		public readonly ?string $nodeId = null,
 		public readonly ?string $feature = null,
+		private readonly bool $companyQuota = false,
 	)
 	{
 	}
 
+	public function withCompanyQuota(): ?self
+	{
+		$scenario = match ($this->nodeType)
+		{
+			'agent_v1' => 'ai_agent_node_execute_v1_invoked',
+			'agent_v2' => 'ai_agent_node_execute_v2_invoked',
+			'search' => 'ai_search_node_invoked',
+			default => null,
+		};
+		if ($scenario === null || $this->feature !== $scenario || !self::isPositiveId($this->templateId))
+		{
+			return null;
+		}
+
+		$billingFeature = $this->nodeType === 'search' ? 'ai.bizproc.agent_search' : 'ai.bizproc.agent';
+
+		return new self(
+			$this->workflowId,
+			$this->initiatorId,
+			$this->nodeType,
+			$this->templateId,
+			$this->nodeId,
+			$billingFeature . '_' . $this->templateId,
+			true,
+		);
+	}
+
+	public function isCompanyQuota(): bool
+	{
+		return $this->companyQuota;
+	}
 
 	public function toArray(): array
 	{

@@ -29,6 +29,8 @@ class CSocServGoogleProxyOAuth extends CSocServGoogleOAuth
 
 	public function Authorize()
 	{
+		self::notifyBeforeOAuthCallback(static::ID);
+
 		global $APPLICATION;
 		$APPLICATION->RestartBuffer();
 

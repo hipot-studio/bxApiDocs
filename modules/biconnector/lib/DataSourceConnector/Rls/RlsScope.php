@@ -23,6 +23,7 @@ final class RlsScope
 	public const REASON_COMPILE_FAILED = 'COMPILE_FAILED';
 	public const REASON_UNIONS_UNSUPPORTED = 'UNIONS_UNSUPPORTED';
 	public const REASON_ONE_C_UNEXPRESSIBLE = 'ONE_C_UNEXPRESSIBLE';
+	public const REASON_LINK_TOO_WIDE = 'LINK_TOO_WIDE';
 
 	public const ERROR_CODE = RlsAccessDecision::ERROR_UNAVAILABLE;
 

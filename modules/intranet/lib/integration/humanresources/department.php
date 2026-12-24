@@ -21,7 +21,7 @@ final class Department
 		$this->available = Main\Loader::includeModule('humanresources');
 	}
 
-	public function getByIds(array $ids): DepartmentCollection
+	public function getByIds(array $ids, bool $allowTeams = false): DepartmentCollection
 	{
 		$departments = new DepartmentCollection();
 
@@ -29,8 +29,12 @@ final class Department
 		{
 			$this->fillFromHrRepo(
 				$departments,
-				HumanResources\Service\Container::getNodeRepository()
-					->findAllByIds($ids)
+				HumanResources\Public\Service\Container::getNodeService()->findAllByIds(
+					nodeIds: $ids,
+					nodeTypes: $allowTeams
+						? [HumanResources\Type\NodeEntityType::DEPARTMENT, HumanResources\Type\NodeEntityType::TEAM]
+						: [HumanResources\Type\NodeEntityType::DEPARTMENT],
+				),
 			);
 		}
 

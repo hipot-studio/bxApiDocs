@@ -10,6 +10,7 @@ use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\BIConnector\Access\Rule\TableRule;
 use Bitrix\BIConnector\Access\Rule\VariableRule;
 use Bitrix\BIConnector\Access\Source\SourceAccessLevel;
+use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\Main\Access\Permission;
@@ -824,6 +825,9 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 	/**
 	 * Captions of the table group rows: the number of tables each group holds.
 	 *
+	 * Only the tables that exist are counted, the way the grid of the table groups counts them: a binding
+	 * may name a code the catalog of this portal does not publish.
+	 *
 	 * Asked apart from the permission list on purpose: the permission list is read on every access
 	 * check, where the caption is never looked at, while counting the tables walks the composition of
 	 * every group.
@@ -837,11 +841,26 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 			return self::$tableGroupSubtitles;
 		}
 
-		self::$tableGroupSubtitles = [];
+		$groupIds = [];
 		foreach (array_keys(self::getTableGroupPermissions()) as $permissionId)
 		{
-			$groupId = self::getTableGroupIdFromPermission((string)$permissionId);
-			$tableCount = count(TableGroupMembershipService::getTableCodesByGroupId($groupId));
+			$groupIds[$permissionId] = self::getTableGroupIdFromPermission((string)$permissionId);
+		}
+		$existingCodes = TableCatalogService::getExistingTableCodes(
+			TableGroupMembershipService::getTableCodesByGroupIds($groupIds),
+		);
+
+		self::$tableGroupSubtitles = [];
+		foreach ($groupIds as $permissionId => $groupId)
+		{
+			$tableCount = 0;
+			foreach (TableGroupMembershipService::getTableCodesByGroupId($groupId) as $tableCode)
+			{
+				if (isset($existingCodes[$tableCode]))
+				{
+					$tableCount++;
+				}
+			}
 
 			self::$tableGroupSubtitles[$permissionId] = Loc::getMessagePlural(
 				'BIC_TABLE_GROUP_SUBTITLE',

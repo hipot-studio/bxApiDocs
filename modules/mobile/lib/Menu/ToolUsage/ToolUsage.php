@@ -13,7 +13,6 @@ class ToolUsage
 	public const STATS_KEY_BOTTOM = 'bottom';
 	public const STATS_KEY_MENU = 'menu';
 
-	private const EXCLUDED_TABS = ['chat', 'menu', 'stream'];
 	public const CRM_CUSTOM_SECTION_PREFIX = 'crm_custom_section-';
 	private const MENU_SET_EVENT = 'tool_usage:menu_set';
 	public const MENU_BANNER_SHOWN_EVENT = 'tool_usage:menu_banner_shown';
@@ -55,29 +54,9 @@ class ToolUsage
 			return self::$allowedToolsCache;
 		}
 
-		$manager = new Manager();
-		$tabIds = $manager->getAllTabIDs(true);
-		$toolIds = [];
+		self::$allowedToolsCache = (new AllowedToolsCollector())->collect();
 
-		foreach ($tabIds as $tabId)
-		{
-			if (in_array($tabId, self::EXCLUDED_TABS, true))
-			{
-				continue;
-			}
-
-			$tabInstance = $manager->getTabInstance($tabId);
-			if ($tabInstance === null)
-			{
-				continue;
-			}
-
-			$toolIds[] = $tabInstance->getId();
-		}
-
-		self::$allowedToolsCache = $toolIds;
-
-		return $toolIds;
+		return self::$allowedToolsCache;
 	}
 
 	public function processOnceForPeriod(): array

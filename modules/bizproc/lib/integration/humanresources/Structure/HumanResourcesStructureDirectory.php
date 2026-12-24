@@ -15,6 +15,7 @@ use Bitrix\HumanResources\Item\Collection\NodeCollection;
 use Bitrix\HumanResources\Item\Node;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\HumanResources\Public\Service\Container as PublicContainer;
+use Bitrix\HumanResources\Public\Service\NodeMemberService as PublicNodeMemberService;
 use Bitrix\HumanResources\Service\Container;
 use Bitrix\HumanResources\Type\MemberEntityType;
 use Bitrix\HumanResources\Type\MemberSubordinateRelationType;
@@ -213,12 +214,18 @@ final class HumanResourcesStructureDirectory implements StructureDirectory
 			return [];
 		}
 
-		$employees = Container::getNodeMemberService()->getAllEmployees($nodeId, $recursive);
+		// older humanresources versions have no light read of node employees
+		if (!method_exists(PublicNodeMemberService::class, 'getEmployeeIdsByNodeIds'))
+		{
+			$employees = Container::getNodeMemberService()->getAllEmployees($nodeId, $recursive);
 
-		return array_values(array_map(
-			static fn(NodeMember $member) => (int)$member->entityId,
-			[...$employees->getItemMap()],
-		));
+			return array_values(array_unique(array_map(
+				static fn(NodeMember $member) => (int)$member->entityId,
+				[...$employees->getItemMap()],
+			)));
+		}
+
+		return PublicContainer::getNodeMemberService()->getEmployeeIdsByNodeIds([$nodeId], $recursive);
 	}
 
 	public function isUserSubordinate(int $headUserId, int $subUserId): bool

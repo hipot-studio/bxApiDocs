@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\BizprocDesigner\Internal\Service\Activity;
 
-use Bitrix\Bizproc\Activity\Dto\Complex\AvailableBlock;
 use Bitrix\Bizproc\Activity\Dto\Complex\BlockAvailability;
 use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 
 /**
  * Single source of truth for "does this complex node offer the filter block".
@@ -43,9 +41,9 @@ final class NodeFilterAvailability
 	 * i.e. that module has a registered filter-result resolver.
 	 *
 	 * This half of the gate holds for every node, declared or not: the filter editor may only offer a
-	 * selection the runtime is able to resolve. A node that declares the filter block bypasses the
-	 * rollout flag, never the resolver - without one the panel used to open the legacy settings dialog
-	 * with an empty activity type and print "Bad activity type!" into the block.
+	 * selection the runtime is able to resolve. A node that declares the filter block still needs the
+	 * resolver - without one the panel used to open the legacy settings dialog with an empty activity
+	 * type and print "Bad activity type!" into the block.
 	 *
 	 * The result is what {@see \Bitrix\Bizproc\Internal\Service\Activity\CapabilityCatalogService}
 	 * intersects the declared filter block with, so every surface publishing availableBlocks must pass
@@ -62,16 +60,13 @@ final class NodeFilterAvailability
 	}
 
 	/**
-	 * Runtime gate of the filter surface: the rollout flag plus {@see self::supportsModule()}. It decides
-	 * the block only for a node that declares no availableBlocks - a node that declares the filter block
-	 * is gated by module support alone
+	 * Runtime gate of the filter surface: {@see self::supportsModule()}. It decides the block only for a node
+	 * that declares no availableBlocks - a node that declares the filter block is gated by module support
 	 * (@see \Bitrix\Bizproc\Internal\Service\Activity\CapabilityCatalogService).
 	 */
 	public function isRuntimeAvailable(?array $fixedDocumentType, array $documentType): bool
 	{
-		return Feature::instance()->isNodeFilterAvailable()
-			&& $this->supportsModule($fixedDocumentType, $documentType)
-		;
+		return $this->supportsModule($fixedDocumentType, $documentType);
 	}
 
 	/**
@@ -86,24 +81,5 @@ final class NodeFilterAvailability
 	public function isAvailableForNode(?BlockAvailability $availableBlocks, bool $runtimeAvailable): bool
 	{
 		return $availableBlocks?->isAvailable(NodeBlockType::FILTER) ?? $runtimeAvailable;
-	}
-
-	/**
-	 * The blocks the editor offers to add: while the rollout flag is off the filter is not offered, a node that
-	 * declares it included. Only the offer - the save path keeps {@see self::isAvailableForNode()}, so a filter
-	 * saved earlier still passes validation.
-	 */
-	public function hideFilterUntilRolledOut(BlockAvailability $availableBlocks): BlockAvailability
-	{
-		$filter = $availableBlocks->get(NodeBlockType::FILTER);
-		if ($filter === null || !$filter->available || Feature::instance()->isNodeFilterAvailable())
-		{
-			return $availableBlocks;
-		}
-
-		return BlockAvailability::fromArrayData($availableBlocks->toArray())->set(
-			NodeBlockType::FILTER,
-			new AvailableBlock(available: false, constraints: $filter->constraints),
-		);
 	}
 }

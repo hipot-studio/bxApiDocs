@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Internal\Service\Label;
 
 use Bitrix\Mail\Helper\Label\LabelsFeature;
-use Bitrix\Mail\Helper\MailboxDirectoryHelper;
+use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
 use Bitrix\Mail\Internal\Service\SourceGeneration\GenerationScope;
 use Bitrix\Mail\Internals\MailCounterTable;
 use Bitrix\Mail\Internals\MessageLabelTable;
 use Bitrix\Mail\Internals\UserLabelTable;
 use Bitrix\Mail\MailMessageUidTable;
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
@@ -28,6 +29,11 @@ class LabelCountersService
 	private const SEEN_STATUSES = ['Y', 'S'];
 	private const COUNTERS_WRITE_CHUNK_SIZE = 1000;
 
+	/** @var array<int, array<int, int>> labelId => mailboxId => value before the first change */
+	private static array $pendingPushes = [];
+	private static bool $shutdownRegistered = false;
+	private static bool $pushJobScheduled = false;
+
 	/**
 	 * @return array<int, int> labelId => unread summed across the user's mailboxes
 	 */
@@ -43,9 +49,9 @@ class LabelCountersService
 
 	/**
 	 * @param int[] $labelIds
-	 * @return array<int, int> labelId => unread summed across mailboxes
+	 * @return array<int, int> labelId => unread in the requested mailbox, or summed for all mail
 	 */
-	public function getCountersForLabelIds(array $labelIds): array
+	public function getCountersForLabelIds(array $labelIds, ?int $mailboxId = null): array
 	{
 		$labelIds = $this->normalizeIds($labelIds);
 		if ($labelIds === [])
@@ -53,7 +59,9 @@ class LabelCountersService
 			return [];
 		}
 
-		return $this->sumByLabelIds($labelIds);
+		return $mailboxId > 0
+			? $this->readStoredCounters($mailboxId, $labelIds)
+			: $this->sumByLabelIds($labelIds);
 	}
 
 	public function recalculateForLabels(int $mailboxId, array $labelIds): void
@@ -83,7 +91,7 @@ class LabelCountersService
 		if ($changed !== [])
 		{
 			$this->writeCounters($mailboxId, $changed);
-			$this->pushCounters(array_keys($changed));
+			$this->queueCounterPush($mailboxId, array_intersect_key($storedCounts + array_fill_keys($labelIds, 0), $changed));
 		}
 	}
 
@@ -261,22 +269,14 @@ class LabelCountersService
 	private function countUnreadByLabel(int $mailboxId, array $labelIds): array
 	{
 		// The label list hides spam and trash (MessageFilter::addLabel), so the badge counts the same rows.
-		$excludedDirs = MailboxDirectoryHelper::getSpamAndTrashDirsMd5ForMailboxes([$mailboxId]);
+		$roles = (new FolderRoleMapReader())->readSpamAndTrash([$mailboxId]);
+		$excludedDirs = $roles->excludedByMailbox()[$mailboxId] ?? [];
 
-		// Messages carrying one of the labels being recounted. The seen-copies subquery below is narrowed
-		// to them: without it every recount walks the whole mailbox, and a mark-as-read of a single letter
-		// costs as much as a mailbox of any size.
-		$labelledMessages = MessageLabelTable::query()
-			->setSelect(['MESSAGE_ID'])
-			->where('MAILBOX_ID', $mailboxId)
-			->whereIn('LABEL_ID', $labelIds)
-		;
-
-		// A message has a uid row per folder, so it stays unread until any visible copy is seen.
+		// Correlate by message so PostgreSQL can use an anti-join and MySQL can probe the UID index.
 		$seenMessages = $this->visibleCopiesQuery($mailboxId, $excludedDirs)
 			->setSelect(['MESSAGE_ID'])
 			->whereIn('IS_SEEN', self::SEEN_STATUSES)
-			->whereIn('MESSAGE_ID', $labelledMessages)
+			->where('MESSAGE_ID', new SqlExpression('%s'))
 		;
 
 		$query = MessageLabelTable::query()
@@ -295,7 +295,10 @@ class LabelCountersService
 			->where('UID.DELETE_TIME', 0)
 			->where('UID.MESSAGE_ID', '>', 0)
 			->whereNotIn('UID.IS_OLD', MailMessageUidTable::HIDDEN_STATUSES)
-			->whereNotIn('MESSAGE_ID', $seenMessages)
+			->registerRuntimeField(new ExpressionField(
+				'SEEN_COPY_EXISTS', 'EXISTS(' . $seenMessages->getQuery() . ')', ['MESSAGE_ID'],
+			))
+			->addFilter('==SEEN_COPY_EXISTS', false)
 			->setGroup(['LABEL_ID'])
 		;
 
@@ -452,42 +455,148 @@ class LabelCountersService
 	}
 
 	/**
-	 * @param int[] $labelIds
+	 * Deleting a mailbox needs no recount: its counter rows disappear with it.
 	 */
-	private function pushCounters(array $labelIds): void
+	public function deleteForMailbox(int $mailboxId): void
 	{
-		if (!Loader::includeModule('pull'))
+		$before = [];
+		foreach (MailCounterTable::getList([
+			'select' => ['ENTITY_ID', 'VALUE'],
+			'filter' => ['=MAILBOX_ID' => $mailboxId, '=ENTITY_TYPE' => self::ENTITY_TYPE],
+		])->fetchAll() as $row)
+		{
+			$before[(int)$row['ENTITY_ID']] = (int)$row['VALUE'];
+		}
+
+		Application::getConnection()->queryExecute(sprintf(
+			"DELETE FROM %s WHERE MAILBOX_ID = %u AND ENTITY_TYPE = '%s'",
+			Application::getConnection()->getSqlHelper()->quote(MailCounterTable::getTableName()),
+			$mailboxId,
+			self::ENTITY_TYPE,
+		));
+		$this->queueCounterPush($mailboxId, $before);
+	}
+
+	/** @param array<int, int> $before */
+	private function queueCounterPush(int $mailboxId, array $before): void
+	{
+		if ($before === [])
 		{
 			return;
 		}
 
-		$owners = $this->getLabelOwners($labelIds);
-		$totals = $this->sumByLabelIds($labelIds);
-
-		$byOwner = [];
-		foreach ($labelIds as $labelId)
+		foreach ($before as $labelId => $value)
 		{
-			$userId = $owners[$labelId] ?? 0;
-			if ($userId <= 0)
+			self::$pendingPushes[$labelId][$mailboxId] ??= $value;
+		}
+
+		if (!self::$pushJobScheduled)
+		{
+			self::$pushJobScheduled = true;
+			// Agents and mail jobs can add recounts to the same request before this job runs.
+			Application::getInstance()->addBackgroundJob(function (): void {
+				self::$pushJobScheduled = false;
+				$this->flushPendingPushes();
+			}, [], Application::JOB_PRIORITY_LOW - 2);
+		}
+		if (!self::$shutdownRegistered)
+		{
+			self::$shutdownRegistered = true;
+			// Some CLI entry points never terminate the application and do not run background jobs.
+			register_shutdown_function(static fn () => (new self())->flushPendingPushes());
+		}
+	}
+
+	/**
+	 * Called after the request, or after a receiver batch in a long-lived worker, when writes are committed;
+	 * comparing with the initial values suppresses notifications of rolled-back writes.
+	 */
+	public function flushPendingPushes(): void
+	{
+		if (self::$pendingPushes === [])
+		{
+			return;
+		}
+
+		$pending = self::$pendingPushes;
+		self::$pendingPushes = [];
+		$pool = Application::getInstance()->getConnectionPool();
+		// CLI workers and shutdown do not have Application::terminate's master-only background scope.
+		$pool->useMasterOnly(true);
+		try
+		{
+			if (!Loader::includeModule('pull'))
 			{
-				continue;
+				return;
 			}
 
-			$byOwner[$userId][(string)$labelId] = $totals[$labelId] ?? 0;
-		}
+			$labelIds = array_keys($pending);
+			$owners = [];
+			foreach (array_chunk($labelIds, self::COUNTERS_WRITE_CHUNK_SIZE) as $chunk)
+			{
+				$owners += $this->getLabelOwners($chunk);
+			}
+			$mailboxCounters = [];
+			foreach (array_chunk($labelIds, self::COUNTERS_WRITE_CHUNK_SIZE) as $chunk)
+			{
+				$rows = MailCounterTable::getList([
+					'select' => ['ENTITY_ID', 'MAILBOX_ID', 'VALUE'],
+					'filter' => ['=ENTITY_TYPE' => self::ENTITY_TYPE, '@ENTITY_ID' => array_map('strval', $chunk)],
+				]);
+				while ($row = $rows->fetch())
+				{
+					$mailboxCounters[(int)$row['ENTITY_ID']][(int)$row['MAILBOX_ID']] = (int)$row['VALUE'];
+				}
+			}
 
-		if ($byOwner === [])
-		{
-			return;
-		}
+			$byOwner = [];
+			foreach ($pending as $labelId => $before)
+			{
+				$userId = $owners[$labelId] ?? 0;
+				$counts = $mailboxCounters[$labelId] ?? [];
+				$changed = false;
+				foreach ($before as $mailboxId => $value)
+				{
+					$changed = $changed || ($counts[$mailboxId] ?? 0) !== $value;
+				}
+				if ($userId > 0 && $changed)
+				{
+					$byOwner[$userId]['counters'][$labelId] = array_sum($counts);
+					$byOwner[$userId]['mailboxCounters'][$labelId] = $counts === [] ? (object)[] : $counts;
+				}
+			}
 
-		foreach ($byOwner as $userId => $counters)
+			if ($byOwner !== [])
+			{
+				$this->sendCountersEvents($byOwner);
+			}
+		}
+		catch (\Throwable $exception)
 		{
-			\Bitrix\Pull\Event::add((int)$userId, [
-				'module_id' => 'mail',
-				'command' => 'labelCountersUpdated',
-				'params' => ['counters' => $counters],
-			]);
+			$this->logException($exception);
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	protected function sendCountersEvents(array $byOwner): void
+	{
+		foreach ($byOwner as $userId => $params)
+		{
+			try
+			{
+				\Bitrix\Pull\Event::add((int)$userId, [
+					'module_id' => 'mail',
+					'command' => 'labelCountersUpdated',
+					'params' => $params,
+				]);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->logException($exception);
+			}
 		}
 
 		\Bitrix\Pull\Event::send();

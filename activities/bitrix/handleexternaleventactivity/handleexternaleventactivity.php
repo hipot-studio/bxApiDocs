@@ -5,12 +5,14 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Task\Dto\ExternalEventTask\AddCommandDto;
 use Bitrix\Bizproc\Task\Dto\ExternalEventTask\RemoveCommandDto;
 use Bitrix\Bizproc\Task\Dto\MarkCompletedTaskDto;
 use Bitrix\Bizproc\Task\ExternalEventTask;
 use Bitrix\Bizproc\Task\Manager;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
 
 /**
  * @property-read array $Permission
@@ -18,7 +20,7 @@ use Bitrix\Main\Localization\Loc;
  */
 class CBPHandleExternalEventActivity
 	extends CBPActivity
-	implements IBPEventActivity, IBPActivityExternalEventListener, IBPEventDrivenActivity
+	implements IBPEventActivity, IBPActivityExternalEventListener, IBPEventDrivenActivity, HistorySettingTitlesProvider
 {
 	private bool $isInEventActivityMode = false;
 	private bool $canAddTask = true;
@@ -40,6 +42,20 @@ class CBPHandleExternalEventActivity
 				'Type' => 'user',
 			],
 		]);
+	}
+
+	public static function getHistorySettingTitles(): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+		Loc::loadMessages(__DIR__ . '/.description.php');
+
+		return [
+			'Permission' => ['Name' => Loc::getMessage('BPHEEA_PD_USERS') ?? '', 'Type' => FieldType::USER],
+			'SenderUserId' => [
+				'Name' => Loc::getMessage('BPAA_DESCR_SENDER_USER_ID_MSGVER_1') ?? '',
+				'Type' => FieldType::USER,
+			],
+		];
 	}
 
 	public function subscribe(IBPActivityExternalEventListener $eventHandler)

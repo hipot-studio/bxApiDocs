@@ -56,7 +56,7 @@ class DtoItemDataConverter
 			'sum' => $payment->getSum(),
 			'currency' => $payment->getField('CURRENCY'),
 
-			'hasEntityBinding' => (bool)$payment->getOrder()->getEntityBinding(),
+			'hasEntityBinding' => (bool)$order->getEntityBinding(),
 			'productsCnt' => $payment->getPayableItemCollection()->getBasketItems()->count(),
 
 			'companyId' => self::getCompanyId($payment),
@@ -97,7 +97,9 @@ class DtoItemDataConverter
 
 	private static function getCompanyId(Payment $payment): ?int
 	{
-		$contactCompanyCollection = $payment->getOrder()->getContactCompanyCollection();
+		/** @var Order $order */
+		$order = $payment->getOrder();
+		$contactCompanyCollection = $order->getContactCompanyCollection();
 		if (is_null($contactCompanyCollection))
 		{
 			return null;
@@ -109,12 +111,16 @@ class DtoItemDataConverter
 			return null;
 		}
 
-		return $company->getField('ENTITY_ID');
+		$companyId = $company->getField('ENTITY_ID');
+
+		return $companyId === null ? null : (int)$companyId;
 	}
 
 	private static function getContactIds(Payment $payment): array
 	{
-		$contactCompanyCollection = $payment->getOrder()->getContactCompanyCollection();
+		/** @var Order $order */
+		$order = $payment->getOrder();
+		$contactCompanyCollection = $order->getContactCompanyCollection();
 		if (is_null($contactCompanyCollection))
 		{
 			return [];

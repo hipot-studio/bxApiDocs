@@ -8,6 +8,7 @@ use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetScopeTable;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
+use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\BIConnector\Superset\Scope\ScopeService;
 use Bitrix\BIConnector\Internal\Integration\Im\DashboardDiscussionChatAccessSyncScheduler;
 use Bitrix\Main\Application;
@@ -446,15 +447,45 @@ class DashboardGroupService
 		return $additionalScopeCodes;
 	}
 
+	public static function getDashboardCreateGroupIds(?array $requestedGroupIds, array $editableGroupIds): array
+	{
+		if ($requestedGroupIds === null)
+		{
+			$defaultGroupId = self::getSystemGroupIdByScope(MarketDashboardManager::getDefaultDashboardGroupScope());
+			$requestedGroupIds = $defaultGroupId === null ? [] : [$defaultGroupId];
+		}
+
+		return self::normalizeIds(array_intersect($requestedGroupIds, $editableGroupIds));
+	}
+
+	public static function getSystemGroupIdByScope(string $scope): ?int
+	{
+		$group = SupersetDashboardGroupScopeTable::query()
+			->setSelect(['GROUP_ID'])
+			->where('SCOPE_CODE', $scope)
+			->where('GROUP.TYPE', SupersetDashboardGroupTable::GROUP_TYPE_SYSTEM)
+			->setOrder(['GROUP_ID' => 'ASC'])
+			->setLimit(1)
+			->fetchObject()
+		;
+
+		return $group?->getGroupId();
+	}
+
 	/**
 	 * Saves bindings to of dashboard given by id.
 	 *
 	 * @param int $dashboardId Dashboard id.
 	 * @param string[] $groupIds Array of group ids.
+	 * @param bool $useTransaction False when the caller owns the transaction.
 	 *
 	 * @return Result
 	 */
-	public static function saveDashboardGroupBindings(int $dashboardId, array $groupIds): Result
+	public static function saveDashboardGroupBindings(
+		int $dashboardId,
+		array $groupIds,
+		bool $useTransaction = true,
+	): Result
 	{
 		$result = new Result();
 		$groupIds = self::normalizeIds($groupIds);
@@ -475,7 +506,10 @@ class DashboardGroupService
 		$db = Application::getConnection();
 		try
 		{
-			$db->startTransaction();
+			if ($useTransaction)
+			{
+				$db->startTransaction();
+			}
 
 			SupersetDashboardGroupBindingTable::deleteByFilter(['=DASHBOARD_ID' => $dashboardId]);
 
@@ -498,17 +532,26 @@ class DashboardGroupService
 				if (!$addResult->isSuccess())
 				{
 					$result->addErrors($addResult->getErrors());
-					$db->rollbackTransaction();
+					if ($useTransaction)
+					{
+						$db->rollbackTransaction();
+					}
 
 					return $result;
 				}
 			}
 
-			$db->commitTransaction();
+			if ($useTransaction)
+			{
+				$db->commitTransaction();
+			}
 		}
 		catch (\Exception $e)
 		{
-			$db->rollbackTransaction();
+			if ($useTransaction)
+			{
+				$db->rollbackTransaction();
+			}
 			$result->addError(new Error($e->getMessage()));
 		}
 

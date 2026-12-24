@@ -118,6 +118,10 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			$context = new Main\Mail\Context();
 			$context->setCategory(Main\Mail\Context::CAT_EXTERNAL);
 			$context->setPriority(Main\Mail\Context::PRIORITY_LOW);
+			if (method_exists($context, 'markDirectRobotSend'))
+			{
+				$context->markDirectRobotSend();
+			}
 
 			Main\Mail\Mail::send([
 				'CHARSET' => $charset,
@@ -312,6 +316,7 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 				'Type' => 'string',
 				'Required' => true,
 				'Getter' => static::getMailUserPropertyGetter(),
+				'Setter' => static::getMailUserFromPropertySetter($documentType),
 			],
 			'MailUserTo' => [
 				'Name' => Loc::getMessage('BPMA_MAIL_USER_TO'),
@@ -329,12 +334,14 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 				'FieldName' => 'mail_subject',
 				'Type' => 'string',
 				'Required' => true,
+				'Sensitive' => true,
 			],
 			'MailText' => [
 				'Name' => Loc::getMessage('BPSNMA_MESSAGE'),
 				'FieldName' => 'mail_text',
 				'Type' => 'text',
 				'Required' => true,
+				'Sensitive' => true,
 			],
 			'MailMessageType' => [
 				'Name' => Loc::getMessage('BPSNMA_MESSAGE'),
@@ -750,6 +757,28 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 		};
 	}
 
+	/**
+	 * The sender is parsed as GetPropertiesDialogValues() parses it: the users go to MailUserFromArray, the literal
+	 * addresses to MailUserFrom. A sender that cannot be parsed is written empty, so ValidateProperties() refuses it.
+	 */
+	private static function getMailUserFromPropertySetter(array $documentType): Closure
+	{
+		return static function ($value) use ($documentType): array {
+			$errors = [];
+			[$users, $emails] = CBPHelper::UsersStringToArray(
+				implode(', ', CBPHelper::MakeArrayFlat(is_array($value) ? $value : [$value])),
+				$documentType,
+				$errors,
+				[__CLASS__, 'CheckEmailUserValue'],
+			);
+
+			return $errors === []
+				? ['MailUserFromArray' => $users, 'MailUserFrom' => implode(', ', $emails)]
+				: ['MailUserFromArray' => [], 'MailUserFrom' => '']
+			;
+		};
+	}
+
 	private static function getMailUserPropertyGetter()
 	{
 		return function($dialog, $property, $arCurrentActivity, $compatible = false)
@@ -757,7 +786,7 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			/** @var \Bitrix\Bizproc\Activity\PropertiesDialog $dialog */
 			$k = $property['Id'];
 
-			$result = $arCurrentActivity['Properties'][$k . 'Array'];
+			$result = $arCurrentActivity['Properties'][$k . 'Array'] ?? null;
 			if (!is_array($result))
 			{
 				$result = [];
@@ -766,13 +795,13 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			if ($compatible)
 			{
 				$result = [CBPHelper::UsersArrayToString(
-					$arCurrentActivity['Properties'][$k . 'Array'],
+					$arCurrentActivity['Properties'][$k . 'Array'] ?? null,
 					$dialog->getWorkflowTemplate(),
 					$dialog->getDocumentType()
 				)];
 			}
 
-			if ($arCurrentActivity['Properties'][$k] <> '')
+			if (($arCurrentActivity['Properties'][$k] ?? '') <> '')
 			{
 				$result[] = $arCurrentActivity['Properties'][$k];
 			}
@@ -895,17 +924,44 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			return $fromList;
 		}
 
-		$confirmedEmails = $this->getConfirmedEmails(array_column($fromList, 'email'));
+		$confirmedEmails = [];
+		foreach ($this->getConfirmedEmails(array_column($fromList, 'email')) as $email)
+		{
+			$email = self::normalizeSenderDomain($email);
+			$confirmedEmails[mb_strtolower($email)][$email] = $email;
+		}
 
 		foreach ($fromList as $i => $item)
 		{
-			if (!in_array($item['email'], $confirmedEmails))
+			$email = self::normalizeSenderDomain($item['email']);
+			$matches = $confirmedEmails[mb_strtolower($email)] ?? [];
+			if (isset($matches[$email]))
+			{
+				$fromList[$i]['email'] = $email;
+				continue;
+			}
+
+			if (count($matches) === 1)
+			{
+				$fromList[$i]['email'] = reset($matches);
+			}
+			else
 			{
 				unset($fromList[$i]);
 			}
 		}
 
 		return array_values($fromList);
+	}
+
+	private static function normalizeSenderDomain(string $email): string
+	{
+		$separator = strrpos($email, '@');
+
+		return $separator === false
+			? $email
+			: substr($email, 0, $separator + 1) . mb_strtolower(substr($email, $separator + 1))
+		;
 	}
 
 	private function filterToList(array $toList): array
@@ -916,6 +972,21 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 		}
 
 		return array_slice($toList, 0, 10);
+	}
+
+	private static function getMailboxSenderEmail(array $mailbox): ?string
+	{
+		foreach (['EMAIL', 'NAME', 'LOGIN'] as $field)
+		{
+			$address = (string)$mailbox[$field];
+			$email = trim(preg_match('/(.*)<(.+?)>\s*$/is', $address, $matches) ? $matches[2] : $address);
+			if (check_email($email, true))
+			{
+				return $email;
+			}
+		}
+
+		return null;
 	}
 
 	private function getConfirmedEmails(array $emailsToCheck): array
@@ -929,11 +1000,9 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 		}
 
 		$crmAddress = new Main\Mail\Address(Main\Config\Option::get('crm', 'mail', ''));
-		$matchedEmails = [];
 		if ($crmAddress->validate())
 		{
 			$result[] = $crmAddress->getEmail();
-			$matchedEmails[mb_strtolower($crmAddress->getEmail())] = true;
 		}
 
 		$mailModuleLoaded = Loader::includeModule('mail');
@@ -954,45 +1023,36 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 
 			while ($mailbox = $res->fetch())
 			{
-				foreach ($emailsToCheck as $emailToCheck)
+				$email = self::getMailboxSenderEmail($mailbox);
+				if ($email !== null)
 				{
-					foreach (['EMAIL', 'NAME', 'LOGIN'] as $fieldName)
-					{
-						if (strcasecmp((string)$mailbox[$fieldName], (string)$emailToCheck) === 0)
-						{
-							$matchedEmails[mb_strtolower((string)$emailToCheck)] = true;
-							break;
-						}
-					}
+					$result[] = $email;
 				}
-
-				Mail\MailboxTable::normalizeEmail($mailbox);
-				$result[] = $mailbox['EMAIL'];
 			}
 		}
 
 		$res = Main\Mail\Internal\SenderTable::getList(array(
 			'filter' => array(
 				'IS_CONFIRMED' => true,
-				'@EMAIL' => $emailsToCheck,
+				'@EMAIL' => array_unique(array_merge($emailsToCheck, array_map('mb_strtolower', $emailsToCheck))),
 			),
 		));
 
 		while ($item = $res->fetch())
 		{
-			$result[] = mb_strtolower($item['EMAIL']);
-			$matchedEmails[mb_strtolower((string)$item['EMAIL'])] = true;
+			$result[] = $item['EMAIL'];
 		}
 
 		$resolverClass = Mail\Public\Service\Mailbox\AddressResolver::class;
 		if ($mailModuleLoaded && class_exists($resolverClass))
 		{
 			$resolver = new $resolverClass();
-			$mailboxIdsByEmail = [];
+			$bindingsByRequestedEmail = [];
+			$matchedEmails = array_fill_keys(array_map(self::normalizeSenderDomain(...), $result), true);
 			$unmatchedEmails = [];
 			foreach ($emailsToCheck as $emailToCheck)
 			{
-				if (isset($matchedEmails[mb_strtolower((string)$emailToCheck)]))
+				if (isset($matchedEmails[self::normalizeSenderDomain($emailToCheck)]))
 				{
 					continue;
 				}
@@ -1009,10 +1069,7 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 					$bindings = $bindingsByEmail[mb_strtolower($emailToCheck)] ?? [];
 					if ($bindings !== [])
 					{
-						$mailboxIdsByEmail[$emailToCheck] = array_map(
-							static fn($binding): int => $binding->mailboxId,
-							$bindings,
-						);
+						$bindingsByRequestedEmail[$emailToCheck] = $bindings;
 					}
 				}
 			}
@@ -1023,31 +1080,26 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 					$bindings = $resolver->findBindings($emailToCheck);
 					if ($bindings !== [])
 					{
-						$mailboxIdsByEmail[$emailToCheck] = array_map(
-							static fn($binding): int => $binding->mailboxId,
-							$bindings,
-						);
+						$bindingsByRequestedEmail[$emailToCheck] = $bindings;
 					}
 				}
 			}
 
-			if ($mailboxIdsByEmail !== [])
+			if ($bindingsByRequestedEmail !== [])
 			{
-				$mailboxIds = array_values(array_unique(array_merge(...array_values($mailboxIdsByEmail))));
-				$activeMailboxIdMap = [];
+				$bindings = array_merge(...array_values($bindingsByRequestedEmail));
+				$mailboxIds = array_values(array_unique(array_column($bindings, 'mailboxId')));
+				$activeMailboxesById = [];
 				if (method_exists($resolverClass, 'findActiveMailboxesByIds'))
 				{
-					$activeMailboxIdMap = array_fill_keys(
-						array_keys($resolver->findActiveMailboxesByIds($mailboxIds, 'imap')),
-						true,
-					);
+					$activeMailboxesById = $resolver->findActiveMailboxesByIds($mailboxIds, 'imap');
 				}
 				else
 				{
 					foreach (array_chunk($mailboxIds, 100) as $mailboxIdChunk)
 					{
 						$activeMailboxes = Mail\MailboxTable::getList([
-							'select' => ['ID'],
+							'select' => ['ID', 'EMAIL', 'NAME', 'LOGIN'],
 							'filter' => [
 								'@ID' => $mailboxIdChunk,
 								'=ACTIVE' => 'Y',
@@ -1056,19 +1108,25 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 						]);
 						while ($activeMailbox = $activeMailboxes->fetch())
 						{
-							$activeMailboxIdMap[(int)$activeMailbox['ID']] = true;
+							$activeMailboxesById[(int)$activeMailbox['ID']] = $activeMailbox;
 						}
 					}
 				}
 
-				foreach ($mailboxIdsByEmail as $emailToCheck => $mailboxIds)
+				foreach ($bindingsByRequestedEmail as $emailToCheck => $bindings)
 				{
-					foreach ($mailboxIds as $mailboxId)
+					foreach ($bindings as $binding)
 					{
-						if (isset($activeMailboxIdMap[$mailboxId]))
+						$mailbox = $activeMailboxesById[$binding->mailboxId] ?? null;
+						if ($mailbox === null)
 						{
-							$result[] = $emailToCheck;
-							break;
+							continue;
+						}
+
+						$email = $binding->isAlias ? $emailToCheck : self::getMailboxSenderEmail($mailbox);
+						if ($email !== null)
+						{
+							$result[] = $email;
 						}
 					}
 				}

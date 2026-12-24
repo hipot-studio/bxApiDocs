@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Timeman\V2\Internal\DI;
 
+use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Timeman\Repository\Worktime\WorktimeRepository;
+use Bitrix\Timeman\V2\Internal\Integration\Forum\CommentReader;
 use Bitrix\Timeman\V2\Internal\Integration\Socialnetwork\FullReportLivefeedService;
 use Bitrix\Timeman\V2\Internal\Repository\FileRepository;
 use Bitrix\Timeman\V2\Internal\Service\UserAutomaticModeConfigurationResolver;
@@ -26,6 +28,7 @@ use Bitrix\Timeman\V2\Internal\Service\NameService;
 use Bitrix\Timeman\V2\Internal\Service\PhotoService;
 use Bitrix\Timeman\V2\Internal\Service\RecordIntentService;
 use Bitrix\Timeman\V2\Internal\Service\RecordService;
+use Bitrix\Timeman\V2\Internal\Service\ReportText\ReportTextMarkupMerger;
 use Bitrix\Timeman\V2\Internal\Service\ReportTextNormalizerService;
 use Bitrix\Timeman\V2\Internal\Service\ScheduledActionService;
 use Bitrix\Timeman\V2\Internal\Service\UserService;
@@ -142,9 +145,33 @@ class Container extends AbstractContainer
 		return $this->get(ReportTextNormalizerService::class);
 	}
 
+	public function getReportTextMarkupMerger(): ReportTextMarkupMerger
+	{
+		$merger = $this->get(ReportTextMarkupMerger::class);
+		if (!$merger instanceof ReportTextMarkupMerger)
+		{
+			throw new ObjectNotFoundException(
+				'Service `' . ReportTextMarkupMerger::class . '` resolves to another class',
+			);
+		}
+
+		return $merger;
+	}
+
 	public function getFullReportLivefeedService(): FullReportLivefeedService
 	{
 		return $this->get(FullReportLivefeedService::class);
+	}
+
+	public function getForumCommentReader(): CommentReader
+	{
+		$reader = $this->get(CommentReader::class);
+		if (!$reader instanceof CommentReader)
+		{
+			throw new ObjectNotFoundException('Service `' . CommentReader::class . '` resolves to another class');
+		}
+
+		return $reader;
 	}
 
 	public function getAccessService(): AccessService

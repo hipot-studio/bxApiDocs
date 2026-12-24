@@ -118,22 +118,36 @@ abstract class GlobalsManager
 		array $property,
 		string $expectedVisibility,
 		?int $userId = null,
+		?array $expectedField = null,
 	): Result
 	{
 		$table = static::getTableEntity();
-		$result = $table::updateByPropertyIfVisibility($id, $property, $expectedVisibility, $userId);
+		$result = $table::updateByPropertyIfVisibility($id, $property, $expectedVisibility, $userId, $expectedField);
 		static::clearStaticCache(static::getCacheId());
 
 		if ($result->isSuccess() && $result->getAffectedRowsCount() !== 1)
 		{
 			$current = static::getFieldAccessDataById($id);
-			if (($current['Visibility'] ?? null) !== $expectedVisibility)
+			if (
+				($current['Visibility'] ?? null) !== $expectedVisibility
+				|| ($expectedField !== null && !static::isSameFieldType($current ?? [], $expectedField))
+			)
 			{
 				$result->addError(new Error(Loc::getMessage('BIZPROC_LIB_WF_TYPE_GLOBALS_MANAGER_CAN_NOT_UPSERT')));
 			}
 		}
 
 		return $result;
+	}
+
+	/**
+	 * NULL and '' of a column are one value for the conditional write filter, so they are one value here too.
+	 */
+	private static function isSameFieldType(array $current, array $expectedField): bool
+	{
+		return (string)($current['RawType'] ?? '') === (string)($expectedField['RawType'] ?? '')
+			&& (string)($current['RawMultiple'] ?? '') === (string)($expectedField['RawMultiple'] ?? '')
+		;
 	}
 
 	/**
@@ -285,12 +299,20 @@ abstract class GlobalsManager
 		{
 			$table = static::getTableEntity();
 			$row = $table::query()
-				->setSelect(['ID', 'VISIBILITY'])
+				->setSelect(['ID', 'VISIBILITY', 'PROPERTY_TYPE', 'IS_MULTIPLE', 'IS_REQUIRED', 'PROPERTY_VALUE'])
 				->where('ID', $fieldId)
 				->fetch()
 			;
 			static::$fieldAccessDataCache[$cacheId][$fieldId] = $row
-				? ['Visibility' => $row['VISIBILITY'] ?? null]
+				? [
+					'Visibility' => $row['VISIBILITY'] ?? null,
+					'Type' => $row['PROPERTY_TYPE'] ?? null,
+					'Multiple' => \CBPHelper::getBool($row['IS_MULTIPLE'] ?? null),
+					'Required' => \CBPHelper::getBool($row['IS_REQUIRED'] ?? null),
+					'Default' => $row['PROPERTY_VALUE'] ?? null,
+					'RawType' => $row['PROPERTY_TYPE'] ?? null,
+					'RawMultiple' => $row['IS_MULTIPLE'] ?? null,
+				]
 				: null
 			;
 		}
@@ -334,14 +356,29 @@ abstract class GlobalsManager
 		}
 
 		[$moduleId, $entity, $type] = \CBPHelper::ParseDocumentId($documentType);
+		if ($visibility !== mb_strtoupper($moduleId) . '_' . mb_strtoupper($type))
+		{
+			return false;
+		}
 
-		return $visibility === mb_strtoupper($moduleId) . '_' . mb_strtoupper($type)
+		// For CRM, automation rights grant writing only to the document scope, not to the shared ones.
+		if (
+			self::isCrmModule($moduleId)
 			&& \CBPDocument::CanUserOperateDocumentType(
-				\CBPCanUserOperateOperation::CreateWorkflow,
+				\CBPCanUserOperateOperation::CreateAutomation,
 				$userId,
 				$documentType,
 			)
-		;
+		)
+		{
+			return true;
+		}
+
+		return \CBPDocument::CanUserOperateDocumentType(
+			\CBPCanUserOperateOperation::CreateWorkflow,
+			$userId,
+			$documentType,
+		);
 	}
 
 	private static function canUserWriteByLegacyPermission(array $documentType, int $userId): bool
@@ -352,23 +389,32 @@ abstract class GlobalsManager
 			return true;
 		}
 
-		if (\CBPDocument::CanUserOperateDocumentType(
-			\CBPCanUserOperateOperation::CreateAutomation,
-			$user->getId(),
-			$documentType,
-		))
+		[$moduleId] = \CBPHelper::ParseDocumentId($documentType);
+		$isCrmModule = self::isCrmModule($moduleId);
+
+		if (
+			!$isCrmModule
+			&& \CBPDocument::CanUserOperateDocumentType(
+				\CBPCanUserOperateOperation::CreateAutomation,
+				$user->getId(),
+				$documentType,
+			)
+		)
 		{
 			return true;
 		}
-
-		[$moduleId] = \CBPHelper::ParseDocumentId($documentType);
 
 		return \CBPDocument::CanUserOperateDocumentType(
 			\CBPCanUserOperateOperation::CreateWorkflow,
 			$user->getId(),
 			$documentType,
-			mb_strtolower($moduleId) === 'crm' ? ['GlobalFieldAccess' => true] : [],
+			$isCrmModule ? ['GlobalFieldAccess' => true] : [],
 		);
+	}
+
+	private static function isCrmModule(string $moduleId): bool
+	{
+		return mb_strtolower($moduleId) === 'crm';
 	}
 
 	public static function getAvailableVisibility(array $parameterDocumentType): array

@@ -34,6 +34,10 @@ interface FieldMetaInterface
 
 	public function isFilterable(): bool;
 
+	public function isLikeFilterable(): bool;
+
+	public function getLikeMaxLength(): int;
+
 	public function isSortable(): bool;
 
 	public function isMultiple(): bool;

@@ -49,6 +49,8 @@ class Client extends Connector\BaseFilter implements Connector\IncrementallyConn
 	/** Filter key that sends the selection through the product branch of the query collection. */
 	private const PRODUCT_FILTER_KEY = '=PRODUCT_ID';
 
+	private const CLIENT_ID_RANGES = 'CLIENT_ID_RANGES';
+
 	private $crmEntityFilter = null;
 
 	private ?array $entityLimitInfo = null;
@@ -962,7 +964,10 @@ class Client extends Connector\BaseFilter implements Connector\IncrementallyConn
 		if ($this->crmEntityFilter === null)
 		{
 			$this->crmEntityFilter = Helper::getFilterByEntity(
-				self::getUiFilterFields(),
+				self::getClientFilterFields(
+					$this->isCheckAccessRights(),
+					$this->getFieldValue(self::CLIENT_ID_RANGES) === self::YES,
+				),
 				$this->getFieldValues(),
 				array_keys(self::getCrmDocumentTypes())
 			);
@@ -1102,12 +1107,41 @@ class Client extends Connector\BaseFilter implements Connector\IncrementallyConn
 		return Loader::includeModule('crm') ? DealCategory::getFullStageList() : [];
 	}
 
+	public static function prepareAppliedIdFilter(array $fields, array $savedFields): array
+	{
+		unset($fields[self::CLIENT_ID_RANGES]);
+		$value = $fields['CLIENT_ID'] ?? null;
+		if ($value === null || $value === '' || $value === [])
+		{
+			return $fields;
+		}
+
+		$saved = $savedFields['CLIENT_ID'] ?? null;
+		$text = is_array($value) ? ($value[0] ?? null) : $value;
+		$savedText = is_array($saved) ? ($saved[0] ?? null) : $saved;
+		if ($saved !== null && $text === $savedText && ($savedFields[self::CLIENT_ID_RANGES] ?? null) !== self::YES)
+		{
+			$fields['CLIENT_ID'] = $saved;
+		}
+		else
+		{
+			$fields[self::CLIENT_ID_RANGES] = self::YES;
+		}
+
+		return $fields;
+	}
+
 	/**
 	 * Get filter fields.
 	 *
 	 * @return array
 	 */
 	public static function getUiFilterFields(bool $checkAccessRights = true)
+	{
+		return self::getClientFilterFields($checkAccessRights, false);
+	}
+
+	private static function getClientFilterFields(bool $checkAccessRights, bool $useIdRanges): array
 	{
 		$list = [
 			[
@@ -1133,8 +1167,15 @@ class Client extends Connector\BaseFilter implements Connector\IncrementallyConn
 				'type' => 'string',
 				'params' => array('hidden' => self::YES),
 				"name" => 'ID',
+				'placeholder' => '100–200, 350',
 				"default" => true,
-				'filter_callback' => ['\Bitrix\Sender\Integration\Crm\Connectors\Helper', 'getIdFilter']
+				'filter_callback' => [Helper::class, $useIdRanges ? 'getIdRangeFilter' : 'getIdFilter'],
+			],
+			[
+				'id' => self::CLIENT_ID_RANGES,
+				'type' => 'string',
+				'sender_internal' => true,
+				'sender_segment_filter' => false,
 			],
 		];
 
@@ -1314,7 +1355,8 @@ class Client extends Connector\BaseFilter implements Connector\IncrementallyConn
 					'enableCrm' => self::YES,
 					'enableCrmProducts' => self::YES,
 					'convertJson' => self::YES
-				)
+				),
+				'filter_callback' => [Helper::class, 'productRowFilter'],
 			);
 		}
 

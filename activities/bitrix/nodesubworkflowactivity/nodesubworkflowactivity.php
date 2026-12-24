@@ -13,7 +13,9 @@ use Bitrix\Bizproc\Internal\Entity\Activity\Interface\FlowOutputSnapshots;
 use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
 use Bitrix\Bizproc\Public\Activity\Structure\FlowDirectedActivity;
 use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockInputService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockOutputService;
 use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockValueService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockUsageValueService;
 use Bitrix\Main\Localization\Loc;
 
 final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
@@ -32,6 +34,10 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 	private array $outputFrames = [];
 	private bool $contractValuesEvaluated = false;
 	private array $clearedInputIds = [];
+	private array $clearedOutputIds = [];
+	private bool $outputPolicyFaulted = false;
+	private ?bool $outputPolicyValid = null;
+	private bool $outputFaultHandlingStarted = false;
 	private int $completedPasses = 0;
 	private ?int $admittedSnapshotGeneration = null;
 	/** Snapshots up to this generation are superseded by a later completed pass admitted with one of them. */
@@ -43,6 +49,7 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 		$this->arProperties += [
 			'DefinitionId' => '',
 			'InputValues' => [],
+			'InputValuesByPort' => [],
 			'InputTypes' => [],
 			'Outputs' => [],
 			'InputNames' => [],
@@ -58,7 +65,8 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 		{
 			return;
 		}
-		foreach (['TemplateBlockInputPolicy', 'InputRules', 'ConnectedInputPorts'] as $name)
+		foreach (['TemplateBlockInputPolicy', 'InputRules', 'ConnectedInputPorts', 'InputValuesByPort',
+			'TemplateBlockOutputPolicy', 'OutputRules'] as $name)
 		{
 			if (array_key_exists($name, $arParams))
 			{
@@ -92,7 +100,7 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 
 	protected function getRawProperty($name)
 	{
-		if (isset($this->clearedInputIds[$name]))
+		if (isset($this->clearedInputIds[$name]) || isset($this->clearedOutputIds[$name]))
 		{
 			// Null must mask an older carrier in the root's read-only property storage too.
 			return null;
@@ -120,6 +128,9 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 	{
 		$this->contractValuesEvaluated = false;
 		$this->clearedInputIds = [];
+		$this->clearedOutputIds = [];
+		$this->outputPolicyFaulted = false;
+		$this->outputFaultHandlingStarted = false;
 		parent::reInitialize();
 	}
 
@@ -134,7 +145,21 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 		$this->outputFrames = [];
 		$inputTypes = $this->getRawProperty('InputTypes');
 		$outputs = $this->getRawProperty('Outputs');
+		$this->outputPolicyFaulted = false;
+		$this->outputFaultHandlingStarted = false;
+		$this->outputPolicyValid = null;
+		if (array_key_exists('TemplateBlockOutputPolicy', $this->arProperties))
+		{
+			$this->clearOutputValues(is_array($outputs) ? $outputs : []);
+			if (!$this->isOutputPolicyValid())
+			{
+				$this->refuseOutputPolicy();
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+		}
 		$this->setPropertiesTypes([...$inputTypes, ...$outputs]);
+		$values = $this->getRawProperty('InputValues');
 		$portPolicy = array_key_exists('TemplateBlockInputPolicy', $this->arProperties);
 		if ($portPolicy)
 		{
@@ -147,12 +172,21 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 			$port = $this->queuePortIds[0] ?? 0;
 			$rules = $this->getRawProperty('InputRules');
 			$selected = null;
-			if ($this->getRawProperty('TemplateBlockInputPolicy') === 1 && is_array($rules)
-				&& is_array($this->getRawProperty('InputValues')))
+			$policy = $this->getRawProperty('TemplateBlockInputPolicy');
+			if (in_array($policy, [1, 2], true) && is_array($rules) && is_array($values))
 			{
 				try
 				{
 					TemplateBlockInputService::validateMaterializedRules($inputTypes, $rules);
+					$properties = ['InputValues' => $values, 'InputValuesByPort' => $this->getRawProperty('InputValuesByPort')];
+					if ($policy === 2 && !self::validateUsageValues($properties, $inputTypes, $rules)->isSuccess())
+					{
+						throw new \Bitrix\Main\ArgumentException('Invalid template block usage values', 'InputValuesByPort');
+					}
+					if ($policy === 2)
+					{
+						$values = TemplateBlockUsageValueService::forPort($properties, 'i' . $port);
+					}
 					$selected = TemplateBlockInputService::forMaterializedPort($inputTypes, $rules, 'i' . $port);
 				}
 				catch (\Bitrix\Main\ArgumentException)
@@ -171,7 +205,6 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 			$this->queuePortIds = [$port];
 			$inputTypes = $selected;
 		}
-		$values = $this->getRawProperty('InputValues');
 		foreach ($inputTypes as $id => $type)
 		{
 			if ($portPolicy || (int)$this->getRawProperty('TemplateBlockValuePolicy') === 1)
@@ -243,6 +276,19 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 
 	public function onEvent(CBPActivity $sender, $arEventParameters = []): void
 	{
+		if ($this->outputPolicyFaulted)
+		{
+			$sender->removeStatusChangeHandler(static::ClosedEvent, $this);
+			unset($this->activityQueue[$sender->getName()]);
+			if ($this->outputFaultHandlingStarted && $this->activityQueue === []
+				&& $this->executionStatus === CBPActivityExecutionStatus::Faulting)
+			{
+				parent::close();
+			}
+
+			return;
+		}
+
 		if ($sender->executionResult === CBPActivityExecutionResult::Succeeded)
 		{
 			$this->selectOutputPort($sender);
@@ -250,11 +296,57 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 			if ($this->outputEndpoint === $endpoint)
 			{
 				$this->outputMultiplicity++;
-				$this->captureOutputFrame();
+				try
+				{
+					$this->captureOutputFrame();
+				}
+				catch (Exception $error)
+				{
+					if (!array_key_exists('TemplateBlockOutputPolicy', $this->arProperties))
+					{
+						throw $error;
+					}
+					$sender->removeStatusChangeHandler(static::ClosedEvent, $this);
+					unset($this->activityQueue[$sender->getName()]);
+					$this->refuseOutputPolicy();
+					$this->workflow->faultActivity($this, $error);
+
+					return;
+				}
 			}
 		}
 
 		parent::onEvent($sender, $arEventParameters);
+	}
+
+	public function cancel()
+	{
+		if (!$this->outputPolicyFaulted)
+		{
+			return parent::cancel();
+		}
+		$this->outputFaultHandlingStarted = true;
+		$this->cancelOutputChildFlow();
+
+		return $this->activityQueue === []
+			? CBPActivityExecutionStatus::Closed : CBPActivityExecutionStatus::Canceling;
+	}
+
+	private function cancelOutputChildFlow(): void
+	{
+		$this->pendingQueue = [];
+		foreach (array_keys($this->activityQueue) as $name)
+		{
+			$child = $this->workflow->getActivityByName((string)$name);
+			if ($child === null)
+			{
+				unset($this->activityQueue[$name]);
+			}
+			elseif ($child->executionStatus === CBPActivityExecutionStatus::Executing)
+			{
+				$this->workflow->cancelActivity($child);
+			}
+		}
 	}
 
 	public function getOutputMultiplicity(): int
@@ -269,11 +361,7 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 
 	private function captureOutputFrame(): void
 	{
-		$fields = [];
-		foreach ($this->getRawProperty('Outputs') as $id => $output)
-		{
-			$fields[$id] = ['type' => $output, 'value' => $this->evaluateValue($output['Source'], $output)];
-		}
+		$fields = $this->evaluateOutputFields();
 		$this->outputFrames[] = (new ExecutionPayload())
 			->setParentName($this->getName())
 			->setParentPort($this->outputPortId)
@@ -345,6 +433,10 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 				}
 			}
 		}
+		if (array_key_exists('TemplateBlockOutputPolicy', $arTestProperties))
+		{
+			array_push($errors, ...self::validatePortOutputs($arTestProperties));
+		}
 		if (!empty($arTestProperties['MaterializationError']))
 		{
 			$errors[] = [
@@ -370,9 +462,9 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 			'parameter' => 'InputRules', 'portId' => is_string($port) ? $port : '',
 			'fieldId' => is_string($field) ? $field : '',
 		]];
-		if ($properties['TemplateBlockInputPolicy'] !== 1 || !is_array($rules)
+		if (!in_array($properties['TemplateBlockInputPolicy'], [1, 2], true) || !is_array($rules)
 			|| !is_array($connected) || !array_is_list($connected) || !is_array($catalog)
-			|| !is_array($properties['InputValues'] ?? []))
+			|| ($properties['TemplateBlockInputPolicy'] === 1 && !is_array($properties['InputValues'] ?? [])))
 		{
 			return $invalid();
 		}
@@ -393,25 +485,85 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 				return $invalid($portId);
 			}
 		}
+		if ($properties['TemplateBlockInputPolicy'] === 2)
+		{
+			$shape = self::validateUsageValues($properties, $catalog, $rules);
+			if (!$shape->isSuccess())
+			{
+				return array_map(static fn(\Bitrix\Main\Error $error): array => [
+					'code' => $error->getCode(), 'message' => $error->getMessage(),
+					'definitionId' => $properties['DefinitionId'] ?? '',
+				] + $error->getCustomData(), $shape->getErrors());
+			}
+		}
 		$errors = [];
 		$valueService ??= new TemplateBlockValueService();
 		foreach (array_unique($connected) as $portId)
 		{
+			$values = $properties['TemplateBlockInputPolicy'] === 2
+				? TemplateBlockUsageValueService::forPort($properties, $portId) : ($properties['InputValues'] ?? []);
 			$descriptors = TemplateBlockInputService::forMaterializedPort($catalog, $rules, $portId);
 			foreach ($descriptors as $id => $descriptor)
 			{
-				$resolved = $valueService->resolve($descriptor, $properties['InputValues'] ?? [], $id);
+				$resolved = $valueService->resolve($descriptor, $values, $id);
 				foreach ($resolved->getErrors() as $error)
 				{
 					$errors[] = array_replace((array)$error->getCustomData(), [
 						'code' => $error->getCode(), 'message' => $error->getMessage(),
-						'parameter' => 'InputValues.' . $id, 'portId' => $portId, 'fieldId' => $id,
+						'parameter' => $properties['TemplateBlockInputPolicy'] === 2
+							? TemplateBlockUsageValueService::parameter($properties, $portId, $id) : 'InputValues.' . $id,
+						'portId' => $portId, 'fieldId' => $id, 'definitionId' => $properties['DefinitionId'] ?? '',
 					]);
 				}
 			}
 		}
 
 		return $errors;
+	}
+
+	private static function validatePortOutputs(array $properties): array
+	{
+		$rules = $properties['OutputRules'] ?? null;
+		$catalog = $properties['Outputs'] ?? null;
+		$names = $properties['OutputNames'] ?? null;
+		$invalid = static fn(mixed $port = '', mixed $field = ''): array => [[
+			'code' => 'MaterializationError', 'message' => Loc::getMessage('BPNSWA_MATERIALIZATION_ERROR'),
+			'parameter' => 'OutputRules', 'portId' => is_string($port) ? $port : '',
+			'fieldId' => is_string($field) ? $field : '',
+		]];
+		if ($properties['TemplateBlockOutputPolicy'] !== 1 || !is_array($catalog)
+			|| !is_array($rules) || !is_array($names))
+		{
+			return $invalid();
+		}
+		try
+		{
+			TemplateBlockOutputService::validateMaterializedRules($catalog, $rules);
+		}
+		catch (\Bitrix\Main\ArgumentException $error)
+		{
+			$issue = method_exists($error, 'getErrors') ? $error->getErrors()[0] : [];
+
+			return $invalid($issue['portId'] ?? '', $issue['fieldId'] ?? '');
+		}
+		foreach ($names as $endpoint => $port)
+		{
+			if (!is_string($endpoint) || preg_match('/^[^:]+:o[0-9]+$/D', $endpoint) !== 1
+				|| !is_int($port) || $port < 0 || !array_key_exists('o' . $port, $rules))
+			{
+				return $invalid(is_int($port) ? 'o' . $port : '');
+			}
+		}
+
+		return [];
+	}
+
+	private static function validateUsageValues(array $properties, array $catalog, array $rules): \Bitrix\Main\Result
+	{
+		return TemplateBlockUsageValueService::validate($properties, [
+			'Inputs' => $catalog,
+			'ControlInputs' => array_map(static fn(string $id): array => ['Id' => $id], array_keys($rules)),
+		]);
 	}
 
 	public static function validateChild($childActivity, $bFirstChild = false, $childActivityData = []): array
@@ -457,11 +609,31 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 
 	private function finishPass(): void
 	{
-		$finalFields = [];
-		foreach ($this->getRawProperty('Outputs') as $id => $output)
+		if ($this->outputPolicyFaulted)
 		{
-			$this->arProperties[$id] = $this->evaluateValue($output['Source'], $output);
-			$finalFields[$id] = ['type' => $output, 'value' => $this->arProperties[$id]];
+			return;
+		}
+		try
+		{
+			$finalFields = $this->evaluateOutputFields(true);
+		}
+		catch (Exception $error)
+		{
+			if (!array_key_exists('TemplateBlockOutputPolicy', $this->arProperties))
+			{
+				throw $error;
+			}
+			$this->refuseOutputPolicy();
+
+			return;
+		}
+		foreach ($finalFields as $id => $field)
+		{
+			$this->arProperties[$id] = $field['value'];
+			if ($field['value'] !== null)
+			{
+				unset($this->clearedOutputIds[$id]);
+			}
 		}
 		if ($this->outputMultiplicity === 1)
 		{
@@ -482,6 +654,75 @@ final class CBPNodeSubWorkflowActivity extends FlowDirectedActivity implements
 			$this->outputPortId === self::NO_OUTPUT_PORT ? 'BPNSWA_TRACK_NO_EXIT' : 'BPNSWA_TRACK_EXIT',
 			'o' . $this->outputPortId,
 		);
+	}
+
+	private function evaluateOutputFields(bool $storeLegacyValues = false): array
+	{
+		$catalog = $this->getRawProperty('Outputs');
+		$selected = $catalog;
+		$fields = [];
+		if (array_key_exists('TemplateBlockOutputPolicy', $this->arProperties))
+		{
+			if (!$this->isOutputPolicyValid())
+			{
+				throw new CBPInvalidOperationException(Loc::getMessage('BPNSWA_MATERIALIZATION_ERROR'));
+			}
+			foreach ($catalog as $id => $descriptor)
+			{
+				$fields[$id] = ['type' => $descriptor, 'value' => null];
+			}
+			$selected = $this->outputPortId === self::NO_OUTPUT_PORT ? []
+				: TemplateBlockOutputService::forMaterializedPort(
+					$catalog, $this->getRawProperty('OutputRules'), 'o' . $this->outputPortId,
+				);
+		}
+		foreach ($selected as $id => $descriptor)
+		{
+			$fields[$id] = ['type' => $catalog[$id], 'value' => $this->evaluateValue($descriptor['Source'], $descriptor)];
+			if ($storeLegacyValues && !array_key_exists('TemplateBlockOutputPolicy', $this->arProperties))
+			{
+				$this->arProperties[$id] = $fields[$id]['value'];
+			}
+		}
+
+		return $fields;
+	}
+
+	private function clearOutputValues(array $catalog): void
+	{
+		$this->clearedOutputIds = array_fill_keys(array_keys($catalog), true);
+		foreach ($catalog as $id => $descriptor)
+		{
+			$this->arProperties[$id] = null;
+		}
+	}
+
+	/** The output policy properties stay as materialized, so one check serves every frame of the run. */
+	private function isOutputPolicyValid(): bool
+	{
+		return $this->outputPolicyValid ??= self::validatePortOutputs($this->outputPolicyProperties()) === [];
+	}
+
+	private function outputPolicyProperties(): array
+	{
+		return ['TemplateBlockOutputPolicy' => $this->getRawProperty('TemplateBlockOutputPolicy'),
+			'Outputs' => $this->getRawProperty('Outputs'), 'OutputRules' => $this->getRawProperty('OutputRules'),
+			'OutputNames' => $this->getRawProperty('OutputNames')];
+	}
+
+	private function refuseOutputPolicy(): void
+	{
+		$this->outputPolicyFaulted = true;
+		$this->outputFrames = [];
+		$this->outputMultiplicity = 0;
+		$this->outputPortId = self::NO_OUTPUT_PORT;
+		$this->outputEndpoint = null;
+		$this->queuePortIds = [];
+		$catalog = $this->getRawProperty('Outputs');
+		$this->clearOutputValues(is_array($catalog) ? $catalog : []);
+		$this->writeToTrackingService(Loc::getMessage('BPNSWA_MATERIALIZATION_ERROR'));
+		$this->setStatus(CBPActivityExecutionStatus::Faulting);
+		$this->cancelOutputChildFlow();
 	}
 
 	private function valueService(): TemplateBlockValueService

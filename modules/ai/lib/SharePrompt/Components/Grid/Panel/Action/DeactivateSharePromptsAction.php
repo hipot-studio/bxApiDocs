@@ -28,7 +28,7 @@ class DeactivateSharePromptsAction extends BaseGridAction
 	{
 		$dto = $this->getRequest()->getData($request, $this->getCurrentUser());
 
-		return $this->getService()->changeActivatePrompts($dto->promptIds, false, $dto->userId);
+		return $this->getService()->changeActivityOfAuthorPrompts($dto->promptIds, false, $dto->userId);
 	}
 
 	protected function fillEvent(): void

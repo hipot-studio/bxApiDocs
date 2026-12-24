@@ -14,9 +14,7 @@ use Bitrix\Mail\Internals\Entity\SharedSignature;
 use Bitrix\Mail\Internals\SharedSignatureAssignmentTable;
 use Bitrix\Mail\Internals\SharedSignatureTable;
 use Bitrix\Mail\MailboxTable;
-use Bitrix\Mail\Public\Features\SharedSignatureFeature;
 use Bitrix\Main\Application;
-use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -33,7 +31,6 @@ class SharedSignatureService
 	public const ERROR_EMPTY_BODY = 'SIGNATURE_EMPTY_BODY';
 	public const ERROR_TOO_LONG = 'SIGNATURE_TOO_LONG';
 
-	private const INTERFACE_OPTION_NAME = 'shared_signature_enabled';
 	private readonly SenderIdentityResolver $senderIdentityResolver;
 	private SignatureTemplateProcessor $templateProcessor;
 	private SignatureImageBindingService $imageBindingService;
@@ -180,8 +177,7 @@ class SharedSignatureService
 	 * stricter rule, where being able to see a shared signature and being able to open it by its
 	 * identifier is the same right.
 	 *
-	 * @param bool $includeShared false leaves the screen with the owner scope alone — the interface
-	 *                            gate over everything the shared signatures bring in.
+	 * @param bool $includeShared false leaves the screen with the owner scope alone.
 	 * @return array<mixed>
 	 */
 	public function buildListVisibilityFilter(int $userId, bool $includeShared = true): array
@@ -1214,20 +1210,6 @@ class SharedSignatureService
 	// -------------------------------------------------------------------------
 	// Access policy — a single place for both scopes (P5.T3)
 	// -------------------------------------------------------------------------
-
-	/**
-	 * Tells whether the interface of the shared signatures is shown at all: the third card of the
-	 * editor, the type column and the shared rows of the list, the way into the screen of the
-	 * shared ones. Opt-in module option, so until it is turned on the screens of the personal
-	 * signature look exactly as they did.
-	 *
-	 * Interface only: the unified model is the single way of reading and writing a signature
-	 * whatever this returns.
-	 */
-	public static function isSharedInterfaceEnabled(): bool
-	{
-		return Feature::isEnabled(SharedSignatureFeature::class);
-	}
 
 	/**
 	 * Tells whether the current user may create, change and delete signatures of the

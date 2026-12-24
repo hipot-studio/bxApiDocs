@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Public\Command\TableLink;
 
+use Bitrix\BIConnector\Access\Table\PermissionCacheResetNotifier;
 use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkService;
 use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\Result;
@@ -31,6 +32,9 @@ class AddTableLinkCommand extends AbstractCommand
 		{
 			return $result;
 		}
+
+		// A new link narrows the rows of its table for every role.
+		PermissionCacheResetNotifier::notifyChanged();
 
 		return (new Result())->setData(['link' => $result->getData()['link']->toArray()]);
 	}

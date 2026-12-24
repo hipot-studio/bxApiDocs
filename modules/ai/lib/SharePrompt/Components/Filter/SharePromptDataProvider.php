@@ -2,6 +2,7 @@
 
 namespace Bitrix\AI\SharePrompt\Components\Filter;
 
+use Bitrix\AI\Integration\Ui\CopilotWestRenaming;
 use Bitrix\Main\Filter\DataProvider;
 use Bitrix\Main\Filter\Settings;
 use Bitrix\Main\Localization\Loc;
@@ -106,8 +107,12 @@ class SharePromptDataProvider extends DataProvider
 			'default' => true,
 		]);
 
+		$renaming = CopilotWestRenaming::getInstance();
 		$result['IS_DELETED'] = $this->createField('IS_DELETED', [
-			'name' => Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED'),
+			'name' => $renaming->isRenamed()
+				? Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED_WEST', $renaming->getNameReplace())
+				: Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED')
+			,
 			'type' => 'checkbox',
 			'default' => false,
 		]);

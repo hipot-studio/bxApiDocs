@@ -8,7 +8,6 @@ use Bitrix\Bizproc\Activity\Mixins\ApplyRulesChecker;
 use Bitrix\Bizproc\Api\Enum\Template\CreateSource;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
-use Bitrix\Bizproc\Internal\Config\LastValues;
 use Bitrix\Bizproc\Internal\Service\Trigger\ApplyRulesRepairService;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Web\Json;
@@ -332,7 +331,7 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 	{
 		try
 		{
-			if (!(new LastValues())->isEarlyCaptureEnabled() || $event->getEventType() === \CBPDocumentEventType::Debug
+			if ($event->getEventType() === \CBPDocumentEventType::Debug
 				|| !RuntimeIntegration::isCaptureAllowed($templateId))
 			{
 				return null;
@@ -367,6 +366,58 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 		}
 	}
 
+	/** Contextual rows never enter the common trigger cache; each event resolves its actor anew. */
+	private function findEventTriggers(Event $event, array $startParameters): array
+	{
+		$code = $event->getCode();
+		$complexType = $event->getDocument()?->complexType ?? Workflow::getComplexType();
+		$selectionKey = $event->getSelectionKey();
+		$common = $this->findTriggers($code, $complexType, $selectionKey);
+		$surface = $startParameters[\CBPDocument::PARAM_MANUAL_START_SURFACE] ?? null;
+		if ($surface === null || $event->getUserId() <= 0 || $code === self::RESTART_TRIGGER_CODE)
+		{
+			return $common;
+		}
+
+		$templateIds = $this->templateIds;
+		if (!$templateIds)
+		{
+			$templateIds = array_unique(array_merge(
+				array_column($common, 'TEMPLATE_ID'),
+				(new \Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository())
+					->findCandidateTemplateIds($complexType),
+			));
+		}
+		if (!$templateIds)
+		{
+			return $common;
+		}
+
+		// Keep the served selector's source restriction, including user templates with legacy NULL source.
+		$templates = \Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable::getList([
+			'select' => ['ID'],
+			'filter' => ['@ID' => $templateIds, '=ACTIVE' => 'Y', $this->buildCreateSourceFilter()],
+		])->fetchAll();
+		$overrides = (new \Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateMetadataService())
+			->getEventOverrides(array_column($templates, 'ID'), $event->getUserId(), $surface);
+		$triggers = array_values(array_filter($common,
+			static fn(array $row): bool => !array_key_exists((int)$row['TEMPLATE_ID'], $overrides)));
+		foreach ($overrides as $override)
+		{
+			foreach ($override['rows'] as $row)
+			{
+				if ($row['TRIGGER_TYPE'] === $code
+					&& [$row['MODULE_ID'], $row['ENTITY'], $row['DOCUMENT_TYPE']] === $complexType
+					&& ($selectionKey === null || $row['SELECTION_KEY'] === $selectionKey))
+				{
+					$triggers[] = $row;
+				}
+			}
+		}
+
+		return $triggers;
+	}
+
 	private function runEvent(Event $event, array $startParameters): bool
 	{
 		$document = $event->getDocument();
@@ -382,11 +433,7 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 		}
 
 		$agentRunKind = AgentsDictionary::runType($code);
-		$triggers = $this->findTriggers(
-			$code,
-			$document?->complexType ?? Workflow::getComplexType(),
-			$event->getSelectionKey(),
-		);
+		$triggers = $this->findEventTriggers($event, $startParameters);
 		$triggerName = $event->getName();
 		if ($triggerName !== '')
 		{
@@ -452,7 +499,17 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 				$startParameters[\CBPDocument::PARAM_IGNORE_SIMULTANEOUS_PROCESSES_LIMIT] = true;
 			}
 
-			$parameters = $this->validateParameters($templateId, $trigger['PARAMETERS'], $document?->complexType);
+			// the button of a manual trigger is pressed by a user, so the values come from the user
+			$isUserInput = $event->getEventType() === \CBPDocumentEventType::Manual;
+			$this->validatesUserEvent = $isUserInput;
+			try
+			{
+				$parameters = $this->validateParameters($templateId, $trigger['PARAMETERS'], $document?->complexType);
+			}
+			finally
+			{
+				$this->validatesUserEvent = false;
+			}
 			if ($parameters === null)
 			{
 				continue;
@@ -468,8 +525,13 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 			$lastValuesContext = $this->prepareLastValuesContext($templateId, $trigger['TRIGGER_NAME'],
 				$event, $complexId, $workflowId);
 			// no check constants
-			$workflowId = $this->startWorkflow($templateId, $complexId, array_merge($parameters, $startParameters),
-				$lastValuesContext);
+			$parameters = $this->composeStartParameters(
+				$parameters,
+				$trigger['PARAMETERS'],
+				$startParameters,
+				$isUserInput,
+			);
+			$workflowId = $this->startWorkflow($templateId, $complexId, $parameters, $lastValuesContext);
 
 			// no meta data
 			if (!$workflowId)

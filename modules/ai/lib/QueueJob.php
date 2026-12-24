@@ -1713,6 +1713,13 @@ final class QueueJob
 	 */
 	private function sendFrontendEvent(Result $result, string $eventName): void
 	{
+		// No client waits for a job of the server; its result is delivered by the server scenario itself,
+		// which checks the access of the user (the Copilot bot answers into the chat).
+		if (Context::isReservedForServer($this->context->getModuleId(), $this->context->getContextId()))
+		{
+			return;
+		}
+
 		if ($this->context->getUserId() && Loader::includeModule('pull'))
 		{
 			\Bitrix\Pull\Event::add($this->context->getUserId(), [

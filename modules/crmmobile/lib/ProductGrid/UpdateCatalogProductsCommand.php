@@ -8,6 +8,7 @@ use Bitrix\Catalog\v2\Facade\Repository;
 use Bitrix\Catalog\UI\FileUploader\ProductController;
 use Bitrix\Catalog\v2\Image\MorePhotoImage;
 use Bitrix\Catalog\v2\IoC\ServiceContainer;
+use Bitrix\Catalog\v2\Product\BaseProduct;
 use Bitrix\Catalog\v2\Sku\BaseSku;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
@@ -132,9 +133,13 @@ final class UpdateCatalogProductsCommand extends Command
 	private function updateSections(BaseSku $sku, array $sections): void
 	{
 		$sectionIds = array_map(fn ($section) => (int)$section['ID'], $sections);
-		$sku->getParent()->getSectionCollection()->setValues(
-			empty($sectionIds) ? [0] : $sectionIds
-		);
+		$product = $sku->getParent();
+		if ($product instanceof BaseProduct)
+		{
+			$product->getSectionCollection()->setValues(
+				empty($sectionIds) ? [0] : $sectionIds
+			);
+		}
 	}
 
 	private function updateBarcode(BaseSku $sku, string $barcode): void
@@ -160,9 +165,10 @@ final class UpdateCatalogProductsCommand extends Command
 			}
 		}
 
-		if (!empty($tokens))
+		$skuId = $sku->getId();
+		if (!empty($tokens) && $skuId !== null)
 		{
-			$pendingFiles = $this->getProductPendingFiles($tokens, $sku->getId());
+			$pendingFiles = $this->getProductPendingFiles($tokens, $skuId);
 			$newImageIds = $pendingFiles->getFileIds();
 		}
 
@@ -184,6 +190,7 @@ final class UpdateCatalogProductsCommand extends Command
 		 * Add new
 		 */
 		$propertyCollection = $sku->getPropertyCollection();
+		// @phpstan-ignore function.alreadyNarrowedType (the catalog of the portal may predate the method)
 		if (method_exists($propertyCollection, 'findByCodeLazy'))
 		{
 			$morePhotoProperty = $propertyCollection->findByCodeLazy(MorePhotoImage::CODE);
@@ -204,6 +211,11 @@ final class UpdateCatalogProductsCommand extends Command
 			}
 			else
 			{
+				if (!is_array($fileArray))
+				{
+					continue;
+				}
+
 				$previewImage = $imageCollection->getPreviewImage();
 				$previewImageValue = $previewImage->getFileStructure();
 				if (empty($previewImageValue))

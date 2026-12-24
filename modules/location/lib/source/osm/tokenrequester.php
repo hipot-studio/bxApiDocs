@@ -11,6 +11,7 @@ use Bitrix\Main\Result;
 use Bitrix\Main\Service\MicroService\BaseSender;
 use Bitrix\Main\Application;
 use Bitrix\Main\Service\MicroService\Client;
+use Bitrix\Main\Web\Json;
 
 final class TokenRequester extends BaseSender
 {
@@ -22,6 +23,8 @@ final class TokenRequester extends BaseSender
 
 	private const CACHE_TABLE = '/bx/osmgateway/license';
 	private const CACHE_TTL = 86400;
+	private const REFRESH_CACHE_TABLE = '/bx/osmgateway/token_refresh';
+	private const REFRESH_CACHE_ID_SUFFIX = '_token_refresh';
 
 	private OsmSource $source;
 	private ManagedCache $cacheManager;
@@ -35,7 +38,7 @@ final class TokenRequester extends BaseSender
 
 	public function getToken(): ?Token
 	{
-		$token = $this->getFromConfig();
+		$token = $this->getFromConfig($this->source->getConfig());
 		if ($token)
 		{
 			return $token;
@@ -53,7 +56,46 @@ final class TokenRequester extends BaseSender
 		return $token;
 	}
 
+	/**
+	 * Returns a token to replace the one rejected by the gateway, or null if there is none yet.
+	 * The returned token becomes the current token of the source.
+	 *
+	 * @param string $rejectedToken
+	 * @return Token|null
+	 */
+	public function refreshRejectedToken(string $rejectedToken): ?Token
+	{
+		$refresher = new TokenRefresher(
+			fn(): ?Token => $this->loadStoredToken(),
+			fn(): bool => $this->hasLicenseIssues(),
+			fn(): ?Token => $this->requestNewToken(),
+			function (Token $token): void {
+				$this->updateConfigToken($token);
+			},
+			new TokenRefreshThrottle(
+				$this->cacheManager,
+				self::getCacheId() . self::REFRESH_CACHE_ID_SUFFIX,
+				self::REFRESH_CACHE_TABLE,
+			),
+		);
+
+		$token = $refresher->refresh($rejectedToken);
+		if ($token)
+		{
+			$this->setConfigToken($token);
+		}
+
+		return $token;
+	}
+
 	private function updateConfigToken(Token $token): void
+	{
+		$this->setConfigToken($token);
+
+		(new SourceRepository(new OrmConverter()))->save($this->source);
+	}
+
+	private function setConfigToken(Token $token): void
 	{
 		$config = $this->source->getConfig();
 		if (!$config)
@@ -62,13 +104,17 @@ final class TokenRequester extends BaseSender
 			$this->source->setConfig($config);
 		}
 		$config->setValue('TOKEN', serialize($token->convertToArray()));
-
-		(new SourceRepository(new OrmConverter()))->save($this->source);
 	}
 
-	private function getFromConfig(): ?Token
+	private function loadStoredToken(): ?Token
 	{
-		$config = $this->source->getConfig();
+		$storedSource = (new SourceRepository(new OrmConverter()))->findByCode($this->source->getCode());
+
+		return $storedSource ? $this->getFromConfig($storedSource->getConfig()) : null;
+	}
+
+	private function getFromConfig(?Config $config): ?Token
+	{
 		if ($config === null)
 		{
 			return null;
@@ -119,11 +165,7 @@ final class TokenRequester extends BaseSender
 			|| !isset($tokenData['expire'])
 		)
 		{
-			LoggerService::getInstance()->log(
-				LoggerService\LogLevel::ERROR,
-				print_r($result, true),
-				LoggerService\EventType::SOURCE_OSM_TREQUESTER_TOKEN_ERROR
-			);
+			self::logIncompleteTokenResponse($tokenData);
 
 			return null;
 		}
@@ -131,6 +173,18 @@ final class TokenRequester extends BaseSender
 		return new Token(
 			(string)$tokenData['token'],
 			(int)$tokenData['expire']
+		);
+	}
+
+	private static function logIncompleteTokenResponse(array $tokenData): void
+	{
+		// Field types only: the token value must not reach the event log.
+		$fieldTypes = array_map(get_debug_type(...), $tokenData);
+
+		LoggerService::getInstance()->log(
+			LoggerService\LogLevel::ERROR,
+			'Token response lacks token or expire. Field types: ' . Json::encode($fieldTypes),
+			LoggerService\EventType::SOURCE_OSM_TREQUESTER_TOKEN_ERROR,
 		);
 	}
 

@@ -14,6 +14,15 @@ class UserModel extends MainUserModel
 {
 	private ?array $permissions = null;
 
+	/** Drop a possibly memoized model before a write authorization check. */
+	public static function createFreshFromId(int $userId): static
+	{
+		unset(static::$cache['USER_' . static::class . '_' . $userId]);
+		unset(self::$preloadedAccessCodes[$userId]);
+
+		return static::createFromId($userId);
+	}
+
 	/**
 	 * Access codes read for a whole set of users at once, in place of a query per user. Lives for the span of
 	 * the call that filled it and no longer {@see self::preloadAccessCodes()}.

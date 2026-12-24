@@ -159,17 +159,7 @@ class TransportAudioCall implements Transport\iBase, Transport\iDuration, Transp
 	 */
 	public function getDuration(Message\Adapter $message = null)
 	{
-		$length = 0;
-		$fileJson = $message->getConfiguration()->get('AUDIO_FILE');
-		if ($fileJson)
-		{
-			$audio = (new Audio())
-				->withJsonString($fileJson)
-				->withMessageCode($message->getCode());
-
-			$length = $audio->getDuration();
-		}
-		$length = $length ?: 20;
+		$length = $this->getCallDuration($message) ?: 20;
 		$magic = 5;
 		$limit = $this->getCountLimiter()->getLimit();
 
@@ -185,7 +175,7 @@ class TransportAudioCall implements Transport\iBase, Transport\iDuration, Transp
 	public function getLimiters(Message\iBase $message = null)
 	{
 		return array(
-			$this->getCountLimiter(),
+			$this->getCountLimiter($message),
 			Transport\TimeLimiter::create()
 				->withLetter($message)
 		);
@@ -195,13 +185,41 @@ class TransportAudioCall implements Transport\iBase, Transport\iDuration, Transp
 	 * Get count limiter
 	 * @return Limiter
 	 */
-	protected function getCountLimiter()
+	protected function getCountLimiter(?Message\iBase $message = null)
 	{
 		if ($this->limiter === null)
 		{
 			$this->limiter = new Limiter();
 		}
 
+		if (!$this->limiter->hasCallTimeout() && $message instanceof Message\Adapter)
+		{
+			$this->limiter
+				->withCallDuration((int)ceil($this->getCallDuration($message)))
+				->withMessageId((string)$message->getId());
+		}
+
 		return $this->limiter;
+	}
+
+	/**
+	 * Get length of the audio file in seconds.
+	 *
+	 * @param Message\Adapter $message Message.
+	 * @return int
+	 */
+	protected function getCallDuration(Message\Adapter $message)
+	{
+		$fileJson = $message->getConfiguration()->get('AUDIO_FILE');
+		if (!$fileJson)
+		{
+			return 0;
+		}
+
+		$audio = (new Audio())
+			->withJsonString($fileJson)
+			->withMessageCode($message->getCode());
+
+		return (int)$audio->getDuration();
 	}
 }

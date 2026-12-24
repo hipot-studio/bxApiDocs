@@ -30,6 +30,7 @@ class Bitrix extends Engine implements IEngine
 	const ENGINE_ID = 'bitrix';
 
 	protected $engineId = 'bitrix';
+	private ?string $proxyUrl = null;
 
 	const API_URL = SEO_BITRIX_API_URL;
 
@@ -59,6 +60,44 @@ class Bitrix extends Engine implements IEngine
 		return (bool) $this->engine;
 	}
 
+	public function withProxyUrl(string $proxyUrl): self
+	{
+		$engine = clone $this;
+		$engine->proxyUrl = $proxyUrl;
+		$engine->authInterface = null;
+
+		return $engine;
+	}
+
+	/**
+	 * @param callable(\CBitrixSeoOAuthInterface): mixed $query A request that is safe to repeat.
+	 */
+	public function queryWithProxyFallback(string $proxyUrl, callable $query): mixed
+	{
+		$interface = $this->withProxyUrl($proxyUrl)->getInterface();
+		if ($interface === null)
+		{
+			return null;
+		}
+
+		$response = $query($interface);
+		if ($response !== false || !$proxyUrl)
+		{
+			return $response;
+		}
+
+		$sharedProxyUrl = ($this->proxyUrl ?? $this->getAuthSettings()['PROXY_URL'] ?? '')
+			?: \CBitrixSeoOAuthInterface::URL;
+		if (rtrim($proxyUrl, '/') === rtrim($sharedProxyUrl, '/'))
+		{
+			return $response;
+		}
+
+		$interface = $this->getInterface();
+
+		return $interface !== null ? $query($interface) : $response;
+	}
+
 	public function getInterface()
 	{
 		$this->findEngine();
@@ -73,7 +112,7 @@ class Bitrix extends Engine implements IEngine
 			$this->authInterface =
 				new \CBitrixSeoOAuthInterface($this->engine['CLIENT_ID'], $this->engine['CLIENT_SECRET']);
 
-			$this->authInterface->setProxyUrl($this->getAuthSettings()['PROXY_URL'] ?? '');
+			$this->authInterface->setProxyUrl($this->proxyUrl ?? ($this->getAuthSettings()['PROXY_URL'] ?? ''));
 		}
 
 		return $this->authInterface;

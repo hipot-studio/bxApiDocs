@@ -157,14 +157,7 @@ class TransportCall implements Transport\iBase, Transport\iDuration, Transport\i
 	 */
 	public function getDuration(Message\Adapter $message = null)
 	{
-		$messageText = $message->getConfiguration()->get('MESSAGE_TEXT');
-		$voiceSpeed = $message->getConfiguration()->get('VOICE_SPEED');
-		$length = SpeechRate::create()
-			->withSpeed($voiceSpeed)
-			->withText($messageText)
-			->getDuration();
-
-		$length = $length ?: 20;
+		$length = $this->getCallDuration($message) ?: 20;
 		$magic = 5;
 		$limit = $this->getCountLimiter()->getLimit();
 
@@ -180,19 +173,43 @@ class TransportCall implements Transport\iBase, Transport\iDuration, Transport\i
 	public function getLimiters(Message\iBase $message = null)
 	{
 		return [
-			$this->getCountLimiter(),
+			$this->getCountLimiter($message),
 			Transport\TimeLimiter::create()
 				->withLetter($message)
 		];
 	}
 
-	protected function getCountLimiter()
+	protected function getCountLimiter(?Message\iBase $message = null)
 	{
 		if ($this->limiter === null)
 		{
 			$this->limiter = new Limiter();
 		}
 
+		if (!$this->limiter->hasCallTimeout() && $message instanceof Message\Adapter)
+		{
+			$this->limiter
+				->withCallDuration((int)ceil($this->getCallDuration($message)))
+				->withMessageId((string)$message->getId());
+		}
+
 		return $this->limiter;
+	}
+
+	/**
+	 * Get length of the spoken message text in seconds.
+	 *
+	 * @param Message\Adapter $message Message.
+	 * @return float
+	 */
+	protected function getCallDuration(Message\Adapter $message)
+	{
+		$messageText = $message->getConfiguration()->get('MESSAGE_TEXT');
+		$voiceSpeed = $message->getConfiguration()->get('VOICE_SPEED');
+
+		return SpeechRate::create()
+			->withSpeed($voiceSpeed)
+			->withText($messageText)
+			->getDuration();
 	}
 }

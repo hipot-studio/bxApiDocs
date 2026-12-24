@@ -53,11 +53,14 @@ final class DeliveryTable extends DataManager
 	public const OUTCOME_IGNORED = 'ignored';
 	public const REASON_SAVE_RECOVERY = 'save_recovery';
 	public const REASON_CONFIRMED_OLDER_REVISION = 'confirmed_older_revision';
+	public const REASON_PLATFORM_LOST = 'platform_lost';
+	public const PERMIT_KIND_REDELIVERY = 'redelivery';
 	public const REASON_FILE_IN_TRASH = 'file_in_trash';
 	public const REASON_DEFERRED_OWNER_MISSING = 'owner_missing';
 	public const DEFERRED_TRASH_SAVE_REASONS = [self::REASON_FILE_IN_TRASH, self::REASON_DEFERRED_OWNER_MISSING];
 	public const REASON_SUPERSEDED_FORGOTTEN = 'superseded_forgotten';
 	public const REASON_FORGOTTEN_COPY = 'forgotten_copy';
+	public const REASON_STALE_SESSION_COPY = 'stale_session_copy';
 	public const REASON_FORGOTTEN_REPLAY = 'forgotten_replay';
 	public const REASON_FORGOTTEN_REPLAY_RESULT_DELETED = 'forgotten_replay_result_deleted';
 	public const REASON_NOTIFICATION_RESULT_DELETED = 'notification_result_deleted';
@@ -129,6 +132,18 @@ final class DeliveryTable extends DataManager
 		return mb_substr(strtolower($source), 0, 16);
 	}
 
+	public static function isRedeliveryId(mixed $id): bool
+	{
+		return is_string($id) && preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/D', $id) === 1;
+	}
+
+	public static function readRedeliveryId(array $delivery): ?string
+	{
+		$record = json_decode($delivery['SAVE_RECOVERY_PERMIT'] ?? '', true);
+		return is_array($record) && count($record) === 2 && ($record['kind'] ?? null) === self::PERMIT_KIND_REDELIVERY
+			&& self::isRedeliveryId($record['id'] ?? null) ? $record['id'] : null;
+	}
+
 	public static function queryRetainingSessions(DateTime $notificationThreshold): Query
 	{
 		$deferred = Query::filter()
@@ -145,7 +160,9 @@ final class DeliveryTable extends DataManager
 					->where('PROCESSED_TIME', '>=', $notificationThreshold)
 					->where(Query::filter()->logic('or')
 						->whereNull('REASON')
-						->whereIn('REASON', ['', self::REASON_FORGOTTEN_COPY, self::REASON_FORGOTTEN_REPLAY]))
+						->whereIn('REASON', [
+							'', self::REASON_FORGOTTEN_COPY, self::REASON_FORGOTTEN_REPLAY, self::REASON_STALE_SESSION_COPY,
+						]))
 				)
 			);
 

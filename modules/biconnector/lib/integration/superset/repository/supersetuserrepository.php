@@ -118,6 +118,36 @@ final class SupersetUserRepository
 		return $row ? (int)$row['USER_ID'] : null;
 	}
 
+	/**
+	 * Like getUserIdByLogin(), but only for a login whose portal user still exists: the Superset account outlives
+	 * a deleted user.
+	 */
+	public function getExistingUserIdByLogin(string $login): ?int
+	{
+		if ($login === '')
+		{
+			return null;
+		}
+
+		$row = SupersetUserTable::query()
+			->setSelect(['USER_ID'])
+			->where('LOGIN', $login)
+			->registerRuntimeField(
+				new Reference(
+					'PORTAL_USER',
+					UserTable::class,
+					Join::on('this.USER_ID', 'ref.ID'),
+					['join_type' => Join::TYPE_INNER],
+				)
+			)
+			->whereNotNull('PORTAL_USER.ID')
+			->setLimit(1)
+			->fetch()
+		;
+
+		return $row ? (int)$row['USER_ID'] : null;
+	}
+
 	private static function getUsername(int $id): string
 	{
 		return SupersetUserLogin::getLogin($id);

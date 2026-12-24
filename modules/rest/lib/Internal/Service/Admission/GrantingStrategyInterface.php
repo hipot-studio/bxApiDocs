@@ -8,5 +8,10 @@ use Bitrix\Rest\Internal\Exception\Admission\RestAccessDenialExceptionInterface;
 
 interface GrantingStrategyInterface
 {
-	public function grants(RestAccessDenialExceptionInterface $denial): bool;
+	/**
+	 * An empty list means the denial stays in force.
+	 *
+	 * @return list<LiftedDenialDto>
+	 */
+	public function lift(RestAccessDenialExceptionInterface $denial, AdmissionCheck $deniedBy): array;
 }

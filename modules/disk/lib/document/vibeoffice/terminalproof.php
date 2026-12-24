@@ -54,6 +54,45 @@ final class TerminalProof
 			&& $proof === self::fromRetiredAbsence($state, $authority, $platformId);
 	}
 
+	public static function isDeferredStage(string $stage): bool
+	{
+		return in_array($stage, ['state_unknown', 'untrusted_transport', 'historical_confirmation', 'close_unproven'], true);
+	}
+
+	public static function fromDeferredTransition(array $state, string $stage): array
+	{
+		if (!self::isDeferredStage($stage))
+		{
+			throw new \InvalidArgumentException('Invalid deferred editing transition stage.');
+		}
+		return [
+			'schemaVersion' => 1,
+			'kind' => 'transition_deferred',
+			'stage' => $stage,
+			'hostDocKey' => $state['HOST_DOC_KEY'],
+			'stateId' => (int)$state['ID'],
+			'objectId' => (int)$state['OBJECT_ID'],
+			'namespace' => (string)$state['NAMESPACE'],
+			'generation' => (string)$state['CONTENT_GENERATION'],
+			'externalLinkId' => (int)$state['EXTERNAL_LINK_ID'],
+			'keyMode' => $state['KEY_MODE'],
+			'baseline' => self::baseline($state),
+			'lastSnapshotSeq' => (int)$state['LAST_SNAPSHOT_SEQ'],
+			'conflicted' => (int)$state['CONFLICTED'],
+			'conflictObjectId' => (int)$state['CONFLICT_OBJECT_ID'],
+		];
+	}
+
+	/** Transition permission on one legacy row. Webhook processing and GC continue to require their own proof. */
+	public static function matchesDeferredTransition(array $proof, array $state): bool
+	{
+		$stage = $proof['stage'] ?? null;
+		return ($proof['kind'] ?? null) === 'transition_deferred' && is_string($stage) && self::isDeferredStage($stage)
+			&& SharedSessionScope::version($state) === 0 && (int)$state['EDIT_FENCE_STATE'] === 0
+			&& (int)$state['SESSION_TYPE'] === \Bitrix\Disk\Document\Models\DocumentSession::TYPE_EDIT
+			&& (int)$state['VERSION_ID'] === 0 && $proof === self::fromDeferredTransition($state, $stage);
+	}
+
 	public static function fromHistoricalConfirmation(
 		array $state,
 		string $authority,
@@ -107,6 +146,18 @@ final class TerminalProof
 			&& self::matchesPlacementAndBaseline($proof, $state);
 	}
 
+	/**
+	 * The no-change close proof of a placement, whatever content baseline it names. It proves nothing on its own:
+	 * only a fresh proof on the current baseline settles the document.
+	 */
+	public static function isNotModifiedCloseOf(array $proof, array $state): bool
+	{
+		return ($proof['kind'] ?? null) === 'notmodified'
+			&& !array_key_exists('receipt', $proof)
+			&& self::hasDeliveryId($proof)
+			&& self::matchesPlacement($proof, $state);
+	}
+
 	public static function matchesHistoricalConfirmation(array $proof, array $state): bool
 	{
 		$authority = $proof['authority'] ?? null;
@@ -126,11 +177,16 @@ final class TerminalProof
 
 	private static function matchesPlacementAndBaseline(array $proof, array $state): bool
 	{
+		return self::matchesPlacement($proof, $state)
+			&& ($proof['baseline'] ?? null) === self::baseline($state);
+	}
+
+	private static function matchesPlacement(array $proof, array $state): bool
+	{
 		return ($proof['schemaVersion'] ?? null) === 1
 			&& ($proof['hostDocKey'] ?? null) === $state['HOST_DOC_KEY']
 			&& is_string($proof['editorKey'] ?? null) && $proof['editorKey'] !== ''
-			&& is_int($proof['rev'] ?? null) && $proof['rev'] >= 0
-			&& ($proof['baseline'] ?? null) === self::baseline($state);
+			&& is_int($proof['rev'] ?? null) && $proof['rev'] >= 0;
 	}
 
 	/** Verify the exact persisted receipt without producing another terminal proof. */

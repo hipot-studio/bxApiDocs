@@ -8,6 +8,7 @@ use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Timeman\V2\Internal\DI\Container;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
 
 class StartCommand extends AbstractCommand
 {
@@ -20,6 +21,7 @@ class StartCommand extends AbstractCommand
 		public readonly ?float $latitudeOpen = null,
 		public readonly ?float $longitudeOpen = null,
 		public readonly ?string $device = null,
+		public readonly ?StartContext $startContext = null,
 	)
 	{
 	}

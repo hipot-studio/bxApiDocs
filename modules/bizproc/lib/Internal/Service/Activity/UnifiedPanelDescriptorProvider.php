@@ -231,19 +231,18 @@ final class UnifiedPanelDescriptorProvider
 	 * a catalog item and with a saved block, and the one the settings endpoints of the designer answer by.
 	 *
 	 * A node declaring a complex-settings descriptor of its own is served by the panel either way - it is not
-	 * what the rollout flag of the feature decides about. A node the descriptor above is completed for - a
-	 * trigger, a base node - follows that flag, so switching the flag off leaves exactly those nodes on their
-	 * legacy settings form and refuses the unified settings a client would send for them.
+	 * what the verdict of the editor decides about. A node the descriptor above is completed for - a trigger,
+	 * a base node - follows that verdict, so a negative one leaves exactly those nodes on their legacy settings
+	 * form and refuses the unified settings a client would send for them.
 	 *
-	 * What the panel has already saved keeps being loaded and run whatever the flag says: the service
+	 * What the panel has already saved keeps being loaded and run whatever the verdict says: the service
 	 * properties of a node, its container of children and its condition are the data contract of the runtime
 	 * and not a surface ({@see \CBPActivity::completeWithUnifiedPanelProperties()}), and the white list of the
-	 * children of such a node stays with them ({@see \CBPActivity::validateChild()}) - a template saved while
-	 * the feature was on has to keep publishing after it is switched off.
+	 * children of such a node stays with them ({@see \CBPActivity::validateChild()}) - a saved template has to
+	 * keep publishing whichever editor asks.
 	 *
-	 * @param bool $featureAvailable Verdict of the designer feature flag
-	 *     \Bitrix\BizprocDesigner\Public\Feature\Node\ComplexNodeConnectionsFlag, read and passed in by the
-	 *     editor through {@see \Bitrix\BizprocDesigner\Internal\Config\Feature}.
+	 * @param bool $featureAvailable Verdict of the editor about the connections of complex nodes; the current
+	 *     editor always passes true.
 	 */
 	public function isSurfaceAvailableForNode(
 		string $activityCode,

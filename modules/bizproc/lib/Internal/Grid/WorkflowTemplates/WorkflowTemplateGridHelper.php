@@ -2,7 +2,6 @@
 
 namespace Bitrix\Bizproc\Internal\Grid\WorkflowTemplates;
 
-use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Diagnostics\TemplateJournal\TemplateJournalGuard;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
@@ -132,15 +131,14 @@ final class WorkflowTemplateGridHelper
 	/**
 	 * The templates of the whole page a pilot acts on, asked in a single query.
 	 *
-	 * Two gates stand before that query and both cost nothing: with the feature off the mark is not shown at
-	 * all, and on a portal without a single pilot there is nothing to look for - the counter of the
-	 * pilots is a module option the kernel has already loaded.
+	 * The gate before that query costs nothing: on a portal without a single pilot there is nothing to look
+	 * for - the counter of the pilots is a module option the kernel has already loaded.
 	 *
 	 * @return array<int, true> keyed by template id
 	 */
 	private function findPilotTemplateIds(EO_WorkflowTemplate_Collection $collection): array
 	{
-		if (!PilotPublicationFeature::isEnabled() || !$this->pilotPresence->hasAnyPilot())
+		if (!$this->pilotPresence->hasAnyPilot())
 		{
 			return [];
 		}

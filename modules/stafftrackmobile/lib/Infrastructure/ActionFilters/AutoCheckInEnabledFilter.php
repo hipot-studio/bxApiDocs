@@ -12,7 +12,7 @@ use Bitrix\StaffTrack\Public\Provider\CheckInSettingsProvider;
 
 final class AutoCheckInEnabledFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (!(new CheckInSettingsProvider())->isAutoCheckInEnabled())
 		{

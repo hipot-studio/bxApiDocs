@@ -59,7 +59,7 @@ class McpConnection extends Controller
 			...parent::getDefaultPreFilters(),
 			new ActionFilter\Scope(ActionFilter\Scope::AJAX),
 			new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
-			new BIConstructorAccess(),
+			new BIConstructorAccess(requireRightsTariff: true),
 		];
 	}
 
@@ -146,6 +146,12 @@ class McpConnection extends Controller
 			if ($error->getCode() !== BIConstructorAccess::ERROR_INSUFFICIENT_TARIFF)
 			{
 				continue;
+			}
+
+			// The filter may already carry its own limit code (the rights tariff refusal): keep it.
+			if (!empty($error->getCustomData()['limitCode']))
+			{
+				break;
 			}
 
 			$this->errorCollection->setError(

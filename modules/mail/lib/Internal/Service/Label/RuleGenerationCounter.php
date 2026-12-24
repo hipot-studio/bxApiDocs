@@ -48,6 +48,9 @@ class RuleGenerationCounter
 		$connection = Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 		$tableName = UserLabelRuleGenerationTable::getTableName();
+		// The stored values are qualified by the table: a bare name is ambiguous with EXCLUDED on PostgreSQL.
+		$storedGeneration = $sqlHelper->quote($tableName) . '.' . $sqlHelper->quote('GENERATION');
+		$storedRuleCount = $sqlHelper->quote($tableName) . '.' . $sqlHelper->quote('RULE_COUNT');
 
 		[$sql] = $sqlHelper->prepareMerge(
 			$tableName,
@@ -58,12 +61,10 @@ class RuleGenerationCounter
 				'RULE_COUNT' => max(0, $ruleCountDelta),
 			],
 			[
-				'GENERATION' => new SqlExpression('?# + 1', 'GENERATION'),
+				'GENERATION' => new SqlExpression($storedGeneration . ' + 1'),
 				'RULE_COUNT' => new SqlExpression(
-					'CASE WHEN ?# + (?i) > 0 THEN ?# + (?i) ELSE 0 END',
-					'RULE_COUNT',
+					'CASE WHEN ' . $storedRuleCount . ' + (?i) > 0 THEN ' . $storedRuleCount . ' + (?i) ELSE 0 END',
 					$ruleCountDelta,
-					'RULE_COUNT',
 					$ruleCountDelta,
 				),
 			],

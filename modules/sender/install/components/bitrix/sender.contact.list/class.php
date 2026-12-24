@@ -4,6 +4,7 @@ use Bitrix\Main\Grid\Options as GridOptions;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\UI\Filter\Options as FilterOptions;
 use Bitrix\Sender\Access\ActionDictionary;
+use Bitrix\Sender\Access\SectionDictionary;
 use Bitrix\Sender\ContactTable;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Internals\DataExport;
@@ -27,6 +28,8 @@ Loc::loadMessages(__FILE__);
 
 class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderComponent
 {
+	private bool $canViewBlacklist = false;
+
 	protected function initParams()
 	{
 		$this->arParams['GRID_ID'] = isset($this->arParams['GRID_ID']) ? $this->arParams['GRID_ID'] : 'SENDER_CONTACT_LIST_GRID';
@@ -88,6 +91,11 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 			function ($item)
 			{
 				$item['TYPE_ID'] = Recipient\Type::getName($item['TYPE_ID']);
+				if ($this->canViewBlacklist)
+				{
+					$item['BLACKLIST_STATUS'] = $this->getBlacklistStatusLabel($item['BLACKLISTED']);
+				}
+
 				return $item;
 			}
 		);
@@ -107,6 +115,7 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 			return false;
 		}
 
+		$this->canViewBlacklist = Security\Access::getInstance()->canViewBlacklist();
 		$this->arResult['ERRORS'] = array();
 		$this->arResult['ROWS'] = array();
 
@@ -154,6 +163,11 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 			$item['CONSENT_STATUS'] = $item['CONSENT_STATUS'] === 'A'
 				? Loc::getMessage('SENDER_CONTACT_LIST_UI_YES')
 				: Loc::getMessage('SENDER_CONTACT_LIST_UI_NO');
+
+			if ($this->canViewBlacklist)
+			{
+				$item['BLACKLIST_STATUS'] = $this->getBlacklistStatusLabel($item['BLACKLISTED']);
+			}
 
 			$item['HAS_STATISTICS'] = true;//$item['IS_READ'] === 'Y' || $item['IS_CLICK'] === 'Y' || $item['IS_UNSUB'] === 'Y' || $item['IP'] || $item['AGENT'];
 
@@ -208,6 +222,11 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 		if (isset($requestFilter['TYPE_ID']) && $requestFilter['TYPE_ID'])
 		{
 			$filter['=TYPE_ID'] = $requestFilter['TYPE_ID'];
+		}
+		$blacklisted = $requestFilter['BLACKLISTED'] ?? null;
+		if ($this->canViewBlacklist && in_array($blacklisted, ['Y', 'N'], true))
+		{
+			$filter['=BLACKLISTED'] = $blacklisted;
 		}
 		if (isset($requestFilter['IS_SUBSCRIBED']))
 		{
@@ -290,7 +309,7 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 
 	protected function getUiGridColumns()
 	{
-		return array(
+		$columns = array(
 			array(
 				"id" => "ID",
 				"name" => "ID",
@@ -332,6 +351,17 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 				"default" => true
 			),
 		);
+
+		if ($this->canViewBlacklist)
+		{
+			$columns[] = [
+				'id' => 'BLACKLIST_STATUS',
+				'name' => SectionDictionary::getTitle(SectionDictionary::BLACKLIST),
+				'default' => true,
+			];
+		}
+
+		return $columns;
 	}
 
 	protected function setUiFilter()
@@ -408,6 +438,20 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 			),
 		);
 
+		if ($this->canViewBlacklist)
+		{
+			$this->arResult['FILTERS'][] = [
+				'id' => 'BLACKLISTED',
+				'name' => SectionDictionary::getTitle(SectionDictionary::BLACKLIST),
+				'default' => true,
+				'type' => 'list',
+				'items' => [
+					'Y' => $this->getBlacklistStatusLabel('Y'),
+					'N' => $this->getBlacklistStatusLabel('N'),
+				],
+			];
+		}
+
 		if ($this->arParams['SHOW_SETS'])
 		{
 			$this->arResult['FILTERS'][] = [
@@ -419,6 +463,13 @@ class SenderContactListComponent extends Bitrix\Sender\Internals\CommonSenderCom
 				"items" => $setList
 			];
 		}
+	}
+
+	private function getBlacklistStatusLabel(string $blacklisted): string
+	{
+		$messageId = $blacklisted === 'Y' ? 'SENDER_CONTACT_LIST_UI_YES' : 'SENDER_CONTACT_LIST_UI_NO';
+
+		return Loc::getMessage($messageId) ?? '';
 	}
 
 	protected function getUiFilterPresets()

@@ -13,8 +13,13 @@ use Bitrix\Main\Config\Option;
 final class RunScanSettings
 {
 	public const INTERVAL_SECONDS = 300;
+	/** The interval of the passes while a source catches up, counted from the start of a pass. */
+	public const CATCH_UP_INTERVAL_SECONDS = 150;
+	/** The catch-up interval is never below it, so the passes do not crowd each other. */
+	public const MIN_CATCH_UP_INTERVAL_SECONDS = 60;
 	public const MIN_THRESHOLD_SECONDS = 900;
 	public const BATCH_SIZE = 100;
+	public const READ_LIMIT = 2000;
 	public const WINDOW_LIMIT = 20;
 	public const WINDOW_ROWS = 20000;
 	public const PORTION_RUNS = 1000;
@@ -23,6 +28,8 @@ final class RunScanSettings
 	public const QUOTA_PER_SUBSCRIPTION = 10;
 	public const LIMIT_PER_SOURCE = 50;
 	public const BURST_LIMIT_PER_SOURCE = 300;
+	public const CATCH_UP_BURST_LIMIT_PER_SOURCE = 1000;
+	public const LAG_LIMIT = 16;
 	public const UNPACK_LIMIT = 200;
 	public const PASS_TIME_LIMIT_SECONDS = 20;
 	/** The end of a pass after its last step, kept out of the time of its steps. */
@@ -44,16 +51,65 @@ final class RunScanSettings
 		return $this->read('interval_seconds', self::INTERVAL_SECONDS);
 	}
 
+	/**
+	 * The interval of the passes while a source catches up: not below its floor and not above the interval of the
+	 * agent, so a value at or above the interval turns the frequent passes off.
+	 */
+	public function getCatchUpIntervalSeconds(): int
+	{
+		return min(
+			$this->getIntervalSeconds(),
+			max(
+				$this->read('catch_up_interval_seconds', self::CATCH_UP_INTERVAL_SECONDS),
+				self::MIN_CATCH_UP_INTERVAL_SECONDS,
+			),
+		);
+	}
+
+	/**
+	 * The period of the agent after a pass, the one choice of it. Out of the catch-up the interval counts from the end
+	 * of the pass; in the catch-up the catch-up interval counts from its start: its time is taken off the period, not
+	 * more than the time limit of a pass.
+	 *
+	 * @param bool $isCatchingUp whether the pass asks for the frequent passes, see
+	 * {@see \Bitrix\Bizproc\Public\Command\RunScan\RunScanPassResult::isCatchingUp()}
+	 * @param float $passSeconds the time the pass took
+	 */
+	public function getNextPassSeconds(bool $isCatchingUp, float $passSeconds): int
+	{
+		$interval = $this->getIntervalSeconds();
+		$catchUpInterval = $this->getCatchUpIntervalSeconds();
+		if (!$isCatchingUp || $catchUpInterval >= $interval)
+		{
+			return $interval;
+		}
+
+		return max(
+			1,
+			$catchUpInterval - $this->getPassTimeLimitSeconds(),
+			$catchUpInterval - (int)ceil(max(0.0, $passSeconds)),
+		);
+	}
+
 	/** The lowest N of a scanner node: three intervals of the agent. */
 	public function getMinThresholdSeconds(): int
 	{
 		return $this->read('min_threshold_seconds', self::MIN_THRESHOLD_SECONDS);
 	}
 
-	/** Candidates of a subscription a read of a source holds at most: a window reads this many per subscription. */
+	/** Candidates of a subscription a read of a source holds: a window reads this many per subscription at least. */
 	public function getBatchSize(): int
 	{
 		return $this->read('batch_size', self::BATCH_SIZE);
+	}
+
+	/**
+	 * Candidates a read of a source holds at least, whatever the number of its subscriptions: a source of few
+	 * subscriptions walks its queue by reads of this size, not by a batch of each.
+	 */
+	public function getReadLimit(): int
+	{
+		return $this->read('read_limit', self::READ_LIMIT);
 	}
 
 	/** Windows of its queue a source reads in one pass at most; the time of the pass stops it sooner. */
@@ -107,6 +163,24 @@ final class RunScanSettings
 		return max($this->getLimitPerSource(), $this->read('burst_limit_per_source', self::BURST_LIMIT_PER_SOURCE));
 	}
 
+	/**
+	 * Firings of one source in one pass at most while it catches up with its queue: the ceiling of the burst at least,
+	 * so a value at or below it turns the catch-up off.
+	 */
+	public function getCatchUpBurstLimitPerSource(): int
+	{
+		return max(
+			$this->getBurstLimitPerSource(),
+			$this->read('catch_up_burst_limit_per_source', self::CATCH_UP_BURST_LIMIT_PER_SOURCE),
+		);
+	}
+
+	/** Subscriptions of one source that lag behind its cursor at most; 0 - none lags, a holder keeps the cursor. */
+	public function getLagLimit(): int
+	{
+		return $this->read('lag_limit', self::LAG_LIMIT, 0);
+	}
+
 	/** States of runs a source may unpack in a pass, below the ceiling of the burst. */
 	public function getUnpackLimit(): int
 	{
@@ -114,12 +188,16 @@ final class RunScanSettings
 	}
 
 	/**
-	 * States of runs a source unpacks in a pass at most: max(the unpack limit, the ceiling of the burst), so the
-	 * burst is bounded by the share of the time of the source, not by the unpackings.
+	 * States of runs a source unpacks in a pass at most: max(the unpack limit, the ceiling of the mode of the source),
+	 * so the burst is bounded by the share of the time of the source, not by the unpackings.
+	 *
+	 * @param bool $isCatchingUp whether the source catches up: the ceiling of the catch-up, not of the burst
 	 */
-	public function getUnpackLimitPerSource(): int
+	public function getUnpackLimitPerSource(bool $isCatchingUp = false): int
 	{
-		return max($this->getUnpackLimit(), $this->getBurstLimitPerSource());
+		$ceiling = $isCatchingUp ? $this->getCatchUpBurstLimitPerSource() : $this->getBurstLimitPerSource();
+
+		return max($this->getUnpackLimit(), $ceiling);
 	}
 
 	/** The time of one pass, shared by its sources and checked before every step of them. */
@@ -176,12 +254,15 @@ final class RunScanSettings
 		return $this->read('subscription_cleanup_portion', self::SUBSCRIPTION_CLEANUP_PORTION);
 	}
 
-	private function read(string $name, int $default): int
+	/**
+	 * @param int $min the least value the option may take
+	 */
+	private function read(string $name, int $default, int $min = 1): int
 	{
 		$value = filter_var(
 			Option::get(self::MODULE_ID, self::OPTION_PREFIX . $name, ''),
 			FILTER_VALIDATE_INT,
-			['options' => ['min_range' => 1]],
+			['options' => ['min_range' => $min]],
 		);
 
 		return $value === false ? $default : $value;

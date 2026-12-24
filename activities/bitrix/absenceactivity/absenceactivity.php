@@ -336,6 +336,7 @@ class CBPAbsenceActivity extends CBPActivity implements IBPConfigurableActivity
 
 				return '';
 			},
+			'Setter' => static fn($value): array => ['AbsenceType' => $value],
 		];
 		if ($typeOptions)
 		{
@@ -356,6 +357,7 @@ class CBPAbsenceActivity extends CBPActivity implements IBPConfigurableActivity
 						$documentType,
 					);
 				},
+				'Setter' => static fn($value): array => ['AbsenceUser' => $value],
 			],
 			'AbsenceName' => [
 				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_NAME'),
@@ -367,6 +369,7 @@ class CBPAbsenceActivity extends CBPActivity implements IBPConfigurableActivity
 				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_DESCRIPTION'),
 				'FieldName' => 'absence_desrc',
 				'Type' => FieldType::TEXT,
+				'Sensitive' => true,
 			],
 			'AbsenceFrom' => [
 				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_FROM'),

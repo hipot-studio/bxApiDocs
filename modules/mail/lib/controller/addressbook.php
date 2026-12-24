@@ -2,10 +2,17 @@
 
 namespace Bitrix\Mail\Controller;
 
+use Bitrix\Mail\Internal\Repository\AddressBook\ContactTouchRepository;
+use Bitrix\Mail\Internal\Service\AddressBook\CsvExportService;
 use Bitrix\Mail\Message;
+use Bitrix\Mail\Public\Service\AddressBook\ContactTouchService;
+use Bitrix\Mail\Public\Service\AddressBook\TouchMode;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Error;
+use Bitrix\Main\Engine\Response\File;
 use Bitrix\Main\Loader;
 use Bitrix\Mail\Internals\MailContactTable;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\UI\EntitySelector\ItemCollection;
 
 /**
@@ -14,45 +21,6 @@ use Bitrix\UI\EntitySelector\ItemCollection;
  */
 class AddressBook extends Controller
 {
-	private function editContact($contactData): ItemCollection
-	{
-		$id = $contactData['ID'];
-		$userID = MailContactTable::getRow(
-			[
-				'filter' => ['ID' => $id],
-				'select' => ['USER_ID'],
-			]
-		)['USER_ID'];
-
-		$currentUserId = $this->getCurrentUser()?->getId();
-
-		if (is_null($currentUserId) || !((int)$this->getCurrentUser()?->getId() === (int)$userID &&
-			$contactData['NAME'] <> "" &&
-			check_email($contactData['EMAIL'])))
-		{
-			return Message::getSelectedRecipientsForDialog();
-		}
-
-		MailContactTable::update(
-			$id,
-			[
-				'ICON' => [
-					'INITIALS' => $contactData['INITIALS'],
-					'COLOR' => $contactData['COLOR'],
-				],
-				'NAME' => trim($contactData['NAME']),
-				'EMAIL' => $contactData['EMAIL'],
-			]
-		);
-
-		return Message::getSelectedRecipientsForDialog([
-			[
-				'email' => $contactData['EMAIL'],
-				'name' => $contactData['NAME'],
-			],
-		]);
-	}
-
 	private function isUserAdmin()
 	{
 		global $USER;
@@ -114,11 +82,33 @@ class AddressBook extends Controller
 			return 0;
 		}
 
-		return MailContactTable::getContactByEmail($email, $currentUserId)['ID'];
+		$id = (int)(MailContactTable::getContactByEmail($email, $currentUserId)['ID'] ?? 0);
+		if ($id > 0 || !ContactTouchRepository::isFoldedLookupNeeded())
+		{
+			return $id;
+		}
+
+		// An old collected row keeps the address as it was written; the save answers it in the lower case.
+		$row = MailContactTable::query()
+			->setSelect(['ID'])
+			->where('USER_ID', (int)$currentUserId)
+			->whereExpr(ContactTouchRepository::foldedEmailCondition([trim($email)]), ['EMAIL'])
+			->setOrder(['ID' => 'ASC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return is_array($row) ? (int)$row['ID'] : 0;
 	}
 
 	/**
-	 * @param $contactData
+	 * Adds a contact to the personal address book of the current user or saves an edited one; both are a touch
+	 * that makes the contact visible. A hidden contact with the same address is touched under its own ID.
+	 *
+	 * Errors: INVALID_EMAIL; CONTACT_EMAIL_ALREADY_EXISTS with customData `lastFound` [{ID, NAME, EMAIL}] when an
+	 * edited contact takes the address of another one; CONTACT_NOT_FOUND for a contact of somebody else.
+	 *
+	 * @param $contactData array{ID: int|string, NAME: string, EMAIL: string, COLOR?: string, INITIALS?: string}
 	 *
 	 * @return ItemCollection
 	 */
@@ -126,57 +116,102 @@ class AddressBook extends Controller
 	{
 		$selectedRecipientsForDialog = Message::getSelectedRecipientsForDialog();
 
-		if (!Loader::includeModule('mail'))
+		if (!Loader::includeModule('mail') || !is_array($contactData))
 		{
 			return $selectedRecipientsForDialog;
 		}
 
-		$contactData['EMAIL'] = mb_strtolower($contactData['EMAIL']);
-
-		if(!check_email($contactData['EMAIL']))
+		$currentUserId = (int)$this->getCurrentUser()?->getId();
+		if ($currentUserId <= 0)
 		{
 			return $selectedRecipientsForDialog;
 		}
 
-		if ($contactData['ID'] !== 'new')
+		$email = ContactTouchService::normalizeEmail((string)($contactData['EMAIL'] ?? ''));
+		if (!ContactTouchService::isValidEmail($email))
 		{
-			return $this->editContact($contactData);
+			$this->addError(new Error(
+				Loc::getMessage('MAIL_ADDRESSBOOK_ERROR_INVALID_EMAIL'),
+				ContactTouchService::ERROR_INVALID_EMAIL,
+			));
+
+			return $selectedRecipientsForDialog;
 		}
-		else
+
+		$contact = [
+			'EMAIL' => $email,
+			'NAME' => (string)($contactData['NAME'] ?? ''),
+			'ICON' => [
+				'INITIALS' => $contactData['INITIALS'] ?? '',
+				'COLOR' => $contactData['COLOR'] ?? '',
+			],
+		];
+
+		$service = new ContactTouchService();
+		$id = $contactData['ID'] ?? 'new';
+		$result = $id === 'new'
+			? $service->touch($currentUserId, [$contact], TouchMode::Manual)
+			: $service->edit($currentUserId, (int)$id, $contact)
+		;
+
+		if (!$result->isSuccess())
 		{
-			$currentUserId = $this->getCurrentUser()?->getId();
+			$this->addErrors(array_map($this->localizeError(...), $result->getErrors()));
 
-			if (is_null($currentUserId))
-			{
-				return $selectedRecipientsForDialog;
-			}
-
-			$contactsData[] = [
-				'USER_ID' => $currentUserId,
-				'NAME' => $contactData['NAME'],
-				'ICON' => [
-					'INITIALS' => $contactData['INITIALS'],
-					'COLOR' => $contactData['COLOR'],
-				],
-				'EMAIL' => $contactData['EMAIL'],
-				'ADDED_FROM' => 'MANUAL',
-			];
-
-			$result = MailContactTable::addContactsBatch($contactsData);
-
-			if (!$result->isSuccess())
-			{
-				$this->addErrors($result->getErrors());
-
-				return $selectedRecipientsForDialog;
-			}
+			return $selectedRecipientsForDialog;
 		}
 
 		return Message::getSelectedRecipientsForDialog([
 			[
-				'email' => $contactData['EMAIL'],
-				'name' => $contactData['NAME'],
+				'email' => $email,
+				'name' => (string)($result->getData()['names'][$email] ?? trim($contact['NAME'])),
 			],
 		]);
+	}
+
+	/**
+	 * Downloads the visible part of the personal address book of the current user as a CSV file.
+	 * Called by GET with `sessid`: the default prefilters check the authorization and the CSRF token.
+	 */
+	public function exportCsvAction(): ?File
+	{
+		$currentUserId = (int)$this->getCurrentUser()?->getId();
+		if ($currentUserId <= 0 || !Loader::includeModule('mail'))
+		{
+			return null;
+		}
+
+		// The book has no limit of rows: the file is sent from the disk instead of the memory of the request.
+		$path = \CTempFile::GetFileName('address-book.csv');
+		CheckDirPath($path);
+		$stream = fopen($path, 'w+b');
+		if ($stream === false)
+		{
+			return null;
+		}
+
+		try
+		{
+			(new CsvExportService())->write($currentUserId, $stream);
+		}
+		finally
+		{
+			fclose($stream);
+		}
+
+		return new File($path, 'address-book.csv', 'text/csv; charset=UTF-8');
+	}
+
+	private function localizeError(Error $error): Error
+	{
+		$message = match ($error->getCode())
+		{
+			ContactTouchService::ERROR_INVALID_EMAIL => Loc::getMessage('MAIL_ADDRESSBOOK_ERROR_INVALID_EMAIL'),
+			ContactTouchService::ERROR_EMAIL_EXISTS => Loc::getMessage('MAIL_ADDRESSBOOK_ERROR_EMAIL_EXISTS'),
+			ContactTouchService::ERROR_CONTACT_NOT_FOUND => Loc::getMessage('MAIL_ADDRESSBOOK_ERROR_CONTACT_NOT_FOUND'),
+			default => null,
+		};
+
+		return $message ? new Error($message, $error->getCode(), $error->getCustomData()) : $error;
 	}
 }

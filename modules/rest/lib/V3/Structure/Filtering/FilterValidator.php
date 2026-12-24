@@ -28,10 +28,13 @@ class FilterValidator
 	];
 
 	/**
+	 * Resolves "like" only with $allowLike. A module with its own filter parser passes it
+	 * explicitly and then checks the like flag of the field itself.
+	 *
 	 * @throws InvalidFilterException
 	 * @throws UnknownFilterOperatorException
 	 */
-	public static function validateOperator(?string $operator): Operator
+	public static function validateOperator(?string $operator, bool $allowLike = false): Operator
 	{
 		if ($operator === null)
 		{
@@ -39,7 +42,7 @@ class FilterValidator
 		}
 
 		$validOperator = Operator::tryFrom($operator);
-		if (!$validOperator)
+		if (!$validOperator || ($validOperator === Operator::Like && !$allowLike))
 		{
 			throw new UnknownFilterOperatorException($operator);
 		}
@@ -90,6 +93,7 @@ class FilterValidator
 			}
 		}
 
+		self::assertLikeAllowed($condition, $field);
 		self::assertOrderingAllowedForType($condition, $dto);
 		self::assertNoEmptyStringBound($condition);
 
@@ -116,6 +120,68 @@ class FilterValidator
 					throw new InvalidRequestFieldTypeException($field->getPropertyName(), self::getTypeLabel($field));
 				}
 			}
+		}
+	}
+
+	/**
+	 * @throws InvalidFilterException
+	 */
+	private static function assertLikeAllowed(Condition $condition, ?FieldMetaInterface $field): void
+	{
+		if ($condition->getOperator() !== Operator::Like)
+		{
+			return;
+		}
+
+		$leftOperand = $condition->getLeftOperand();
+		if ($leftOperand instanceof Expression)
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "like" cannot be used with an expression for dto field "%s".',
+				$leftOperand->getProperty(),
+			));
+		}
+
+		if (
+			$field === null
+			|| !$field->isLikeFilterable()
+			|| $field->getPropertyType() !== 'string'
+			|| $field->getDynamicEnumProvider() !== null
+		)
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "like" is not enabled for dto field "%s".',
+				$leftOperand,
+			));
+		}
+
+		$pattern = $condition->getRightOperand();
+		if (!is_string($pattern) || $pattern === '')
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "like" requires a non-empty string pattern for dto field "%s".',
+				$leftOperand,
+			));
+		}
+
+		$maxLength = $field->getLikeMaxLength();
+		if (mb_strlen($pattern) > $maxLength)
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "like" pattern for dto field "%s" is longer than %d characters.',
+				$leftOperand,
+				$maxLength,
+			));
+		}
+
+		// PostgreSQL fails on a pattern ending with the escape character, MySQL takes it literally
+		$trailingBackslashes = strlen($pattern) - strlen(rtrim($pattern, '\\'));
+		if ($trailingBackslashes % 2 === 1)
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "like" pattern for dto field "%s" must not end with an unpaired escape character.',
+				$leftOperand,
+			));
 		}
 	}
 

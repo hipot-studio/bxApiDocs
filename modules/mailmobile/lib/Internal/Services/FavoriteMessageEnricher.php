@@ -7,20 +7,32 @@ use Bitrix\Mail\Helper\Message\Loader\QueryBuilder;
 use Bitrix\Mail\Internal\Service\FavoritesService;
 use Bitrix\Mail\Internals\MailboxDirectoryTable;
 use Bitrix\Mail\MailMessageUidTable;
+use Bitrix\Mail\Public\Service\Message\FavoriteFolderScopeService;
 use Closure;
 
+/**
+ * A copy of a message may be starred unless it is read only or lies in the spam or trash of its mailbox. The spam
+ * and trash come from the folder scopes of the mail module, by path within the generation serving the mailbox,
+ * the same rule the web list follows; the flags of the folder row of the copy do not decide it.
+ */
 final class FavoriteMessageEnricher
 {
 	private Closure $favoriteIdsLoader;
 	private Closure $allowedIndexesLoader;
 	private Closure $directoryRowsLoader;
 	private Closure $uidRowsLoader;
+	private Closure $excludedDirsLoader;
 
+	/**
+	 * @param callable(int[]): array<int, string[]>|null $excludedDirsLoader Mailbox id => DIR_MD5 of its spam
+	 *     and trash.
+	 */
 	public function __construct(
 		?callable $favoriteIdsLoader = null,
 		?callable $allowedIndexesLoader = null,
 		?callable $directoryRowsLoader = null,
 		?callable $uidRowsLoader = null,
+		?callable $excludedDirsLoader = null,
 	)
 	{
 		$this->favoriteIdsLoader = Closure::fromCallable(
@@ -31,10 +43,15 @@ final class FavoriteMessageEnricher
 			$allowedIndexesLoader ?? fn (array $messages): array => $this->loadAllowedIndexes($messages),
 		);
 		$this->directoryRowsLoader = Closure::fromCallable(
-			$directoryRowsLoader ?? static fn (array $mailboxIds): array => MailboxDirectoryTable::getList([
-				'select' => ['ID', 'MAILBOX_ID', 'DIR_MD5', 'IS_SPAM', 'IS_TRASH'],
-				'filter' => ['@MAILBOX_ID' => $mailboxIds],
-			])->fetchAll(),
+			$directoryRowsLoader ?? static function (array $mailboxIds): array {
+				$query = MailboxDirectoryTable::query()
+					->setSelect(['ID', 'MAILBOX_ID', 'DIR_MD5'])
+					->whereIn('MAILBOX_ID', $mailboxIds)
+				;
+				QueryBuilder::addGenerationScope($query, $mailboxIds);
+
+				return $query->fetchAll();
+			},
 		);
 		$this->uidRowsLoader = Closure::fromCallable(
 			$uidRowsLoader ?? static fn (array $uidIds, array $mailboxIds): array => MailMessageUidTable::getList([
@@ -44,6 +61,10 @@ final class FavoriteMessageEnricher
 					['@ID' => $uidIds, '@MAILBOX_ID' => $mailboxIds],
 				),
 			])->fetchAll(),
+		);
+		$this->excludedDirsLoader = Closure::fromCallable(
+			$excludedDirsLoader ?? static fn (array $mailboxIds): array =>
+				(new FavoriteFolderScopeService())->getExcludedByMailbox($mailboxIds),
 		);
 	}
 
@@ -139,23 +160,36 @@ final class FavoriteMessageEnricher
 			: ($this->uidRowsLoader)(array_values(array_unique($uidIds)), $mailboxIds)
 		;
 
-		return $this->resolveAllowedIndexes($messages, $directoryRows, $uidRows);
+		return $this->resolveAllowedIndexes(
+			$messages,
+			$directoryRows,
+			$uidRows,
+			($this->excludedDirsLoader)($mailboxIds),
+		);
 	}
 
-	private function resolveAllowedIndexes(array $messages, array $directoryRows, array $uidRows): array
+	/**
+	 * @param array<int, string[]> $excludedByMailbox
+	 */
+	private function resolveAllowedIndexes(
+		array $messages,
+		array $directoryRows,
+		array $uidRows,
+		array $excludedByMailbox,
+	): array
 	{
 		$directoriesById = [];
-		$excludedDirsByMailbox = [];
 		foreach ($directoryRows as $row)
 		{
-			$mailboxId = (int)$row['MAILBOX_ID'];
 			$directoriesById[(int)$row['ID']] = $row;
-			if (
-				(int)$row['IS_SPAM'] === MailboxDirectoryTable::ACTIVE
-				|| (int)$row['IS_TRASH'] === MailboxDirectoryTable::ACTIVE
-			)
+		}
+
+		$excludedDirsByMailbox = [];
+		foreach ($excludedByMailbox as $mailboxId => $directoryHashes)
+		{
+			foreach ($directoryHashes as $directoryHash)
 			{
-				$excludedDirsByMailbox[$mailboxId][(string)$row['DIR_MD5']] = true;
+				$excludedDirsByMailbox[(int)$mailboxId][(string)$directoryHash] = true;
 			}
 		}
 
@@ -174,35 +208,39 @@ final class FavoriteMessageEnricher
 				continue;
 			}
 
-			if ($message->folderId !== null)
-			{
-				$directory = $directoriesById[$message->folderId] ?? null;
-				if (
-					$directory !== null
-					&& (int)$directory['MAILBOX_ID'] === $message->mailboxId
-					&& (int)$directory['IS_SPAM'] !== MailboxDirectoryTable::ACTIVE
-					&& (int)$directory['IS_TRASH'] !== MailboxDirectoryTable::ACTIVE
-				)
-				{
-					$allowedIndexes[] = $index;
-				}
-
-				continue;
-			}
-
-			if (!isset($message->uidId))
-			{
-				continue;
-			}
-
-			[$uidId] = explode('-', $message->uidId, 2);
-			$uid = $uids[$uidId . ':' . $message->mailboxId . ':' . $message->id] ?? null;
-			if ($uid !== null && !isset($excludedDirsByMailbox[$message->mailboxId][(string)$uid['DIR_MD5']]))
+			$directoryHash = $this->resolveDirectoryHash($message, $directoriesById, $uids);
+			if ($directoryHash !== null && !isset($excludedDirsByMailbox[$message->mailboxId][$directoryHash]))
 			{
 				$allowedIndexes[] = $index;
 			}
 		}
 
 		return $allowedIndexes;
+	}
+
+	/**
+	 * DIR_MD5 of the displayed copy: by its folder of the same mailbox, or by its uid when the folder is unknown.
+	 */
+	private function resolveDirectoryHash(MailMessage $message, array $directoriesById, array $uids): ?string
+	{
+		if ($message->folderId !== null)
+		{
+			$directory = $directoriesById[$message->folderId] ?? null;
+
+			return $directory !== null && (int)$directory['MAILBOX_ID'] === $message->mailboxId
+				? (string)$directory['DIR_MD5']
+				: null
+			;
+		}
+
+		if (!isset($message->uidId))
+		{
+			return null;
+		}
+
+		[$uidId] = explode('-', $message->uidId, 2);
+		$uid = $uids[$uidId . ':' . $message->mailboxId . ':' . $message->id] ?? null;
+
+		return $uid !== null ? (string)$uid['DIR_MD5'] : null;
 	}
 }

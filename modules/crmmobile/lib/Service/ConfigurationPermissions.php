@@ -239,7 +239,9 @@ final class ConfigurationPermissions
 	private static function supportsGranularConfiguration(): bool
 	{
 		return self::supportsConfigurationScope()
+			// @phpstan-ignore function.alreadyNarrowedType (the crm of the portal may predate the method)
 			&& method_exists(UserPermissions::class, 'configuration')
+			// @phpstan-ignore function.alreadyNarrowedType (the crm of the portal may predate the method)
 			&& method_exists(Configuration::class, 'canManageFunnels')
 			&& method_exists(Configuration::class, 'canManageStages')
 			&& method_exists(Configuration::class, 'canManageTunnels')
@@ -253,6 +255,7 @@ final class ConfigurationPermissions
 	 */
 	private static function supportsConfigurationScope(): bool
 	{
+		// @phpstan-ignore function.alreadyNarrowedType (the crm of the portal may predate the method)
 		return method_exists(ConfigurationScope::class, 'ofEntityType')
 			&& method_exists(ConfigurationScope::class, 'isExcluded');
 	}

@@ -13,7 +13,7 @@ class YandexCheckoutProvider implements ActionProvider
 {
 	public function provide(): ?array
 	{
-		$isRegistered = (bool)Option::get('sale', 'YANDEX_CHECKOUT_OAUTH_WEBHOOK_REGISTER', false);
+		$isRegistered = (bool)Option::get('sale', 'YANDEX_CHECKOUT_OAUTH_WEBHOOK_REGISTER');
 
 		return [
 			'done' => $isRegistered,

@@ -12,6 +12,7 @@ use Bitrix\HumanResources\Type\NodeMemberRole;
 use Bitrix\HumanResources\Type\NodeSettingsAuthorityType;
 use Bitrix\HumanResources\Type\NodeSettingsAuthorityTypeCollection;
 use Bitrix\HumanResources\Type\NodeSettingsType;
+use Bitrix\Main\Type\DateTime;
 
 class NodeSettingsService
 {
@@ -431,6 +432,136 @@ class NodeSettingsService
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Returns DayAutoStart settings for all departments where the user is a direct member,
+	 * grouped by the user's role.
+	 *
+	 * @see getWelcomeBoxSettingsForMyDepartments for the result shape.
+	 *
+	 * @return array<string, array<int, ?bool>>
+	 */
+	public function getDayAutoStartSettingsForMyDepartments(int $userId): array
+	{
+		return $this->loadBooleanSettingsForMyDepartments($userId, NodeSettingsType::DayAutoStart);
+	}
+
+	/**
+	 * Returns DayAutoStart setting for departments where the user is head or deputy head (no subtree).
+	 *
+	 * @return array<int, ?bool> nodeId => flag; null when no value is stored
+	 */
+	public function getDayAutoStartSettingsForManagedDepartments(int $userId, ?int $structureId = null): array
+	{
+		return $this->loadBooleanSettingsForManagedDepartments($userId, NodeSettingsType::DayAutoStart, $structureId);
+	}
+
+	/**
+	 * Upsert DayAutoStart for all departments where the user is head or deputy head,
+	 * cascading down the full subtree.
+	 *
+	 * @param int|null $structureId Scope the subtree lookup to a specific structure.
+	 *                              Pass null (default) to use the default structure.
+	 * @return int[] affected node IDs (root departments + their full subtree)
+	 */
+	public function setDayAutoStartForMyManagedDepartments(int $userId, bool $value, ?int $structureId = null): array
+	{
+		return $this->applyBooleanSettingForMyManagedDepartments(
+			$userId,
+			NodeSettingsType::DayAutoStart,
+			$value,
+			$structureId,
+		);
+	}
+
+	/**
+	 * Returns OfficeOnlyDayStart settings for all departments where the user is a direct member,
+	 * grouped by the user's role.
+	 *
+	 * @see getWelcomeBoxSettingsForMyDepartments for the result shape.
+	 *
+	 * @return array<string, array<int, ?bool>>
+	 */
+	public function getOfficeOnlyDayStartSettingsForMyDepartments(int $userId): array
+	{
+		return $this->loadBooleanSettingsForMyDepartments($userId, NodeSettingsType::OfficeOnlyDayStart);
+	}
+
+	/**
+	 * Returns OfficeOnlyDayStart setting for departments where the user is head or deputy head (no subtree).
+	 *
+	 * @return array<int, ?bool> nodeId => flag; null when no value is stored
+	 */
+	public function getOfficeOnlyDayStartSettingsForManagedDepartments(int $userId, ?int $structureId = null): array
+	{
+		return $this->loadBooleanSettingsForManagedDepartments(
+			$userId,
+			NodeSettingsType::OfficeOnlyDayStart,
+			$structureId,
+		);
+	}
+
+	/**
+	 * Upsert OfficeOnlyDayStart for all departments where the user is head or deputy head,
+	 * cascading down the full subtree.
+	 *
+	 * @param int|null $structureId Scope the subtree lookup to a specific structure.
+	 *                              Pass null (default) to use the default structure.
+	 * @return int[] affected node IDs (root departments + their full subtree)
+	 */
+	public function setOfficeOnlyDayStartForMyManagedDepartments(
+		int $userId,
+		bool $value,
+		?int $structureId = null,
+	): array
+	{
+		return $this->applyBooleanSettingForMyManagedDepartments(
+			$userId,
+			NodeSettingsType::OfficeOnlyDayStart,
+			$value,
+			$structureId,
+		);
+	}
+
+	/**
+	 * Returns the earliest CREATED_AT among enabled rows of a boolean setting in all departments
+	 * where the user is a direct member. Every write recreates the row, so a repeated enable
+	 * by a manager moves the moment forward.
+	 *
+	 * @return DateTime|null null when the setting is not enabled in any of the user's departments
+	 */
+	public function getBooleanSettingEnabledSinceForMyDepartments(int $userId, NodeSettingsType $type): ?DateTime
+	{
+		if (!$type->isBooleanType())
+		{
+			return null;
+		}
+
+		$nodeIds = Container::getNodeMemberRepository()
+			->findAllByEntityIdAndEntityTypeAndNodeType(
+				$userId,
+				MemberEntityType::USER,
+				NodeEntityType::DEPARTMENT,
+			)
+			->getUniqueNodeIds()
+		;
+
+		$enabledSince = null;
+		foreach ($this->nodeSettingsRepository->getByNodesAndTypes($nodeIds, [$type]) as $setting)
+		{
+			if ($setting->settingsValue !== NodeSettingsType::BOOLEAN_TRUE || $setting->createdAt === null)
+			{
+				continue;
+			}
+
+			if ($enabledSince === null || $setting->createdAt->getTimestamp() < $enabledSince->getTimestamp())
+			{
+				$enabledSince = $setting->createdAt;
+			}
+		}
+
+		return $enabledSince;
 	}
 
 	/**

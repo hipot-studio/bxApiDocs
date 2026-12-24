@@ -112,6 +112,11 @@ class FieldType
 	public const NODEREFERENCE = 'nodereference';
 
 	/**
+	 * Base type USER_ITERATOR: a chain of employees computed step by step
+	 */
+	public const USER_ITERATOR = 'user_iterator';
+
+	/**
 	 * Control render mode - Bizproc Designer
 	 */
 	public const RENDER_MODE_DESIGNER = 1;
@@ -537,6 +542,19 @@ class FieldType
 			static::TIME => BaseType\Time::class,
 			static::DOCUMENT_TYPE => BaseType\DocumentType::class,
 			static::NODEREFERENCE => BaseType\NodeReference::class,
+			static::USER_ITERATOR => BaseType\UserIterator::class,
+		);
+	}
+
+	/**
+	 * Base types whose values need no context of a template, a workflow or a document.
+	 * @return array Subset of getBaseTypesMap() with the same keys and order.
+	 */
+	public static function getContextFreeBaseTypesMap(): array
+	{
+		return array_filter(
+			static::getBaseTypesMap(),
+			static fn(string $class): bool => $class::isContextFree(),
 		);
 	}
 

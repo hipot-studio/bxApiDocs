@@ -12,9 +12,13 @@ use Bitrix\StaffTrack\Internals\Attribute\Skip;
 use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
 use ReflectionClass;
 use ReflectionException;
+use ReflectionNamedType;
 use ReflectionProperty;
 use TypeError;
 
+/**
+ * @phpstan-consistent-constructor
+ */
 abstract class AbstractDto implements Arrayable
 {
 	public static function createFromArray(array $data): static
@@ -52,7 +56,7 @@ abstract class AbstractDto implements Arrayable
 	/**
 	 * @throws InvalidDtoException
 	 */
-	public function __call(string $name, array $args)
+	public function __call(string $name, array $args): mixed
 	{
 		$operation = substr($name, 0, 3);
 		if ($operation === 'set')
@@ -80,7 +84,7 @@ abstract class AbstractDto implements Arrayable
 	{
 		$this->validateAddProperties();
 
-		foreach ($this as $value)
+		foreach (get_object_vars($this) as $value)
 		{
 			if ($value instanceof self)
 			{
@@ -97,7 +101,7 @@ abstract class AbstractDto implements Arrayable
 		$this->validatePrimary();
 		$this->validateUpdateProperties();
 
-		foreach ($this as $value)
+		foreach (get_object_vars($this) as $value)
 		{
 			if ($value instanceof self)
 			{
@@ -200,7 +204,7 @@ abstract class AbstractDto implements Arrayable
 	public function validateDelete(): void
 	{
 		$this->validatePrimary();
-		foreach ($this as $value)
+		foreach (get_object_vars($this) as $value)
 		{
 			if ($value instanceof self)
 			{
@@ -278,12 +282,15 @@ abstract class AbstractDto implements Arrayable
 				$map[$name] = $this->{$name};
 			}
 
-			if (!empty($this->{$name}) && $property->getType()?->getName() === Type\Date::class)
+			$type = $property->getType();
+			$typeName = $type instanceof ReflectionNamedType ? $type->getName() : null;
+
+			if (!empty($this->{$name}) && $typeName === Type\Date::class)
 			{
 				$map[$name] = $this->{$name}->format(DateHelper::CLIENT_DATE_FORMAT);
 			}
 
-			if (!empty($this->{$name}) && $property->getType()?->getName() === Type\DateTime::class)
+			if (!empty($this->{$name}) && $typeName === Type\DateTime::class)
 			{
 				$map[$name] = DateHelper::getInstance()->getDateUtc($this->{$name})->format(DateHelper::CLIENT_DATETIME_FORMAT);
 			}

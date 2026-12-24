@@ -32,8 +32,9 @@ final class Factory
 	public function __construct()
 	{
 		$this->providers = [
-			new Provider\Wazzup(),
+			new Provider\Max(),
 			new Provider\Edna(),
+			new Provider\Wazzup(),
 			new Provider\Notifications(),
 			new Provider\Sms\SmsRu(),
 			new Provider\Sms\MobileMarketing(),

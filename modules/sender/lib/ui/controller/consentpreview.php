@@ -49,7 +49,7 @@ class ConsentPreview extends JsonController
 		return [
 			'consentBody' => $contentBody,
 			'approveBtnText' => Consent::getApproveBtnText($agreement),
-			'rejectBtnText' => Consent::getRejectnBtnText(),
+			'rejectBtnText' => Consent::getRejectnBtnText($agreement),
 		];
 	}
 

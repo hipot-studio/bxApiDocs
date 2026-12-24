@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Helper\Mailbox;
 
 use Bitrix\Mail\Internals\MailEntityOptionsTable;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 
 final class ProblemMailboxStateService
@@ -39,6 +40,44 @@ final class ProblemMailboxStateService
 		}
 
 		return $this->getCurrentTransitionResult($mailboxId);
+	}
+
+	/**
+	 * The outcome of a synchronization pass, recorded only while the mailbox has recorded no state since the
+	 * pass started. A pass that lost its lease may finish after the new holder has recorded a failure: that
+	 * record is newer than the start of the pass, and nothing of it is touched. The check is the condition
+	 * of the update itself, not a read before it, so there is no gap between the two.
+	 *
+	 * @param int $startedAt When the pass recorded its start ({@see setSyncStartedData()}).
+	 * @return array{wasProblem: bool, isProblem: bool, stateChanged: bool}|null Null when a newer state
+	 *     of the mailbox exists and nothing was recorded.
+	 */
+	public function setSyncStatusOfPass(int $mailboxId, bool $isSuccess, int $startedAt, ?int $time = null): ?array
+	{
+		$since = DateTime::createFromTimestamp($startedAt);
+
+		if (!$this->saveSyncStatusRecordedBy($mailboxId, $isSuccess, $this->normalizeTimestamp($time), $since))
+		{
+			return null;
+		}
+
+		if (!$isSuccess)
+		{
+			return $this->getCurrentTransitionResult($mailboxId);
+		}
+
+		$wasProblem = $this->isProblemMailbox($mailboxId);
+		foreach ([
+			MailEntityOptionsTable::CONNECT_ERROR_ATTEMPT_COUNT_PROPERTY_NAME,
+			MailEntityOptionsTable::PROBLEM_STATUS_PROPERTY_NAME,
+		] as $propertyName)
+		{
+			MailEntityOptionsTable::deleteList(
+				$this->getMailboxOptionFilter($mailboxId, $propertyName) + ['<DATE_INSERT' => $since],
+			);
+		}
+
+		return self::buildTransitionResult($wasProblem, $this->isProblemMailbox($mailboxId));
 	}
 
 	/**
@@ -104,6 +143,44 @@ final class ProblemMailboxStateService
 		$this->deleteMailboxOption($mailboxId, MailEntityOptionsTable::PROBLEM_STATUS_PROPERTY_NAME);
 
 		return self::buildTransitionResult($wasProblem, false);
+	}
+
+	/**
+	 * Puts the mailbox into the problem status at once, as three failed synchronizations would: the
+	 * source is known to refuse it, so there is nothing to wait for.
+	 *
+	 * @return array{wasProblem: bool, isProblem: bool, stateChanged: bool}
+	 */
+	public function markConnectionUnavailable(int $mailboxId): array
+	{
+		$wasProblem = $this->isProblemMailbox($mailboxId);
+		$now = new DateTime();
+
+		$this->saveSyncStatus($mailboxId, false, $now->getTimestamp());
+		$this->saveMailboxOption(
+			$mailboxId,
+			MailEntityOptionsTable::CONNECT_ERROR_ATTEMPT_COUNT_PROPERTY_NAME,
+			(string)MailboxSyncManager::MAX_CONNECTION_ATTEMPTS_BEFORE_UNAVAILABLE,
+			$now,
+		);
+		$this->syncProblemStatus($mailboxId, true, $now);
+
+		return self::buildTransitionResult($wasProblem, true);
+	}
+
+	/**
+	 * Takes away the failed connection attempts and the problem status of the mailbox, and only
+	 * them: the state of its synchronization stays for the next pass to write. Unlike
+	 * markConnectionRecovered() the result says whether the state is really gone.
+	 *
+	 * @return array{wasProblem: bool, isProblem: bool, stateChanged: bool, cleared: bool}
+	 */
+	public function clearConnectionProblem(int $mailboxId): array
+	{
+		$transitionResult = $this->markConnectionRecovered($mailboxId);
+		$cleared = !$this->hasProblemStatus($mailboxId) && $this->getConnectErrorAttemptCount($mailboxId) === 0;
+
+		return $transitionResult + ['cleared' => $cleared];
 	}
 
 	/**
@@ -264,6 +341,68 @@ final class ProblemMailboxStateService
 			$value,
 			$dateInsert,
 		);
+	}
+
+	/**
+	 * Writes the status unless the stored one was recorded after $since: one conditional update, its
+	 * affected rows tell the outcome. A mailbox without a stored status gets its first one.
+	 */
+	private function saveSyncStatusRecordedBy(int $mailboxId, bool $isSuccess, int $timestamp, DateTime $since): bool
+	{
+		$propertyName = MailEntityOptionsTable::SYNC_STATUS_PROPERTY_NAME;
+		$entity = MailEntityOptionsTable::getEntity();
+		$connection = $entity->getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$connection->queryExecute(sprintf(
+			"UPDATE %s SET VALUE = '%s', DATE_INSERT = %s WHERE %s",
+			$sqlHelper->quote($entity->getDbTableName()),
+			$isSuccess ? self::SYNC_STATUS_SUCCESS_VALUE : self::SYNC_STATUS_FAILURE_VALUE,
+			$sqlHelper->convertToDbDateTime(DateTime::createFromTimestamp($timestamp)),
+			Query::buildFilterSql(
+				$entity,
+				$this->getMailboxOptionFilter($mailboxId, $propertyName) + [$this->getReplaceableStatusFilter($since)],
+			),
+		));
+		$written = $connection->getAffectedRowsCount() > 0;
+		MailEntityOptionsTable::invalidateMailboxOptionCache($mailboxId, $propertyName);
+
+		if ($written)
+		{
+			return true;
+		}
+
+		// Zero rows: a newer status, no status at all, or the very same values (MySQL counts changed rows)
+		$stored = $this->getMailboxOption($mailboxId, $propertyName);
+		if ($stored === null)
+		{
+			$this->saveSyncStatus($mailboxId, $isSuccess, $timestamp);
+
+			return true;
+		}
+
+		$storedAt = $stored['DATE_INSERT'] ?? null;
+		if (!$storedAt instanceof DateTime)
+		{
+			return false;
+		}
+
+		return $storedAt->getTimestamp() < $since->getTimestamp()
+			|| ($storedAt->getTimestamp() === $since->getTimestamp() && $stored['VALUE'] === self::SYNC_STATUS_SUCCESS_VALUE);
+	}
+
+	/**
+	 * A status older than the start of the pass, or the one of its own second that only says a pass started.
+	 * A failure stamped with that second came from another pass after this one started: seconds cannot order
+	 * the two, and the failure is the one not to lose.
+	 */
+	private function getReplaceableStatusFilter(DateTime $since): array
+	{
+		return [
+			'LOGIC' => 'OR',
+			['<DATE_INSERT' => $since],
+			['=DATE_INSERT' => $since, '=VALUE' => self::SYNC_STATUS_SUCCESS_VALUE],
+		];
 	}
 
 	private function deleteMailboxOption(int $mailboxId, string $propertyName): void

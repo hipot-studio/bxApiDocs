@@ -82,6 +82,23 @@ class FolderListProvider
 	}
 
 	/**
+	 * The same level for a pick: no source is weighed, every row carries the verdict of reading alone
+	 * (@see VerdictResolver::resolvePickVerdict).
+	 *
+	 * @return array<int, array>
+	 */
+	public function getPickFolders(Folder $parentFolder): array
+	{
+		$folders = $this->getLevelFolders($parentFolder);
+		$pickResolver = $this->verdictResolver->forPick($folders);
+
+		return $this->buildItems(
+			$folders,
+			static fn(Folder $folder): array => $pickResolver->resolvePickVerdict($folder)->toArray(),
+		);
+	}
+
+	/**
 	 * @return Folder[]
 	 */
 	private function getLevelFolders(Folder $parentFolder): array

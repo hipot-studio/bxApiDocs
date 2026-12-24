@@ -26,7 +26,11 @@ final class TableLinkErrorPresenter
 	/** Codes that are reasons why a table or a field is not offered rather than errors of a change. */
 	private const REASON_PHRASES = [
 		TableLinkError::FIELD_TYPE => 'BICONNECTOR_TABLE_LINK_REASON_FIELD_TYPE',
-		TableLinkError::PARENT_HAS_CHILDREN => 'BICONNECTOR_TABLE_LINK_REASON_PARENT_HAS_CHILDREN',
+	];
+
+	/** Codes that are errors of a change and, as a reason why a table is not offered, have a phrase of their own. */
+	private const UNAVAILABILITY_PHRASES = [
+		TableLinkError::TOO_DEEP => 'BICONNECTOR_TABLE_LINK_REASON_TOO_DEEP',
 	];
 
 	/** Codes about the request as a whole: they point at no side of a link. */
@@ -75,7 +79,7 @@ final class TableLinkErrorPresenter
 	{
 		return [
 			'code' => (string)$error->getCode(),
-			'message' => $this->getMessage($error, $parentTableCode),
+			'message' => $this->getMessage($error, $parentTableCode, null, true),
 			'side' => $this->getSide($error, $parentTableCode),
 		];
 	}
@@ -93,29 +97,55 @@ final class TableLinkErrorPresenter
 		return (string)Loc::getMessage($phraseId);
 	}
 
-	private function getMessage(Error $error, ?string $parentTableCode, ?string $tableCode = null): string
+	private function getMessage(
+		Error $error,
+		?string $parentTableCode,
+		?string $tableCode = null,
+		bool $isReason = false,
+	): string
 	{
 		$data = $this->getErrorData($error);
 		$sideTableCode = isset($data['tableCode']) ? (string)$data['tableCode'] : $tableCode;
 
 		$message = Loc::getMessage(
-			$this->getPhraseId($error, $parentTableCode),
+			$this->getPhraseId($error, $parentTableCode, $isReason),
 			[
 				'#TABLE#' => $sideTableCode === null ? '' : $this->getTableTitle($sideTableCode),
 				'#FIELD#' => (string)($data['fieldCode'] ?? ''),
-				'#LIMIT#' => (string)($data['limit'] ?? ''),
+				'#LIMIT#' => $this->formatLimit($error, $data),
 			],
 		);
 
 		return (string)($message ?? Loc::getMessage(self::PHRASE_UNKNOWN));
 	}
 
-	private function getPhraseId(Error $error, ?string $parentTableCode): string
+	/**
+	 * The limit of TOO_DEEP counts the links of a chain; the phrase counts its tables, one more.
+	 */
+	private function formatLimit(Error $error, array $data): string
+	{
+		if (!isset($data['limit']))
+		{
+			return '';
+		}
+
+		return (string)$error->getCode() === TableLinkError::TOO_DEEP
+			? (string)((int)$data['limit'] + 1)
+			: (string)$data['limit']
+		;
+	}
+
+	private function getPhraseId(Error $error, ?string $parentTableCode, bool $isReason = false): string
 	{
 		$code = (string)$error->getCode();
 		if (!in_array($code, TableLinkError::getCodes(), true))
 		{
 			return self::PHRASE_UNKNOWN;
+		}
+
+		if ($isReason && isset(self::UNAVAILABILITY_PHRASES[$code]))
+		{
+			return self::UNAVAILABILITY_PHRASES[$code];
 		}
 
 		if (isset(self::REASON_PHRASES[$code]))

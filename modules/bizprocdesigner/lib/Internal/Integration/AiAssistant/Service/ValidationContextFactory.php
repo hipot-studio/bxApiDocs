@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexConstruction;
@@ -161,8 +160,8 @@ final class ValidationContextFactory
 			handedTemplate: $handedTemplate,
 			publishedNames: $publishedNames,
 			snapshotPoolIds: $snapshotPoolIds,
-			// Asked of the flag itself and for the external agent alone: Marta never authors a pool.
-			poolAuthoringAvailable: $source === RequestSource::Rest && Feature::instance()->isPoolNodeAvailable(),
+			// The external agent alone authors a pool: Marta never does.
+			poolAuthoringAvailable: $source === RequestSource::Rest,
 		);
 	}
 
@@ -188,7 +187,7 @@ final class ValidationContextFactory
 	 *        ({@see AgentWorkflowResolverService::getBoundPools()}). A pool of the handed graph is carried under one
 	 *        of these ids alone; none named carries no pool
 	 * @param bool $poolAuthoringAvailable whether a pool under a new id is accepted
-	 *        ({@see ValidationContext::$poolAuthoringAvailable}); the caller answers it, so no flag is read here
+	 *        ({@see ValidationContext::$poolAuthoringAvailable}); the caller answers it
 	 */
 	public static function fromBaselineTemplate(
 		?AgentTemplate $publishedTemplate,
@@ -475,10 +474,7 @@ final class ValidationContextFactory
 		array $nestedDocumentType,
 	): array
 	{
-		if (
-			$construction->type !== AgentComplexConstruction::TYPE_ACTION
-			&& $construction->type !== AgentComplexConstruction::TYPE_FILTER
-		)
+		if (!$construction->carriesSettings())
 		{
 			return [];
 		}
@@ -749,7 +745,8 @@ final class ValidationContextFactory
 				{
 					$references += self::constructionRestrictedSettingReferences(
 						$construction,
-						"block:{$block->id}|port:{$portId}|rule:{$rule->id}|construction:{$constructionIndex}",
+						"block:{$block->id}|port:{$portId}|rule:{$rule->id}"
+							. "|construction:{$constructionIndex}|kind:{$construction->type}",
 						$documentType,
 						$restrictedSettings,
 					);
@@ -768,10 +765,7 @@ final class ValidationContextFactory
 		RestrictedSettingRegistry $restrictedSettings,
 	): array
 	{
-		if (
-			$construction->type !== AgentComplexConstruction::TYPE_ACTION
-			&& $construction->type !== AgentComplexConstruction::TYPE_FILTER
-		)
+		if (!$construction->carriesSettings())
 		{
 			return [];
 		}
@@ -850,10 +844,7 @@ final class ValidationContextFactory
 		RestrictedSettingRegistry $restrictedSettings,
 	): array
 	{
-		if (
-			$construction->type !== AgentComplexConstruction::TYPE_ACTION
-			&& $construction->type !== AgentComplexConstruction::TYPE_FILTER
-		)
+		if (!$construction->carriesSettings())
 		{
 			return [];
 		}

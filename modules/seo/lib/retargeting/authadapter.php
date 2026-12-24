@@ -2,6 +2,7 @@
 
 namespace Bitrix\Seo\Retargeting;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Web\Uri;
@@ -142,6 +143,13 @@ class AuthAdapter
 		}
 
 		return $this->data;
+	}
+
+	public static function canRemoveAuthAfterMissingProfile(string $type): bool
+	{
+		// A failed regional profile read does not establish that authorization was revoked.
+		return !in_array($type, [Services\RequestFacebook::TYPE_CODE, Services\RequestInstagram::TYPE_CODE], true)
+			|| Application::getInstance()->getLicense()->getRegion() === 'ru';
 	}
 
 	/**

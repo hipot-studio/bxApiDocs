@@ -9,9 +9,9 @@ use Bitrix\Bizproc\Activity\ContentBlockResolver;
 use Bitrix\Bizproc\Activity\Dto\NodeSettings;
 use Bitrix\Bizproc\Activity\Enum\ActivityNodeType;
 use Bitrix\Bizproc\Activity\Enum\ActivityType;
+use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
 use Bitrix\Bizproc\Activity\ReturnPropertiesResolver;
 use Bitrix\Bizproc\Internal\Service\Container;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\Main\IO\File;
 
 class NodeCatalogItemDtoFactory
@@ -26,6 +26,7 @@ class NodeCatalogItemDtoFactory
 		);
 
 		$defaultProperties = $description->get('PROPERTIES');
+		$servedByUnifiedPanel = self::resolveServedByUnifiedPanel($description);
 		$contentBlock = ContentBlockResolver::resolve(
 			(string)$description->getClass(),
 			is_array($defaultProperties) ? $defaultProperties : [],
@@ -36,7 +37,7 @@ class NodeCatalogItemDtoFactory
 			type: $description->getNodeType() ?? 'simple',
 			// Same gated source as TemplateToNodes reads for a saved block, so a node dropped from the palette
 			// opens the very panel it will open again after the template is reloaded.
-			servedByUnifiedPanel: self::resolveServedByUnifiedPanel($description),
+			servedByUnifiedPanel: $servedByUnifiedPanel,
 			presetId: $description->getPresetId(),
 			title: $description->getName(),
 			subtitle: $description->getNodeDescription(),
@@ -55,36 +56,53 @@ class NodeCatalogItemDtoFactory
 			contentBlock: $contentBlock?->toArray(),
 			contentBlockProducer: ContentBlockResolver::getScopeContribution((string)$description->getClass()),
 			contentBlockConsumer: ContentBlockResolver::getScopeConsumption((string)$description->getClass()),
+			settingsRequired: self::resolveSettingsRequired($description, $servedByUnifiedPanel),
 		);
 	}
 
 	/**
-	 * The panel the node is served by: the descriptor of the activity intersected with the rollout gate of the
-	 * complexNodeConnections feature - the same verdict the settings endpoints answer by and TemplateToNodes
-	 * publishes with a saved block, so a rolled-back feature returns a translated node to its legacy form
-	 * wherever the editor asks about it.
+	 * Whether a node dropped from the palette has to be configured before it is complete. Only a non-complex node
+	 * of the unified panel whose blocks leave the base settings out has nothing to configure; a legacy form and a
+	 * complex node always do, and so does a node whose capabilities are unknown.
+	 */
+	private static function resolveSettingsRequired(ActivityDescription $description, bool $servedByUnifiedPanel): bool
+	{
+		if (!$servedByUnifiedPanel || $description->getNodeType() === ActivityNodeType::COMPLEX->value)
+		{
+			return true;
+		}
+
+		return Container::instance()->getCapabilityCatalogService()->getAvailableBlocksForNode(
+			activityType: (string)$description->getClass(),
+			filterModuleSupported: false,
+			description: $description,
+		)?->isAvailable(NodeBlockType::BASE_SETTINGS) ?? true;
+	}
+
+	/**
+	 * The panel the node is served by, read off the descriptor of the activity - the same verdict the settings
+	 * endpoints answer by and TemplateToNodes publishes with a saved block.
 	 */
 	private static function resolveServedByUnifiedPanel(ActivityDescription $description): bool
 	{
 		return Container::instance()->getUnifiedPanelDescriptorProvider()->isSurfaceAvailableForNode(
 			(string)$description->getClass(),
 			$description,
-			Feature::instance()->areComplexNodeConnectionsAvailable(),
+			true,
 		);
 	}
 
 	/**
-	 * Relations-block availability for a node: its explicit availableBlocks descriptor intersected
-	 * with the complexNodeConnections runtime gate — the same gated source TemplateToNodes and
-	 * loadSettings use, so the canvas gate is consistent for a node created from the catalog
-	 * (drag & drop), not only for one loaded from a saved template. A node without such a
+	 * Relations-block availability for a node, read off its explicit availableBlocks descriptor — the same
+	 * source TemplateToNodes and loadSettings use, so the canvas gate is consistent for a node created from
+	 * the catalog (drag & drop), not only for one loaded from a saved template. A node without such a
 	 * descriptor has no relations, and the resolver answers so itself.
 	 */
 	private static function resolveRelationsAvailable(ActivityDescription $description): bool
 	{
 		return Container::instance()->getCapabilityCatalogService()->getRelationsAvailabilityForNode(
 			$description,
-			Feature::instance()->areComplexNodeConnectionsAvailable(),
+			true,
 		);
 	}
 

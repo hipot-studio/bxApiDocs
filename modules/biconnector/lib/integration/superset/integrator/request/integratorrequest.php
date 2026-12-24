@@ -17,6 +17,7 @@ final class IntegratorRequest
 	private bool $isMultipart = false;
 	private array $requestParams = [];
 	private ?\Closure $handler = null;
+	private ?array $deferredSenderHttpClientParams = null;
 
 	public function __construct(private readonly ?Sender $sender = null)
 	{
@@ -47,29 +48,44 @@ final class IntegratorRequest
 			return $this->afterRequestMiddlewareQueue->execute($this, $beforeResult);
 		}
 
-		if ($this->handler !== null)
+		if ($this->deferredSenderHttpClientParams !== null)
 		{
-			$response = ($this->handler)($this);
+			$this->sender->setSingleUseHttpClientParams($this->deferredSenderHttpClientParams);
 		}
-		elseif ($this->isMultipart)
+
+		try
 		{
-			$response = $this->unpackSenderResult(
-				$this->sender->performMultipartRequest(
-					$this->action,
-					$this->requestParams,
-					$this->user
-				)
-			);
+			if ($this->handler !== null)
+			{
+				$response = ($this->handler)($this);
+			}
+			elseif ($this->isMultipart)
+			{
+				$response = $this->unpackSenderResult(
+					$this->sender->performMultipartRequest(
+						$this->action,
+						$this->requestParams,
+						$this->user,
+					),
+				);
+			}
+			else
+			{
+				$response = $this->unpackSenderResult(
+					$this->sender->performRequest(
+						$this->action,
+						$this->requestParams,
+						$this->user,
+					),
+				);
+			}
 		}
-		else
+		finally
 		{
-			$response = $this->unpackSenderResult(
-				$this->sender->performRequest(
-					$this->action,
-					$this->requestParams,
-					$this->user
-				)
-			);
+			if ($this->deferredSenderHttpClientParams !== null)
+			{
+				$this->sender->setSingleUseHttpClientParams([]);
+			}
 		}
 
 		return $this->afterRequestMiddlewareQueue->execute($this, $response);
@@ -176,9 +192,16 @@ final class IntegratorRequest
 		return $this;
 	}
 
-	public function setSenderHttpClientParams(array $params): self
+	public function setSenderHttpClientParams(array $params, bool $deferUntilDispatch = false): self
 	{
-		$this->sender->setSingleUseHttpClientParams($params);
+		if ($deferUntilDispatch)
+		{
+			$this->deferredSenderHttpClientParams = $params;
+		}
+		else
+		{
+			$this->sender->setSingleUseHttpClientParams($params);
+		}
 
 		return $this;
 	}

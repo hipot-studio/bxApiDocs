@@ -146,7 +146,7 @@ class TableProvider extends BaseProvider
 	}
 
 	/**
-	 * @return array{code: string, name: string, type: string, groups?: array}[]
+	 * @return array{code: string, name: string, type: string, source: ?string, groups?: array}[]
 	 */
 	private function loadTables(?Dialog $dialog): array
 	{
@@ -159,19 +159,19 @@ class TableProvider extends BaseProvider
 	}
 
 	/**
-	 * @return array{code: string, name: string, type: string, groups: array}[]
+	 * @return array{code: string, name: string, type: string, source: ?string, groups: array}[]
 	 */
 	private function loadLinkParents(string $childTableCode): array
 	{
 		$tables = [];
 		foreach ($this->tableLinks->getLinkParents($childTableCode) as $parent)
 		{
+			$isSystem = $parent['source'] === TableLinkEditorProvider::SOURCE_SYSTEM;
 			$tables[] = [
 				'code' => $parent['code'],
 				'name' => $parent['name'],
-				'type' => $parent['source'] === TableLinkEditorProvider::SOURCE_SYSTEM
-					? TableGroupService::TABLE_TYPE_SYSTEM
-					: TableGroupService::TABLE_TYPE_CUSTOM,
+				'type' => $isSystem ? TableGroupService::TABLE_TYPE_SYSTEM : TableGroupService::TABLE_TYPE_CUSTOM,
+				'source' => $isSystem ? null : $parent['source'],
 				'groups' => $parent['groups'],
 			];
 		}
@@ -180,7 +180,9 @@ class TableProvider extends BaseProvider
 	}
 
 	/**
-	 * @param array{code: string, name: string, type: string}[] $tables
+	 * A table of the product carries no source in its custom data, an external dataset carries its source type.
+	 *
+	 * @param array{code: string, name: string, type: string, source?: ?string, groups?: array}[] $tables
 	 *
 	 * @return Item[]
 	 */
@@ -204,6 +206,7 @@ class TableProvider extends BaseProvider
 				],
 				'customData' => [
 					'type' => $table['type'],
+					...(isset($table['source']) ? ['source' => $table['source']] : []),
 					...(isset($table['groups']) ? ['groups' => $table['groups']] : []),
 				],
 			]);

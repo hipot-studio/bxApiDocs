@@ -374,6 +374,7 @@ class AddBatch extends AbstractCommand
 					return false;
 				}
 
+				// @phpstan-ignore method.notFound (save() of a new object gives an AddResult)
 				$dto->id = (int)$saveResult->getId();
 
 				$points[] = [
@@ -383,6 +384,7 @@ class AddBatch extends AbstractCommand
 					'timestamp' => $dto->dateCreate?->getTimestamp() ?? time(),
 					'latitude' => $dto->latitude,
 					'longitude' => $dto->longitude,
+					'source' => $dto->source,
 				];
 			}
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Public\Service\Approval;
 
 use Bitrix\Bizproc\Internal\Repository\Approval\AutoDecisionRepository;
+use Bitrix\Bizproc\Internal\Repository\Approval\RunRepository;
 use Bitrix\Bizproc\Internal\Service\Approval\AutoDecisionScope;
 use Bitrix\Main\Diag\LoggerFactory;
 use Psr\Log\LoggerInterface;
@@ -28,6 +29,7 @@ class AutoDecisionService
 
 	public function __construct(
 		private readonly AutoDecisionRepository $repository = new AutoDecisionRepository(),
+		private readonly RunRepository $runs = new RunRepository(),
 	)
 	{
 	}
@@ -108,11 +110,12 @@ class AutoDecisionService
 	}
 
 	/**
-	 * Removes the marks of a task that goes away before its process does.
+	 * Removes the marks and the outcomes of the review of a task that goes away before its process does.
 	 */
 	public function forgetTask(int $taskId): void
 	{
 		$this->repository->deleteByTaskId($taskId);
+		$this->runs->deleteByTaskId($taskId);
 	}
 
 	/**

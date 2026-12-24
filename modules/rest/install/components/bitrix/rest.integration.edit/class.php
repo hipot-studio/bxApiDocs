@@ -15,6 +15,7 @@ use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\Engine\Access\HoldEntity;
 use Bitrix\Rest\Internal\Entity\Application\AppInstallCompletionMode;
 use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
+use Bitrix\Rest\Internal\Service\Integration\IntegrationProblemPresenter;
 use Bitrix\Main\Loader;
 use Bitrix\Rest\Preset\Data\Element;
 use Bitrix\Rest\Preset\Provider;
@@ -309,6 +310,11 @@ class RestIntegrationEditComponent extends CBitrixComponent implements Main\Engi
 		)
 		{
 			$result['ERROR_MESSAGE'][] = Loc::getMessage('REST_INTEGRATION_EDIT_HOLD_DUE_TO_OVERLOAD');
+		}
+
+		foreach (IntegrationProblemPresenter::getMessages($result) as $problem)
+		{
+			$result['ERROR_MESSAGE'][] = htmlspecialcharsbx($problem);
 		}
 
 		if ($this->arParams['IFRAME'])

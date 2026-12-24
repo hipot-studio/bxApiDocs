@@ -7,8 +7,16 @@ use Bitrix\Disk\Bitrix24Disk\PageState;
 use Bitrix\Disk\Bitrix24Disk\TmpFile;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\SyncConflict\ConflictCopyLinker;
+use Bitrix\Disk\Internal\Service\SyncConflict\ConflictCopyNotifier;
+use Bitrix\Disk\Internal\Service\SyncConflict\OverwrittenVersionNotifier;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictMark;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictVersionPolicy;
 use Bitrix\Disk\UrlManager;
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
 use Bitrix\Disk\Internals\Path;
+use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Public\Provider\ExternalLinkProvider;
 use Bitrix\Disk\Public\Provider\ExternalLinkTariffProvider;
 use Bitrix\Disk\Sharing;
@@ -16,6 +24,7 @@ use Bitrix\Disk\SpecificFolder;
 use Bitrix\Disk\Storage;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\User;
+use Bitrix\Disk\Version;
 use Bitrix\Main\Application;
 use Bitrix\Main\Data;
 use Bitrix\Disk\File;
@@ -31,6 +40,8 @@ use Bitrix\Disk\Internals\Error\ErrorCollection;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Entity\ExpressionField;
 use Bitrix\Main\Entity\ReferenceField;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\IO;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Type\DateTime;
@@ -40,6 +51,16 @@ use Bitrix\Pull\Event;
 class DiskStorage extends AbstractStorage
 {
 	const ERROR_CREATE_FORK_FILE = 'DS_F_22001';
+
+	protected const LIVE_OBJECT_REFERENCE = 'LIVE_OBJECT';
+
+	/** The longest tail of dots and spaces a Windows twin of a name is looked for with. */
+	private const WINDOWS_TWIN_TAIL_LENGTH = 3;
+	/**
+	 * The head content changed between the check of the version and the write
+	 * (@see File::EXPECTED_BASE_FILE_ID_OPTION).
+	 */
+	public const ERROR_CONTENT_VERSION_CONFLICT = 'content_version_conflict';
 
 	/** @var  Storage */
 	protected $storage;
@@ -128,6 +149,11 @@ class DiskStorage extends AbstractStorage
 		return $this->storage;
 	}
 
+	public function getRootFolderId()
+	{
+		return $this->storage ? (int)$this->storage->getRootObjectId() : null;
+	}
+
 	/**
 	 * @return string
 	 */
@@ -170,11 +196,18 @@ class DiskStorage extends AbstractStorage
 	{
 		$sc = $this->storage->getSecurityContext($this->userId);
 		$folders = array();
-		foreach($rootFolder->getDescendants($sc,
-			array('filter' => array('TYPE' => ObjectTable::TYPE_FOLDER))) as $item)
+		$items = $rootFolder->getDescendants($sc, array('filter' => array('TYPE' => ObjectTable::TYPE_FOLDER)));
+		$coveredLinkIds = $rootFolder->getId() == $this->storage->getRootObjectId()
+			? array_flip($this->findCoveredLinkIds($items, $sc))
+			: array();
+		foreach($items as $item)
 		{
 			/** @var Folder $item */
 			if($item->getCode() == Folder::CODE_FOR_UPLOADED_FILES)
+			{
+				continue;
+			}
+			if(isset($coveredLinkIds[$item->getId()]))
 			{
 				continue;
 			}
@@ -193,6 +226,26 @@ class DiskStorage extends AbstractStorage
 		unset($item);
 
 		return $folders;
+	}
+
+	/**
+	 * Links of the storage whose folder is seen under another link: walked, they give the objects twice.
+	 *
+	 * @param BaseObject[] $items
+	 * @return int[]
+	 */
+	private function findCoveredLinkIds(array $items, SecurityContext $securityContext): array
+	{
+		$realObjectIdByLinkId = array();
+		foreach($items as $item)
+		{
+			if($item instanceof FolderLink)
+			{
+				$realObjectIdByLinkId[(int)$item->getId()] = (int)$item->getRealObjectId();
+			}
+		}
+
+		return (new FolderLinkCoverage())->findCoveredLinkIds($realObjectIdByLinkId, $securityContext);
 	}
 
 	protected function flushTreeCache()
@@ -265,7 +318,8 @@ class DiskStorage extends AbstractStorage
 	private function loadFormattedFolderTreeAndBreadcrumbs($returnTree = false)
 	{
 		$cache = Data\Cache::createInstance();
-		if($cache->initCache(15768000, 'storage_tr_' . $this->storage->getId(), 'disk'))
+		// the key has the version of the tree: a tree cached before the covered links were left out is not read
+		if($cache->initCache(15768000, 'storage_tr2_' . $this->storage->getId(), 'disk'))
 		{
 			[$formattedFolders, $this->cacheBreadcrumbs] = $cache->getVars();
 		}
@@ -299,6 +353,7 @@ class DiskStorage extends AbstractStorage
 
 		$response = $folderLinks = array();
 		$folders = $this->loadFormattedFolderTreeAndBreadcrumbs(true);
+		$foldersOfNewLinks = $internalVersion > 0 ? $this->findFoldersOfNewLinks($folders, $version) : array();
 		foreach($folders as $folder)
 		{
 			if(empty($folder))
@@ -315,6 +370,10 @@ class DiskStorage extends AbstractStorage
 				$response[] = $folder;
 			}
 			elseif($internalVersion > 0 && $this->compareVersion($folder['version'], $version) >= 0)
+			{
+				$response[] = $folder;
+			}
+			elseif(isset($foldersOfNewLinks[$folder['id']]))
 			{
 				$response[] = $folder;
 			}
@@ -364,6 +423,58 @@ class DiskStorage extends AbstractStorage
 		);
 	}
 
+	/**
+	 * A link newer than the version of the client is given with its whole subtree: getSnapshotFromLinks() gives
+	 * all of its files, and its folders, older than the version, are given here. The client has not seen them:
+	 * the link is new, or it comes back after the link covering it is gone (FolderLinkCoverage).
+	 *
+	 * @param array[] $folders Formatted folders of the tree.
+	 * @return array<string, true> ids of the folders inside such links
+	 */
+	private function findFoldersOfNewLinks(array $folders, $version): array
+	{
+		$newLinkRealIds = array();
+		$parentIdById = array();
+		foreach($folders as $folder)
+		{
+			if(empty($folder))
+			{
+				continue;
+			}
+			$parentIdById[$folder['extra']['id']] = $folder['extra']['sectionId'];
+			if(!empty($folder['isSymlinkDirectory']) && $this->compareVersion($folder['version'], $version) >= 0)
+			{
+				$newLinkRealIds[$folder['extra']['linkSectionId']] = true;
+			}
+		}
+		if(!$newLinkRealIds)
+		{
+			return array();
+		}
+
+		$result = array();
+		foreach($folders as $folder)
+		{
+			if(empty($folder) || !empty($folder['isSymlinkDirectory']))
+			{
+				continue;
+			}
+			$parentId = $folder['extra']['sectionId'];
+			// the walk is bounded: the parents of the tree are taken from rows, not trusted to end
+			for($step = 0; $parentId !== null && $step < 1000; $step++)
+			{
+				if(isset($newLinkRealIds[$parentId]))
+				{
+					$result[$folder['id']] = true;
+					break;
+				}
+				$parentId = $parentIdById[$parentId] ?? null;
+			}
+		}
+
+		return $result;
+	}
+
 	protected function getSnapshotFromLinks(array $folderLinks, $version)
 	{
 		$response = array();
@@ -382,7 +493,7 @@ class DiskStorage extends AbstractStorage
 				'UPDATE_TIME' => DateTime::createFromTimestamp($this->convertFromExternalVersion($link['originalTimestamp'])),
 				'SYNC_UPDATE_TIME' => DateTime::createFromTimestamp($this->convertFromExternalVersion($link['version'])),
 				'CREATED_BY' => $link['createdBy'],
-				'UPDATED_BY' => $link['updatedBy'],
+				'UPDATED_BY' => $link['modifiedBy'],
 			));
 
 			$filter = array(
@@ -435,7 +546,9 @@ class DiskStorage extends AbstractStorage
 			'filter' => array(
 				'STORAGE_ID' => $this->storage->getId(),
 				'>=CREATE_TIME' => DateTime::createFromTimestamp($version),
+				'=' . self::LIVE_OBJECT_REFERENCE . '.ID' => null,
 			),
+			'runtime' => array($this->makeLiveObjectReference()),
 		));
 
 		while($row = $q->fetch())
@@ -457,6 +570,24 @@ class DiskStorage extends AbstractStorage
 		return $deletedItems;
 	}
 
+
+	/**
+	 * The object of a row of the deletion log that is alive in the storage of the row now: it was deleted and
+	 * brought back. Telling the client of that deletion would make it remove a live object. An object of
+	 * another storage (inside a link) may be told deleted because the user lost the access to it: it is kept.
+	 */
+	protected function makeLiveObjectReference(): ReferenceField
+	{
+		return new ReferenceField(
+			self::LIVE_OBJECT_REFERENCE,
+			ObjectTable::class,
+			Join::on('this.OBJECT_ID', 'ref.ID')
+				->whereColumn('this.STORAGE_ID', 'ref.STORAGE_ID')
+				->where('ref.DELETED_TYPE', ObjectTable::DELETED_TYPE_NONE)
+			,
+			array('join_type' => Join::TYPE_LEFT),
+		);
+	}
 
 	/**
 	 * @param array $items
@@ -512,7 +643,7 @@ class DiskStorage extends AbstractStorage
 	 */
 	public function getDirectory($id, array $extra, $skipCheckId = true)
 	{
-		if(!$skipCheckId && $this->generateId(array('ID' => $extra['id'], 'FILE' => true)) != $id)
+		if(!$skipCheckId && $this->generateId(array('ID' => $extra['id'], 'FILE' => false)) != $id)
 		{
 			return false;
 		}
@@ -1045,7 +1176,7 @@ class DiskStorage extends AbstractStorage
 
 			// The bytes are still in the temporary file of the upload, so the format is judged here
 			// and the mark left in $options keeps the write node away from the stored content.
-			$writeOptions = array();
+			$writeOptions = $this->buildContentWriteOptions($data, $file);
 			$formatPolicyError = File::findFormatPolicyErrorForUpload(
 				$uploadedFile,
 				$file->getName(),
@@ -1082,11 +1213,17 @@ class DiskStorage extends AbstractStorage
 				$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " getFileArray", 1115541)));
 				return false;
 			}
-			if(!empty($data['originalTimestamp']))
+			$updateTime = $this->resolveUpdateTime($file, $data['originalTimestamp'] ?? null);
+			if($updateTime)
 			{
-				$fileArray['UPDATE_TIME'] = DateTime::createFromTimestamp($this->convertFromExternalVersion($data['originalTimestamp']));
+				$fileArray['UPDATE_TIME'] = $updateTime;
 			}
-			if($file->addVersion($fileArray, $this->getUser()->getId(), false, $writeOptions))
+			if($file->addVersion(
+				$fileArray,
+				$this->getUser()->getId(),
+				!empty($writeOptions[File::DISABLE_VERSION_JOIN_OPTION]),
+				$writeOptions,
+			))
 			{
 				$file->changeEtag($tmpFile->getToken());
 				$this->loadTree();
@@ -1096,8 +1233,14 @@ class DiskStorage extends AbstractStorage
 
 				return $response;
 			}
+			elseif($file->getErrorByCode($file::ERROR_EXCLUSIVE_LOCK) && !($data['forkOnLock'] ?? true))
+			{
+				\CFile::delete($fileId);
+			}
 			elseif($file->getErrorByCode($file::ERROR_EXCLUSIVE_LOCK))
 			{
+				// The fork is a new file: the base of the save does not apply to it.
+				unset($writeOptions[File::EXPECTED_BASE_FILE_ID_OPTION]);
 				$forkedFile = $this->processWithLockedFile($file, $fileArray, $fileId, $writeOptions);
 				if($forkedFile)
 				{
@@ -1123,11 +1266,13 @@ class DiskStorage extends AbstractStorage
 				return false;
 			}
 			$fileArray['name'] = $file->getName();
-			if(!empty($data['originalTimestamp']))
+			$updateTime = $this->resolveUpdateTime($file, $data['originalTimestamp'] ?? null);
+			if($updateTime)
 			{
-				$fileArray['UPDATE_TIME'] = DateTime::createFromTimestamp($this->convertFromExternalVersion($data['originalTimestamp']));
+				$fileArray['UPDATE_TIME'] = $updateTime;
 			}
-			if($file->uploadVersion($fileArray, $this->getUser()->getId()))
+			$writeOptions = $this->buildContentWriteOptions($data, $file);
+			if($file->uploadVersion($fileArray, $this->getUser()->getId(), $writeOptions))
 			{
 				$file->changeEtag($tmpFile->getToken());
 				$this->loadTree();
@@ -1138,7 +1283,7 @@ class DiskStorage extends AbstractStorage
 				return $response;
 
 			}
-			elseif($file->getErrorByCode($file::ERROR_EXCLUSIVE_LOCK))
+			elseif($file->getErrorByCode($file::ERROR_EXCLUSIVE_LOCK) && ($data['forkOnLock'] ?? true))
 			{
 				$forkedFile = $this->processWithLockedFile($file, $fileArray);
 				if($forkedFile)
@@ -1157,6 +1302,343 @@ class DiskStorage extends AbstractStorage
 		$this->errorCollection->add($file->getErrors());
 
 		return false;
+	}
+
+	/**
+	 * Tells whether the content of the file was changed after the given version of the client. The head
+	 * version is created by the server when the content is written, while the version of the client is
+	 * the time of synchronization it got: lock, unlock, rename and move move the latter on, not the head.
+	 * A file whose head version is unknown or does not hold its current content is taken as changed.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @param string $version The version the client sent.
+	 * @return bool
+	 */
+	public function isContentChangedAfter(array $file, $version)
+	{
+		$model = empty($file['extra']['id']) ? null : $this->loadFileToUpdate((int)$file['extra']['id']);
+		// The time of the content is told only to who may read it: to another the version alone decides.
+		if(!$model || !$model->canRead($this->storage->getSecurityContext($this->userId)))
+		{
+			return true;
+		}
+
+		$headVersion = $model->getLastVersion();
+		if(!$headVersion || (int)$headVersion->getFileId() !== (int)$model->getFileId())
+		{
+			return true;
+		}
+
+		$clientTime = $this->convertFromExternalVersion((string)$version);
+		if(!is_numeric($clientTime))
+		{
+			return true;
+		}
+
+		$headTime = $headVersion->getCreateTime()->getTimestamp();
+		if($headTime === (int)$clientTime)
+		{
+			// The head version is stamped right after the time of synchronization and may fall into the
+			// second of the version the client got: only a write of the client itself is taken as seen.
+			// A joined version keeps its first author; the last write in it is of who updated the file.
+			$writerId = (int)$headVersion->getObjectUpdatedBy() ?: (int)$headVersion->getCreatedBy();
+
+			return $writerId !== (int)$this->getUser()->getId();
+		}
+
+		return $headTime > (int)$clientTime;
+	}
+
+	/**
+	 * Tells whether the upload carries the very content the file already holds.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @param TmpFile $tmpFile The upload.
+	 * @return bool
+	 */
+	public function isUploadSameAsContent(array $file, TmpFile $tmpFile)
+	{
+		$model = empty($file['extra']['id']) ? null : $this->loadFileToUpdate((int)$file['extra']['id']);
+		if(!$model || !$model->canUpdate($this->storage->getSecurityContext($this->userId)))
+		{
+			return false;
+		}
+		// The upload is compared with the content of the card the save was judged by, not with a later one.
+		if((int)$model->getFileId() !== (int)($file['revision'] ?? 0))
+		{
+			return false;
+		}
+
+		return $this->makeUploadContentComparator()->isSame($model, $tmpFile);
+	}
+
+	/**
+	 * Finishes a save of the content the file already holds: no version is written, but the lock of the
+	 * user is released as a save releases it. Returns the card of the file.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @return array
+	 */
+	public function completeSameContentSave(array $file)
+	{
+		$model = empty($file['extra']['id']) ? null : $this->loadFileToUpdate((int)$file['extra']['id']);
+		if(!$model || !Configuration::isEnabledObjectLock() || !Configuration::shouldAutoUnlockObjectOnSave())
+		{
+			return $file;
+		}
+
+		$userId = (int)$this->getUser()->getId();
+		$lock = $model->getLock();
+		if(!$lock || !$lock->canUnlock($userId) || !$model->unlock($userId))
+		{
+			return $file;
+		}
+
+		$card = $this->getFile(null, array('id' => $model->getId()), true);
+
+		// A content written in between is not the one the client holds: the client keeps its own card.
+		return $card && (int)$card['revision'] === (int)$file['revision'] ? $card : $file;
+	}
+
+	/**
+	 * Tells whether another user holds an exclusive lock of the file, so a write of the user does not land.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @return bool
+	 */
+	public function isLockedByAnother(array $file)
+	{
+		if(!Configuration::isEnabledObjectLock() || empty($file['extra']['id']))
+		{
+			return false;
+		}
+
+		$model = $this->loadFileToUpdate((int)$file['extra']['id']);
+		$lock = $model ? $model->getLock() : null;
+
+		return $lock && $lock->isExclusive() && !$lock->canUnlock((int)$this->getUser()->getId());
+	}
+
+	protected function makeUploadContentComparator(): UploadContentComparator
+	{
+		return new UploadContentComparator();
+	}
+
+	/**
+	 * Tells whether a real conflict of a save may be settled by a new version of the file instead of a copy:
+	 * the head version holds the content of the card and survives the write in the history.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @return bool
+	 */
+	public function canWriteConflictVersion(array $file): bool
+	{
+		return $this->findHeadToOverwrite($file) !== null;
+	}
+
+	/**
+	 * The mark of the version a real conflict is settled by: it overwrites the head version of the card.
+	 * Null if the conflict may not be settled so.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @param string $clientVersion The version the client based its save on.
+	 * @param string|null $deviceName The device the client runs on, if it tells it.
+	 * @return SyncConflictMark|null
+	 */
+	public function buildSyncConflictMark(array $file, string $clientVersion, ?string $deviceName): ?SyncConflictMark
+	{
+		$head = $this->findHeadToOverwrite($file);
+		if(!$head)
+		{
+			return null;
+		}
+
+		return new SyncConflictMark(
+			(int)$head->getId(),
+			(int)($head->getObjectUpdatedBy() ?: $head->getCreatedBy()),
+			$clientVersion,
+			$deviceName,
+		);
+	}
+
+	/**
+	 * Finishes a save written as a conflict version: tells the author of the overwritten version of it and
+	 * returns the conflict as the answer tells it to the client, or an empty array if the head is not that write.
+	 *
+	 * @param array $file The file as the backend formats it after the write.
+	 * @return array
+	 */
+	public function completeConflictVersionSave(array $file): array
+	{
+		$model = empty($file['extra']['id']) ? null : $this->loadFileToUpdate((int)$file['extra']['id']);
+		$head = $model?->getLastVersion();
+		$mark = $head?->getSyncConflictMark();
+		if(!$mark || (int)$head->getFileId() !== (int)($file['revision'] ?? 0))
+		{
+			return array();
+		}
+
+		try
+		{
+			(new OverwrittenVersionNotifier())->notify($model, $head, (int)$this->getUser()->getId());
+		}
+		catch(\Throwable $exception)
+		{
+			try
+			{
+				LoggerFactory::create('sync_conflict')->error(
+					'Sync conflict notification failed: {message}',
+					['message' => $exception->getMessage()],
+				);
+			}
+			catch(\Throwable)
+			{
+				// Logging must not change the answer of the save.
+			}
+		}
+
+		$overwritten = Version::loadById($mark->overwrittenVersionId);
+		$overwrittenAt = $overwritten?->getCreateTime();
+
+		return array(
+			'overwrittenVersionId' => (string)$mark->overwrittenVersionId,
+			'overwrittenBy' => (string)$mark->overwrittenById,
+			'overwrittenAt' => $overwrittenAt ? (string)$this->generateTimestamp($overwrittenAt->getTimestamp()) : '',
+		);
+	}
+
+	/**
+	 * Remembers that the client is about to upload its change of a real conflict as a copy of the file.
+	 * Nothing is remembered while conflict versions are off: the copy is then the usual outcome.
+	 *
+	 * @param array $file The file as the backend formats it.
+	 * @return void
+	 */
+	public function expectConflictCopy(array $file): void
+	{
+		if(empty($file['extra']['id']) || !$this->makeSyncConflictVersionPolicy()->isEnabled())
+		{
+			return;
+		}
+
+		$model = $this->loadFileToUpdate((int)$file['extra']['id']);
+		if($model)
+		{
+			(new ConflictCopyLinker())->expect($model, (int)$this->getUser()->getId());
+		}
+	}
+
+	/**
+	 * Links a new file to the original it is the expected conflict copy of and tells the authors of the original.
+	 *
+	 * @param array $file The new file as the backend formats it.
+	 * @return void
+	 */
+	public function linkConflictCopy(array $file): void
+	{
+		if(empty($file['extra']['id']) || !$this->makeSyncConflictVersionPolicy()->isEnabled())
+		{
+			return;
+		}
+
+		$copy = $this->loadFileToUpdate((int)$file['extra']['id']);
+		if(!$copy)
+		{
+			return;
+		}
+
+		$userId = (int)$this->getUser()->getId();
+		$original = (new ConflictCopyLinker())->linkIfExpected($copy, $userId);
+		if($original)
+		{
+			(new ConflictCopyNotifier())->notify($original, $copy, $userId);
+		}
+	}
+
+	protected function makeSyncConflictVersionPolicy(): SyncConflictVersionPolicy
+	{
+		return new SyncConflictVersionPolicy();
+	}
+
+	/**
+	 * The head version a conflict version would overwrite: it must hold the content of the card, or that content
+	 * would not stay in the history, and the policy must keep it there long enough.
+	 */
+	private function findHeadToOverwrite(array $file): ?Version
+	{
+		$model = empty($file['extra']['id']) ? null : $this->loadFileToUpdate((int)$file['extra']['id']);
+		if(!$model || !$model->canUpdate($this->storage->getSecurityContext($this->userId)))
+		{
+			return null;
+		}
+
+		$head = $model->getLastVersion();
+		if(
+			!$head
+			|| (int)$head->getFileId() !== (int)$model->getFileId()
+			|| (int)$model->getFileId() !== (int)($file['revision'] ?? 0)
+		)
+		{
+			return null;
+		}
+
+		return $this->makeSyncConflictVersionPolicy()->canKeepOverwrittenVersion($head) ? $head : null;
+	}
+
+	/**
+	 * The options of the write of a new version: the content the client based its save on, if given.
+	 * A version is of who uploaded it: the write does not join a head version of another author, which would
+	 * keep that author (a file without history joins any write, and the window of joining looks only at who
+	 * updated the file last, a rename or a lock included).
+	 */
+	private function buildContentWriteOptions(array $data, File $file): array
+	{
+		$options = array();
+		if(!empty($data['expectedBaseFileId']))
+		{
+			$options[File::EXPECTED_BASE_FILE_ID_OPTION] = (int)$data['expectedBaseFileId'];
+		}
+		if(!empty($data['disableVersionJoin']) || $this->isHeadVersionOfAnotherAuthor($file))
+		{
+			$options[File::DISABLE_VERSION_JOIN_OPTION] = true;
+		}
+		if(($data['syncConflictMark'] ?? null) instanceof SyncConflictMark)
+		{
+			$options[File::SYNC_CONFLICT_MARK_OPTION] = $data['syncConflictMark'];
+			$options[File::DISABLE_VERSION_JOIN_OPTION] = true;
+		}
+
+		return $options;
+	}
+
+	private function isHeadVersionOfAnotherAuthor(File $file): bool
+	{
+		$headVersion = $file->getLastVersion();
+
+		return $headVersion && (int)$headVersion->getCreatedBy() !== (int)$this->getUser()->getId();
+	}
+
+	/**
+	 * The time of the change the client tells (the time of its local file) as the time of the update of the
+	 * file: not older than the time the file has, so a new version does not look older, and not later than now,
+	 * so a clock of the client in the future is not kept.
+	 *
+	 * @param File $file The file the version is written to.
+	 * @param mixed $originalTimestamp The time the client sent, in the external format.
+	 * @return DateTime|null Null if the client sent none: the time of the write is taken.
+	 */
+	private function resolveUpdateTime(File $file, $originalTimestamp): ?DateTime
+	{
+		if(empty($originalTimestamp))
+		{
+			return null;
+		}
+
+		$clientTime = (int)$this->convertFromExternalVersion($originalTimestamp);
+		$currentTime = $file->getUpdateTime() ? $file->getUpdateTime()->getTimestamp() : 0;
+
+		// A time of the file already in the future (kept before) is not moved back either.
+		return DateTime::createFromTimestamp(min(max($clientTime, $currentTime), max(time(), $currentTime)));
 	}
 
 	/**
@@ -1385,6 +1867,114 @@ class DiskStorage extends AbstractStorage
 		return BaseObject::isUniqueName($name, $targetDirectoryId, $excludeId, $opponentId);
 	}
 
+	/**
+	 * Finds a live object of the folder whose name differs from the given one only by trailing dots and spaces
+	 * (and by what the key of a name ignores: case, Unicode form). Windows drops them, so the two names are one
+	 * path there and removing one of them on a Windows computer removes the other.
+	 *
+	 * @param string $name The name to be taken.
+	 * @param int $folderId The folder (a link is taken for its real folder).
+	 * @param int|null $excludeId The object being renamed or moved.
+	 * @return int|null Id of the rival.
+	 */
+	public function findWindowsNameTwinId(string $name, int $folderId, ?int $excludeId = null): ?int
+	{
+		$windowsName = rtrim($name, '. ');
+		if($windowsName === '' || $folderId <= 0)
+		{
+			return null;
+		}
+
+		$folder = Folder::loadById($folderId);
+		if($folder && $folder->isLink())
+		{
+			$folderId = (int)$folder->getRealObjectId();
+		}
+
+		$windowsKey = ObjectNameKey::of($windowsName);
+		$ownKey = ObjectNameKey::of($name);
+		// Candidates by the indexed key of a name: the name itself and its Windows form with a short tail of
+		// dots and spaces. Rows stored before the key appeared are taken by the prefix of the name.
+		$keys = array($ownKey => true);
+		foreach($this->buildTrailingTails(self::WINDOWS_TWIN_TAIL_LENGTH) as $tail)
+		{
+			$keys[ObjectNameKey::of($windowsName . $tail)] = true;
+		}
+		$query = ObjectTable::query()
+			->setSelect(array('ID', 'NAME'))
+			->where('PARENT_ID', $folderId)
+			->where('DELETED_TYPE', ObjectTable::DELETED_TYPE_NONE)
+			->where(
+				Query::filter()
+					->logic('or')
+					->whereIn('NAME_KEY', array_keys($keys))
+					->where(
+						Query::filter()
+							->whereNull('NAME_KEY')
+							->whereLike('NAME', addcslashes($windowsName, '\\%_') . '%')
+					)
+			)
+		;
+		$twinId = null;
+		foreach($query->exec() as $row)
+		{
+			if($excludeId && (int)$row['ID'] === $excludeId)
+			{
+				continue;
+			}
+			$rivalName = (string)$row['NAME'];
+			if(ObjectNameKey::of($rivalName) === $ownKey)
+			{
+				// The name itself is taken (a pair made elsewhere): the ordinary check of a busy name answers.
+				return null;
+			}
+			if($twinId === null && ObjectNameKey::of(rtrim($rivalName, '. ')) === $windowsKey)
+			{
+				$twinId = (int)$row['ID'];
+			}
+		}
+
+		return $twinId;
+	}
+
+	public function canReadObject(int $objectId): bool
+	{
+		$object = BaseObject::loadById($objectId);
+
+		return $object !== null && $object->canRead($this->storage->getSecurityContext($this->userId));
+	}
+
+	public function canAddToFolder(int $folderId): bool
+	{
+		$folder = Folder::loadById($folderId);
+
+		return $folder !== null && $folder->canAdd($this->storage->getSecurityContext($this->userId));
+	}
+
+	/**
+	 * The tails of dots and spaces no longer than the given length, the empty one included.
+	 *
+	 * @return string[]
+	 */
+	private function buildTrailingTails(int $maxLength): array
+	{
+		$tails = array('');
+		$level = array('');
+		for($length = 1; $length <= $maxLength; $length++)
+		{
+			$next = array();
+			foreach($level as $tail)
+			{
+				$next[] = $tail . '.';
+				$next[] = $tail . ' ';
+			}
+			array_push($tails, ...$next);
+			$level = $next;
+		}
+
+		return $tails;
+	}
+
 	public function isCorrectName($name, &$msg)
 	{
 		if(BaseObject::isValidValueForField('NAME', $name))
@@ -1468,11 +2058,12 @@ class DiskStorage extends AbstractStorage
 			return false;
 		}
 
+		$fileId = $file['extra']['id'];
 		/** @var File $file */
-		$file = File::loadById($file['extra']['id']);
+		$file = File::loadById($fileId);
 		if(!$file)
 		{
-			$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " by id {$file['extra']['id']}", 181606)));
+			$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " by id {$fileId}", 181606)));
 			return false;
 		}
 
@@ -1484,7 +2075,7 @@ class DiskStorage extends AbstractStorage
 		if(!$file->lock($this->getUser()->getId()))
 		{
 			$this->errorCollection[] = new Error(
-				"Could not " . __METHOD__ . " by id {$file['extra']['id']}",
+				"Could not " . __METHOD__ . " by id {$fileId}",
 				181552
 			);
 			$this->errorCollection->add($file->getErrors());
@@ -1507,11 +2098,12 @@ class DiskStorage extends AbstractStorage
 			return false;
 		}
 
+		$fileId = $file['extra']['id'];
 		/** @var File $file */
-		$file = File::loadById($file['extra']['id']);
+		$file = File::loadById($fileId);
 		if(!$file)
 		{
-			$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " by id {$file['extra']['id']}", 181696)));
+			$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " by id {$fileId}", 181696)));
 			return false;
 		}
 
@@ -1523,7 +2115,7 @@ class DiskStorage extends AbstractStorage
 		if(!$file->unlock($this->getUser()->getId()))
 		{
 			$this->errorCollection[] = new Error(
-				"Could not " . __METHOD__ . " by id {$file['extra']['id']}",
+				"Could not " . __METHOD__ . " by id {$fileId}",
 				181558
 			);
 			$this->errorCollection->add($file->getErrors());

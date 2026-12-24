@@ -262,7 +262,7 @@ class Manager
 	public function getAllTabIDs($includeUnavailable = false)
 	{
 		return array_filter(array_keys($this->tabList), function ($tabId) use ($includeUnavailable) {
-			return $this->getTabInstance($tabId)->isAvailable() || $includeUnavailable;
+			return $includeUnavailable || $this->getTabInstance($tabId)->isAvailable();
 		});
 	}
 

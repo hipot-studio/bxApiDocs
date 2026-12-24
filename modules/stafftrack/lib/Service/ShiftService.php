@@ -13,17 +13,17 @@ class ShiftService
 {
 	private static array $instances = [];
 
-	public static function getInstance(int $userId)
+	public static function getInstance(int $userId): self
 	{
 		if (!isset(self::$instances[$userId]))
 		{
-			self::$instances[$userId] = new self($userId);
+			self::$instances[$userId] = new self();
 		}
 
 		return self::$instances[$userId];
 	}
 
-	private function __construct(int $userId)
+	private function __construct()
 	{
 	}
 

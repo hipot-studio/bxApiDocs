@@ -45,6 +45,7 @@ class PresenceIndexCache
 	 * The classes the entry keeps objects of, with their properties and types as {@see VERSION} knows them. An entry
 	 * kept before a property was added comes back without it, and reading it throws: a change here takes a new version.
 	 */
+	// @phpstan-ignore classConstant.unused (PresenceIndexCacheTest reads it by reflection)
 	private const KEPT_CLASS_PROPERTIES = [
 		PresenceIndexRow::class => [
 			'userId' => 'int',
@@ -93,7 +94,8 @@ class PresenceIndexCache
 
 		$isOfTheRequest = is_array($entry)
 			&& ($entry['key'] ?? null) === self::keyOf($viewerId, $localDate, $dateKind, $entities)
-			&& is_int($entry['builtAt'] ?? null)
+			&& isset($entry['builtAt'])
+			&& is_int($entry['builtAt'])
 			&& self::isFresh($entry['builtAt'], $now)
 		;
 
@@ -188,7 +190,10 @@ class PresenceIndexCache
 			sort($recursiveDepartmentIds);
 			$isOverTheParse = count($entities) > SelectorEntityNormalizer::MAX_SELECTOR_ENTITIES;
 
-			$selector = md5(json_encode([$isOverTheParse, $userIds, $flatDepartmentIds, $recursiveDepartmentIds]));
+			$selector = md5(json_encode(
+				[$isOverTheParse, $userIds, $flatDepartmentIds, $recursiveDepartmentIds],
+				JSON_THROW_ON_ERROR,
+			));
 		}
 
 		return implode('|', [self::VERSION, $viewerId, $localDate, $dateKind, $selector]);

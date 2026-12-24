@@ -46,19 +46,67 @@ final class TemplateBlockDefinition
 		}
 		self::validatePorts($contract['ControlInputs'], 'i', 'Targets', $purpose, $data['Id']);
 		self::validatePorts($contract['ControlOutputs'], 'o', 'Sources', $purpose, $data['Id']);
-		self::validateFields($contract['Inputs'], 'In', $purpose);
-		self::validateFields($contract['Outputs'], 'Out', $purpose);
+		self::validateFields($contract['Inputs'], 'In');
+		self::validateFields($contract['Outputs'], 'Out');
 		foreach ($contract['ControlInputs'] as $port)
 		{
 			self::validateInputPort($contract, $port['Id'], $data['Id']);
+		}
+
+		foreach ($contract['ControlOutputs'] as $port)
+		{
+			self::validateOutputPort($contract, $port['Id'], $data['Id'], $purpose);
 		}
 
 		if ($purpose !== null && $purpose !== 'transition')
 		{
 			self::validateEndpoints($data);
 		}
+		if ($purpose === 'publication')
+		{
+			foreach (self::exitConflicts($contract) as $conflict)
+			{
+				throw self::endpointException(Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_CONTROL_EXIT_SHARED'),
+					'Sources', $data['Id'], $conflict['portIds'][1], $conflict['endpoint']);
+			}
+		}
 
 		return new self($data);
+	}
+
+	/**
+	 * Lists inner exits that lead to more than one block output: materialization maps an exit to one output only.
+	 *
+	 * @param array $contract Definition contract.
+	 * @return list<array{endpoint: string, portIds: list<string>}> Conflicts in contract order.
+	 */
+	public static function exitConflicts(array $contract): array
+	{
+		$owners = [];
+		foreach ($contract['ControlOutputs'] ?? [] as $port)
+		{
+			if (!is_array($port) || !is_string($port['Id'] ?? null) || !is_array($port['Sources'] ?? null))
+			{
+				continue;
+			}
+			foreach ($port['Sources'] as $endpoint)
+			{
+				if (is_string($endpoint) && !in_array($port['Id'], $owners[$endpoint] ?? [], true))
+				{
+					$owners[$endpoint][] = $port['Id'];
+				}
+			}
+		}
+		$conflicts = [];
+		foreach ($owners as $endpoint => $portIds)
+		{
+			if (count($portIds) > 1)
+			{
+				$conflicts[] = ['endpoint' => (string)$endpoint, 'portIds' => $portIds];
+			}
+		}
+
+		return $conflicts;
 	}
 
 	public function getId(): string
@@ -183,6 +231,99 @@ final class TemplateBlockDefinition
 		};
 	}
 
+	/** Validates effective output sources without changing the authoring rule shape. */
+	public static function validateOutputPort(
+		array $contract,
+		string $portId,
+		string $definitionId = '',
+		?string $purpose = null,
+	): array
+	{
+		$port = null;
+		foreach ($contract['ControlOutputs'] ?? [] as $candidate)
+		{
+			if (is_array($candidate) && ($candidate['Id'] ?? null) === $portId)
+			{
+				$port = $candidate;
+
+				break;
+			}
+		}
+		if ($port === null)
+		{
+			throw self::outputRuleException('Unknown template block output port', $definitionId, $portId);
+		}
+		$explicit = array_key_exists('Outputs', $port);
+		$fields = $explicit ? $port['Outputs'] : ($contract['Outputs'] ?? []);
+		if (!is_array($fields))
+		{
+			throw self::outputRuleException('Template block output rule must be a map', $definitionId, $portId);
+		}
+		foreach ($fields as $id => $settings)
+		{
+			if (!is_string($id) || !is_array($contract['Outputs'][$id] ?? null))
+			{
+				throw self::outputRuleException('Unknown template block output field',
+					$definitionId, $portId, (string)$id);
+			}
+			if (!is_array($settings) || ($explicit && array_diff(array_keys($settings), ['Source']) !== []))
+			{
+				throw self::outputRuleException('Invalid template block output settings', $definitionId, $portId, $id);
+			}
+			$missing = !array_key_exists('Source', $settings) || $settings['Source'] === '';
+			if ($missing && in_array($purpose, ['structuralDraft', 'transition'], true))
+			{
+				continue;
+			}
+			if ($missing || !is_string($settings['Source']) || preg_match(\CBPActivity::ValuePattern, $settings['Source']) !== 1)
+			{
+				throw self::outputRuleException('Template block output must have a field expression',
+					$definitionId, $portId, $id, 'Source');
+			}
+		}
+
+		return $port;
+	}
+
+	private static function outputRuleException(
+		string $message,
+		string $definitionId,
+		string $portId,
+		string $fieldId = '',
+		string $parameter = '',
+	): ArgumentException
+	{
+		return new class($message, $definitionId, $portId, $fieldId, $parameter) extends ArgumentException {
+			private readonly array $issue;
+
+			public function __construct(
+				string $message,
+				string $definitionId,
+				string $portId,
+				string $fieldId,
+				string $parameter,
+			)
+			{
+				parent::__construct($message, 'Outputs');
+				$this->issue = [
+					'code' => 'TemplateBlockOutputRule',
+					'message' => $message,
+					'parameter' => 'ControlOutputs.' . $portId . '.Outputs'
+						. ($fieldId === '' ? '' : '.' . $fieldId)
+						. ($parameter === '' ? '' : '.' . $parameter),
+					'definitionId' => $definitionId,
+					'portId' => $portId,
+					'fieldId' => $fieldId,
+				];
+			}
+
+			public function getErrors(): array
+			{
+				return [$this->issue];
+			}
+		};
+	}
+
 	public static function nextOutputId(array $contract): string
 	{
 		return self::nextId($contract['Outputs'] ?? [], 'Out');
@@ -264,7 +405,13 @@ final class TemplateBlockDefinition
 			$ids[$port['Id']] = true;
 			if (($port[$endsKey] === [] && !in_array($purpose, ['structuralDraft', 'transition'], true)) || !array_is_list($port[$endsKey]))
 			{
-				throw self::endpointException(Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_CONTROL_ENDPOINTS_REQUIRED'),
+				$messageKey = 'BIZPROC_TEMPLATE_BLOCK_CONTROL_ENDPOINTS_REQUIRED';
+				if ($port[$endsKey] === [])
+				{
+					$messageKey = $prefix === 'i' ? 'BIZPROC_TEMPLATE_BLOCK_CONTROL_INPUT_TARGET_REQUIRED'
+						: 'BIZPROC_TEMPLATE_BLOCK_CONTROL_OUTPUT_SOURCE_REQUIRED';
+				}
+				throw self::endpointException(Loc::getMessage($messageKey),
 					$endsKey, $definitionId, $port['Id']);
 			}
 			foreach ($port[$endsKey] as $end)
@@ -334,17 +481,24 @@ final class TemplateBlockDefinition
 	}
 
 	private static function endpointException(
-		string $message, string $parameter, string $definitionId, string $portId,
+		string $message, string $parameter, string $definitionId, string $portId, string $endpoint = '',
 	): ArgumentException
 	{
-		return new class($message, $parameter, $definitionId, $portId) extends ArgumentException {
+		return new class($message, $parameter, $definitionId, $portId, $endpoint) extends ArgumentException {
 			private readonly array $issue;
 
-			public function __construct(string $message, string $parameter, string $definitionId, string $portId)
+			public function __construct(
+				string $message,
+				string $parameter,
+				string $definitionId,
+				string $portId,
+				string $endpoint,
+			)
 			{
 				parent::__construct($message, $parameter);
 				$this->issue = ['code' => 'TemplateBlockEndpoint', 'message' => $message,
-					'parameter' => $parameter, 'definitionId' => $definitionId, 'portId' => $portId];
+					'parameter' => $parameter, 'definitionId' => $definitionId, 'portId' => $portId]
+					+ ($endpoint === '' ? [] : ['endpoint' => $endpoint]);
 			}
 
 			public function getErrors(): array
@@ -354,7 +508,7 @@ final class TemplateBlockDefinition
 		};
 	}
 
-	private static function validateFields(array $fields, string $prefix, ?string $purpose): void
+	private static function validateFields(array $fields, string $prefix): void
 	{
 		foreach ($fields as $id => $field)
 		{
@@ -364,18 +518,6 @@ final class TemplateBlockDefinition
 			}
 			self::requireString($field, 'Name');
 			self::requireString($field, 'Type', false);
-			if ($prefix === 'Out')
-			{
-				if ($purpose === 'transition')
-				{
-					continue;
-				}
-				self::requireString($field, 'Source', false);
-				if (preg_match(\CBPActivity::ValuePattern, $field['Source']) !== 1)
-				{
-					throw new ArgumentException('Template block output must have a field expression', 'Source');
-				}
-			}
 		}
 	}
 

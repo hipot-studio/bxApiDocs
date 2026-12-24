@@ -195,6 +195,11 @@ class GeoProvider
 			$format = $this->buildAddressFormat(self::SHORT_TEMPLATE, $addressLineTemplate);
 		}
 
+		if ($format === null)
+		{
+			return $result->addError(new Error('Address format not found'));
+		}
+
 		$addressString = $this->convertAddressToString($address, $format);
 
 		$result->setData([
@@ -206,7 +211,7 @@ class GeoProvider
 		return $result;
 	}
 
-	private function findLocation(): ?Location
+	protected function findLocation(): ?Location
 	{
 		$language = $this->getLanguage();
 
@@ -216,7 +221,8 @@ class GeoProvider
 			return null;
 		}
 
-		return $source->makeRepository()?->findByCoords(
+		// @phpstan-ignore method.notFound (the repositories of both sources, OSM and Google, implement IFindByCoords)
+		return $source->makeRepository()->findByCoords(
 			$this->latitude,
 			$this->longitude,
 			self::ADDRESS_ZOOM,
@@ -224,14 +230,16 @@ class GeoProvider
 		);
 	}
 
-	/**
-	 * @return Format
-	 */
-	private function buildAddressFormat(string $template, string $addressLineTemplate): Format
+	private function buildAddressFormat(string $template, string $addressLineTemplate): ?Format
 	{
 		$language = $this->getLanguage();
 
 		$format = FormatService::getInstance()->findDefault($language);
+		if (!$format instanceof Format)
+		{
+			return null;
+		}
+
 		$format->setTemplateCollection(new TemplateCollection([
 			new Template(TemplateType::DEFAULT, $template),
 			new Template(TemplateType::ADDRESS_LINE_1, $addressLineTemplate),

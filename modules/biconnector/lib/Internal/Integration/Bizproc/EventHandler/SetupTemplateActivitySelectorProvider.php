@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace Bitrix\BIConnector\Internal\Integration\Bizproc\EventHandler;
 
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\UI\EntitySelector\DigestPeriodProvider;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\EntitySelector\SelectorConfiguration;
-use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventResult;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
 /**
@@ -34,7 +33,7 @@ final class SetupTemplateActivitySelectorProvider
 
 	public static function onProvideSelectors(Event $event): EventResult
 	{
-		if (!Loader::includeModule('bizproc') || !self::isDigestScenarioEnabled())
+		if (!Feature::isBiDashboardAgentEnabled())
 		{
 			return new EventResult(EventResult::ERROR);
 		}
@@ -58,15 +57,6 @@ final class SetupTemplateActivitySelectorProvider
 				),
 			],
 		]);
-	}
-
-	/**
-	 * The same option gates both digest activities: without it the BI selectors would show up in the
-	 * wizard of every system agent, including the ones the digest has nothing to do with.
-	 */
-	private static function isDigestScenarioEnabled(): bool
-	{
-		return Option::get('bizproc', 'bitrix_ai_bi_dashboard_available', 'N') === 'Y';
 	}
 
 	/**

@@ -8,6 +8,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Attribute\Quota;
 use Bitrix\BIConnector\Infrastructure\Rest\Controller\AbstractBuilderController;
 use Bitrix\BIConnector\Infrastructure\Rest\Dto\Builder\ChartDto;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Chart\GetChartDataRequest;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\ChatChartData;
 use Bitrix\BIConnector\Internal\Operation\Builder\Chart\GetChartDataOperation;
 use Bitrix\BIConnector\Internal\Operation\Builder\Chart\GetChartDataQuery;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\AppliedFiltersShape;
@@ -64,7 +65,13 @@ final class Data extends AbstractBuilderController
 			$actor,
 		);
 
-		return new ArrayResponse($this->answer($result, $request->dashboardId));
+		$data = $this->answer($result, $request->dashboardId);
+		if ($actor->privateChatRead)
+		{
+			$data = ChatChartData::omitUnstableRows($data);
+		}
+
+		return new ArrayResponse($data);
 	}
 
 	/**

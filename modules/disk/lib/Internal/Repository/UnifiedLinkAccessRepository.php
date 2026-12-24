@@ -256,10 +256,16 @@ class UnifiedLinkAccessRepository
 			if ($parentId > 0) { $candidateIds[$parentId] = $parentId; }
 		}
 		$orderedCandidateIds = DocumentStateRepository::orderObjectIdsTopologically($candidateIds, $discoveredRows);
-		$live = [];
-		foreach (DocumentStateRepository::lockObjectsForShare($orderedCandidateIds, ['ID', 'DELETED_TYPE']) as $row)
+		$lockedStorageIds = [];
+		foreach (
+			DocumentStateRepository::lockObjectsForShare($orderedCandidateIds, ['ID', 'DELETED_TYPE', 'STORAGE_ID'])
+			as $row
+		)
 		{
-			if ((int)$row['DELETED_TYPE'] === ObjectTable::DELETED_TYPE_NONE) { $live[(int)$row['ID']] = true; }
+			if ((int)$row['DELETED_TYPE'] === ObjectTable::DELETED_TYPE_NONE)
+			{
+				$lockedStorageIds[(int)$row['ID']] = (int)$row['STORAGE_ID'];
+			}
 		}
 		$paths = [];
 		foreach ($objectIds as $id) { $paths[$id] = [$id => $id]; }
@@ -277,7 +283,7 @@ class UnifiedLinkAccessRepository
 			$path = array_values($path);
 			foreach ($path as $id)
 			{
-				if (!isset($live[$id]))
+				if (!isset($lockedStorageIds[$id]))
 				{
 					$path = [];
 					$unavailable[$objectId] = UnifiedLinkAccessLevel::Denied;
@@ -301,6 +307,6 @@ class UnifiedLinkAccessRepository
 		}
 		$levels = array_replace($levels, $unavailable);
 
-		return ['paths' => $paths, 'levels' => $levels, 'ids' => $ids];
+		return ['paths' => $paths, 'levels' => $levels, 'ids' => $ids, 'lockedStorageIds' => $lockedStorageIds];
 	}
 }

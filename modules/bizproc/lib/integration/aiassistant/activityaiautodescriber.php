@@ -10,7 +10,10 @@ use Bitrix\Bizproc\Internal\Entity\Activity\Result\ActivityAiDescriptionResult;
 use Bitrix\Bizproc\Internal\Entity\Activity\Setting;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCategory;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCollection;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingKeyMode;
 use Bitrix\Bizproc\Internal\Service\Container;
+use Bitrix\Bizproc\Public\Activity\Interface\DocumentFieldsPropertyProvider;
+use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexType;
 use Bitrix\Bizproc\RestActivityTable;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -32,6 +35,9 @@ class ActivityAiAutoDescriber
 	private const RESTRICTED_SETTING_NAMES_METHOD = 'getAiRestrictedSettingNames';
 	private const ENFORCED_SETTING_VALUES_METHOD = 'getAiEnforcedSettingValues';
 	private const SERVICE_PROPERTIES = ['Title', 'EditorComment'];
+	private const ACTIVITIES_WITH_OWN_FIELDS_FORM = ['updatelistsdocumentactivity', 'createlistsdocumentactivity'];
+	private const DOCUMENT_FIELDS_DESCRIPTION =
+		'Object, property names are identifiers of document fields and property values would set for fields';
 
 	/**
 	 * Builds an AI settings schema for a REST activity from its RestActivityTable entry.
@@ -67,7 +73,12 @@ class ActivityAiAutoDescriber
 	 *
 	 * @return array{0: SettingCollection, 1: list<string>} [$settings, $skippedPropertyNames]
 	 */
-	public function buildMapSettingsLenient(string $code, array $documentType, array $context = []): array
+	public function buildMapSettingsLenient(
+		string $code,
+		array $documentType,
+		array $context = [],
+		array $namesDescribedWithChildren = [],
+	): array
 	{
 		if ($this->isRestActivityCode($code))
 		{
@@ -92,15 +103,121 @@ class ActivityAiAutoDescriber
 
 		$map = $this->getDeclaredPropertiesMap($code, $activityDescription, $documentType, $context);
 		$map = array_diff_key($map, array_flip(self::SERVICE_PROPERTIES));
+		$documentFieldsSettings = $this->describeDocumentFieldsProperties(
+			$code,
+			$documentType,
+			$namesDescribedWithChildren,
+		);
+		$map = array_diff_key($map, array_flip($documentFieldsSettings->getNames()));
 
-		if (!$map)
+		if (!$map && $documentFieldsSettings->count() === 0)
 		{
 			return [new SettingCollection(), $passthrough];
 		}
 
 		[$settings, $skipped] = $this->buildSettingsResultLenient($map, $documentType);
+		foreach ($documentFieldsSettings as $documentFieldsSetting)
+		{
+			$settings->add($documentFieldsSetting);
+		}
 
 		return [$settings, array_values(array_unique(array_merge($skipped, $passthrough)))];
+	}
+
+	public function declaredPropertyNames(string $code, array $documentType): array
+	{
+		if ($this->isRestActivityCode($code))
+		{
+			return [];
+		}
+
+		$activityDescription = $this->findActivityDescription($code);
+		$map = $activityDescription === null
+			? []
+			: $this->getDeclaredPropertiesMap($code, $activityDescription, $documentType)
+		;
+
+		$names = array_map(
+			'strval',
+			array_merge(array_keys($map), array_keys($this->readDocumentFieldsDeclaration($code, $documentType))),
+		);
+
+		return array_values(array_unique(array_diff($names, self::SERVICE_PROPERTIES)));
+	}
+
+	private function describeDocumentFieldsProperties(
+		string $code,
+		array $documentType,
+		array $namesDescribedWithChildren,
+	): SettingCollection
+	{
+		$settings = new SettingCollection();
+		foreach ($this->readDocumentFieldsDeclaration($code, $documentType) as $name => $fieldsDocumentType)
+		{
+			$settings->add(new Setting(
+				name: (string)$name,
+				description: self::DOCUMENT_FIELDS_DESCRIPTION,
+				type: ActivityAiPropertyConverter::SETTING_TYPE_MAP,
+				required: true,
+				children: in_array((string)$name, $namesDescribedWithChildren, true)
+					? null
+					: $this->describeDocumentFields($fieldsDocumentType),
+				keyMode: SettingKeyMode::Dynamic,
+			));
+		}
+
+		return $settings;
+	}
+
+	private function describeDocumentFields(DocumentComplexType $documentType): ?SettingCollection
+	{
+		try
+		{
+			return \CBPRuntime::getRuntime()
+				->getAiDescriptionService()
+				->getEditableDocumentFieldSettings($documentType->toArray())
+			;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	private function readDocumentFieldsDeclaration(string $code, array $documentType): array
+	{
+		$code = Container::instance()->getActivitySearcherService()->normalizeActivityCode($code);
+		if (in_array($code, self::ACTIVITIES_WITH_OWN_FIELDS_FORM, true))
+		{
+			return [];
+		}
+
+		try
+		{
+			if (!\CBPRuntime::getRuntime()->includeActivityFile($code))
+			{
+				return [];
+			}
+
+			$className = 'CBP' . $code;
+			if (!is_subclass_of($className, DocumentFieldsPropertyProvider::class))
+			{
+				return [];
+			}
+
+			$declaration = $className::getDocumentFieldsProperties(
+				new DocumentComplexType(...array_values($documentType))
+			);
+		}
+		catch (\Throwable)
+		{
+			return [];
+		}
+
+		return array_filter(
+			$declaration,
+			static fn(mixed $fieldsDocumentType): bool => $fieldsDocumentType instanceof DocumentComplexType,
+		);
 	}
 
 	/**

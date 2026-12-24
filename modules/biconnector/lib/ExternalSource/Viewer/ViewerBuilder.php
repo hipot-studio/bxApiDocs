@@ -13,6 +13,10 @@ final class ViewerBuilder
 	private ?array $settings = null;
 	private bool $restDiagnosticsMode = false;
 
+	public function __construct(private readonly ?\Closure $sourceFactory = null)
+	{
+	}
+
 	public function setType(BIConnector\ExternalSource\Type $type): self
 	{
 		$this->type = $type;
@@ -79,7 +83,7 @@ final class ViewerBuilder
 
 		if ($this->type === BIConnector\ExternalSource\Type::Source1C)
 		{
-			$provider = new Provider\Source1C();
+			$provider = new Provider\Source1C($this->sourceFactory);
 			$settings = $this->settings;
 			$settings['dataset'] = $this->externalTableData;
 			$provider
@@ -105,7 +109,7 @@ final class ViewerBuilder
 			|| $this->type === BIConnector\ExternalSource\Type::Clickhouse
 		)
 		{
-			$provider = new Provider\ExternalSql($this->type);
+			$provider = new Provider\ExternalSql($this->type, $this->sourceFactory);
 			$settings = $this->settings;
 			$settings['dataset'] = $this->externalTableData;
 			$provider

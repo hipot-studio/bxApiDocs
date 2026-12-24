@@ -9,6 +9,7 @@ use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEvent;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
 use Bitrix\Timeman\Service\BaseServiceResult;
 use Bitrix\Timeman\Service\Worktime\Action\WorktimeAction;
+use Bitrix\Timeman\V2\Public\Event\OnBeforeWorkdayStartEvent;
 
 
 class WorktimeServiceResult extends BaseServiceResult
@@ -18,6 +19,9 @@ class WorktimeServiceResult extends BaseServiceResult
 	const ERROR_EXPIRED_REASON_NEEDED = 'ERROR_EXPIRED_REASON_NEEDED';
 	const ERROR_EMPTY_ACTIONS = 'ERROR_EMPTY_ACTIONS';
 	const ERROR_MULTI_ACTIONS = 'ERROR_MULTI_ACTIONS';
+	/** The id of a start cancelled by a subscriber of timeman:OnBeforeWorkdayStart. */
+	const START_BLOCKED = 'START_BLOCKED';
+	public const START_LOCATION_REQUIRED = OnBeforeWorkdayStartEvent::START_LOCATION_REQUIRED;
 
 	/** @var WorktimeEvent[] */
 	private $worktimeEvents;
@@ -100,6 +104,41 @@ class WorktimeServiceResult extends BaseServiceResult
 		}
 		$this->addError(new Error(Loc::getMessage('TM_BASE_SERVICE_RESULT_ERROR_PROHIBITED_ACTION'), $code, $data));
 		return $this;
+	}
+
+	/**
+	 * A subscriber of timeman:OnBeforeWorkdayStart cancels the start with its text for the employee. The error keeps
+	 * the code of an error for the user the clients already show; only its custom data tells the cancel apart.
+	 * The key is not `reasonCode`: the worktime controller would replace the text of the subscriber by an empty one.
+	 */
+	public function addStartBlockedError(string $message): static
+	{
+		$this->addError(new Error($message, static::ERROR_FOR_USER, ['errorId' => static::START_BLOCKED]));
+		return $this;
+	}
+
+	public static function isStartBlockedError(?Error $error): bool
+	{
+		return $error !== null
+			&& $error->getCode() === static::ERROR_FOR_USER
+			&& ($error->getCustomData()['errorId'] ?? null) === static::START_BLOCKED;
+	}
+
+	public function addStartLocationRequiredError(string $message): static
+	{
+		$this->addError(new Error($message, static::ERROR_FOR_USER, ['errorId' => static::START_LOCATION_REQUIRED]));
+
+		return $this;
+	}
+
+	public static function isStartLocationRequiredError(Error $error): bool
+	{
+		$customData = $error->getCustomData();
+
+		return $error->getCode() === static::ERROR_FOR_USER
+			&& is_array($customData)
+			&& ($customData['errorId'] ?? null) === static::START_LOCATION_REQUIRED
+		;
 	}
 
 	/**

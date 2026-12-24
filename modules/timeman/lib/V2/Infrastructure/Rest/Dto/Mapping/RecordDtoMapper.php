@@ -34,7 +34,9 @@ class RecordDtoMapper
 	public function mapOne(Record $record, ?ListRequest $request = null): RecordDto
 	{
 		$dto = new RecordDto();
-		$requestedFields = array_flip($request?->select?->getList() ?? []);
+		$select = $request?->select;
+		// The relation of comments joins them to the record by its id, so the id comes with the relation
+		$requestedFields = array_flip(array_merge($select?->getList() ?? [], $select?->getRelationFields() ?? []));
 		$isAllFieldsRequested = ($requestedFields === []);
 		$isRequested = static fn(string $field): bool => $isAllFieldsRequested || isset($requestedFields[$field]);
 

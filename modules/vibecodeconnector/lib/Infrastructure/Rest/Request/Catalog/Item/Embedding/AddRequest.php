@@ -20,5 +20,5 @@ class AddRequest extends Request
 
 	public array $options = [];
 
-	public array $languages = [];
+	public ?array $languages = null;
 }

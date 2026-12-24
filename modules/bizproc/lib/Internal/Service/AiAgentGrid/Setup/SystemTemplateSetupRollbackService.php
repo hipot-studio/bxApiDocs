@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid\Setup;
 
+use Bitrix\Bizproc\Infrastructure\Agent\ManagedSystemAiAgentCleanupAgent;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\SystemAiAgentLifecycleService;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstance;
@@ -143,7 +144,7 @@ final class SystemTemplateSetupRollbackService
 
 	private function scheduleRetry(?ManagedAgentInstance $instance, string $failureCode): void
 	{
-		if ($instance === null)
+		if ($instance === null || $this->instanceRepository === null)
 		{
 			return;
 		}
@@ -161,12 +162,15 @@ final class SystemTemplateSetupRollbackService
 
 		try
 		{
-			$this->instanceRepository?->save($pending);
+			$this->instanceRepository->save($pending);
 		}
 		catch (\Throwable)
 		{
 			// The enabling watchdog keeps the original record eligible for a later cleanup pass.
+			return;
 		}
+
+		ManagedSystemAiAgentCleanupAgent::wakeUp();
 	}
 
 	private function warn(int $templateId, string $failureCode): void

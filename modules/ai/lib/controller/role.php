@@ -4,6 +4,7 @@ namespace Bitrix\AI\Controller;
 use Bitrix\AI\Parameter\DefaultParameter;
 use Bitrix\AI\Prompt;
 use Bitrix\AI\Facade\User;
+use Bitrix\AI\Integration\Ui\CopilotWestRenaming;
 use Bitrix\AI\Role\RoleManager;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
@@ -192,9 +193,10 @@ class Role extends Controller
 
 		$universalRole = $roleManager->getUniversalRole();
 		$renamedAgentName = $this->getRenamedAgentNameForPicker();
-		if ($universalRole !== null && $renamedAgentName !== null)
+		$agentName = $renamedAgentName ?? $this->getWestRenamedAgentNameForPicker();
+		if ($universalRole !== null && $agentName !== null)
 		{
-			$universalRole['name'] = $renamedAgentName;
+			$universalRole['name'] = $agentName;
 		}
 
 		return [
@@ -208,17 +210,32 @@ class Role extends Controller
 		];
 	}
 
-	private function getRenamedAgentNameForPicker(): ?string
+	private function isAgentChatPicker(): bool
 	{
 		$contextId = $this->context->getContextId();
-		$isAgentChat = match ($this->context->getModuleId())
+
+		return match ($this->context->getModuleId())
 		{
 			'im' => in_array($contextId, ['im-copilot-create-chat', 'im-copilot-mode-menu'], true),
 			'mobile' => $contextId === 'chat',
 			default => false,
 		};
+	}
 
-		if (!$isAgentChat || !Loader::includeModule('ui'))
+	/**
+	 * The renamed West names the universal role in agent chats by its agent, as the CIS does,
+	 * though without the phrases of the CIS renaming that name the CIS agent outright.
+	 */
+	private function getWestRenamedAgentNameForPicker(): ?string
+	{
+		$renaming = CopilotWestRenaming::getInstance();
+
+		return $this->isAgentChatPicker() && $renaming->isRenamed() ? $renaming->getAgentName() : null;
+	}
+
+	private function getRenamedAgentNameForPicker(): ?string
+	{
+		if (!$this->isAgentChatPicker() || !Loader::includeModule('ui'))
 		{
 			return null;
 		}

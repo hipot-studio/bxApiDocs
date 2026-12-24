@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter\DateTime;
 use Bitrix\Main\Web\Json;
 
 /**
@@ -659,7 +660,7 @@ final class ChartParamsBuilder
 			'clause' => 'WHERE',
 			'subject' => $column,
 			'operator' => 'TEMPORAL_RANGE',
-			'comparator' => 'No filter',
+			'comparator' => DateTime::NO_TIME_RANGE,
 			'expressionType' => 'SIMPLE',
 		];
 	}

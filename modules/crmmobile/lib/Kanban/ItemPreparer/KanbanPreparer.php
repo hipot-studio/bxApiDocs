@@ -27,7 +27,8 @@ final class KanbanPreparer extends Base
 
 	protected function getItemDate(array $item): ?int
 	{
-		if (!isset($item['dateCreate']))
+		// a closed field comes as an empty string, and an empty string read as a date is the current moment
+		if (($item['dateCreate'] ?? '') === '')
 		{
 			return null;
 		}

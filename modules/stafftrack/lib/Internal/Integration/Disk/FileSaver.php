@@ -10,11 +10,13 @@ use Bitrix\Disk\Ui\Text;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\Main\UI\Viewer\PreviewManager;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\PendingFileCollection;
 use Bitrix\UI\FileUploader\Uploader;
 use CFile;
 
+/** @phpstan-type PreparedPoster array{fileId: int, validation: Result} */
 class FileSaver
 {
 	/**
@@ -35,6 +37,69 @@ class FileSaver
 			}, $fileIds),
 			static fn(int $id) => $id > 0,
 		));
+	}
+
+	/** @return list<int>|null */
+	public function verifyDirectFiles(array $directIds, int $actorId): ?array
+	{
+		$ids = [];
+		foreach ($directIds as $value)
+		{
+			if (!is_int($value) && !is_string($value))
+			{
+				return null;
+			}
+
+			$value = (string)$value;
+			$prefix = FileUserType::NEW_FILE_PREFIX;
+			if (str_starts_with($value, $prefix))
+			{
+				$value = substr($value, strlen($prefix));
+			}
+
+			$id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+			if ($id === false)
+			{
+				return null;
+			}
+
+			$file = File::loadById($id);
+			$storage = $file?->getStorage();
+			if ($file === null || $file->isDeleted() || $storage === null)
+			{
+				return null;
+			}
+
+			$securityContext = $storage->getSecurityContext($actorId);
+			if (!$file->canRead($securityContext) || !$file->canShare($securityContext))
+			{
+				return null;
+			}
+
+			$original = $file->getRealObject();
+			if (
+				!$original instanceof File
+				|| $original->isDeleted()
+				|| $original->isLink()
+				|| (int)$original->getFileId() <= 0
+			)
+			{
+				return null;
+			}
+
+			$downloadContext = $original === $file
+				? $securityContext
+				: $original->getStorage()?->getSecurityContext($actorId)
+			;
+			if ($downloadContext === null || !$original->canDownload($downloadContext))
+			{
+				return null;
+			}
+
+			$ids[] = $id;
+		}
+
+		return $ids;
 	}
 
 	public function saveUploadedFiles(UploadedFileSet $fileSet, int $userId): Result
@@ -76,6 +141,129 @@ class FileSaver
 		return $result->setData([
 			'fileIds' => array_map(static fn(File $diskFile): int => $diskFile->getId(), array_values($diskFiles)),
 		]);
+	}
+
+	/**
+	 * @param list<int> $fileIds b_file IDs, in attachment order, with their ready upload rows locked by the caller
+	 * @param array<int, PreparedPoster> $posters keyed by the attachment b_file ID
+	 */
+	public function stageReadyFiles(
+		array $fileIds,
+		int $userId,
+		array $posters,
+	): Result
+	{
+		$result = new Result();
+		if ($fileIds === [])
+		{
+			return $result->setData(['fileIds' => []]);
+		}
+
+		$folderResult = $this->resolveFolder($userId);
+		if (!$folderResult->isSuccess())
+		{
+			return $folderResult;
+		}
+
+		$folder = $folderResult->getData()['folder'];
+		$existing = File::getModelList([
+			'filter' => [
+				'=PARENT_ID' => $folder->getId(),
+				'=CREATED_BY' => $userId,
+				'@FILE_ID' => $fileIds,
+			],
+			'order' => ['ID' => 'ASC'],
+		]);
+		$diskFileByFileId = [];
+		foreach ($existing as $diskFile)
+		{
+			if (!$diskFile->isDeleted())
+			{
+				$diskFileByFileId[(int)$diskFile->getFileId()] ??= $diskFile;
+			}
+		}
+
+		$diskIds = [];
+		foreach ($fileIds as $fileId)
+		{
+			if (!isset($diskFileByFileId[$fileId]))
+			{
+				$diskFile = $this->addFilesToFolder($folder, [$fileId], $userId)[0] ?? null;
+				if ($diskFile === null)
+				{
+					return $result->addError(new Error('Could not save check-in attachment'));
+				}
+
+				$diskFileByFileId[$fileId] = $diskFile;
+			}
+
+			$diskIds[] = (int)$diskFileByFileId[$fileId]->getId();
+		}
+
+		foreach ($posters as $fileId => $poster)
+		{
+			$diskFile = $diskFileByFileId[$fileId];
+			if (CFile::isImage($diskFile->getName()))
+			{
+				continue;
+			}
+
+			$validation = $poster['validation'];
+			if (!$validation->isSuccess())
+			{
+				$this->logPosterFailure($diskFile, implode('; ', $validation->getErrorMessages()));
+
+				continue;
+			}
+
+			$source = CFile::GetByID($poster['fileId'], true)->Fetch();
+			if (!$source)
+			{
+				return $result->addError(new Error('Could not read the check-in video preview'));
+			}
+
+			$previewData = $validation->getData();
+			// Duplicate the normalized b_file reference without writing a new physical file.
+			$previewId = self::duplicateStoredFile([
+				'MODULE_ID' => 'main',
+				'CONTENT_TYPE' => $previewData['type'],
+				'ORIGINAL_NAME' => $previewData['name'],
+			] + $source);
+			if ($previewId === null || !(new PreviewManager())->setPreviewImageId($fileId, $previewId)->isSuccess())
+			{
+				return $result->addError(new Error('Could not link the check-in video preview'));
+			}
+		}
+
+		return $result->setData(['fileIds' => $diskIds]);
+	}
+
+	public function validateReadyPoster(int $fileId, Configuration $configuration): Result
+	{
+		$validated = $this->resolvePosterFileData($fileId, $configuration);
+		if (!$validated->isSuccess())
+		{
+			return $validated;
+		}
+
+		$fileData = $validated->getData()['fileData'];
+
+		return $validated->setData(['name' => $fileData['name'], 'type' => $fileData['type']]);
+	}
+
+	/** Duplicates the already resolved b_file version, even if it is no longer the current file. */
+	public static function duplicateStoredFile(array $file): ?int
+	{
+		$copyId = (int)CFile::DoInsert(['FILE_HASH' => ''] + $file);
+		if ($copyId <= 0)
+		{
+			return null;
+		}
+
+		CFile::AddDuplicate((int)$file['ID'], $copyId);
+		CFile::CleanCache($copyId);
+
+		return $copyId;
 	}
 
 	/**
@@ -123,7 +311,7 @@ class FileSaver
 				continue;
 			}
 
-			$posterResult = $this->resolvePosterFileData($pendingFiles, $posterToken, $configuration);
+			$posterResult = $this->resolvePosterFileData($pendingFiles->get($posterToken)?->getFileId(), $configuration);
 			if (!$posterResult->isSuccess())
 			{
 				$this->logPosterFailure($diskFile, implode('; ', $posterResult->getErrorMessages()));
@@ -136,14 +324,11 @@ class FileSaver
 	}
 
 	private function resolvePosterFileData(
-		PendingFileCollection $pendingFiles,
-		string $posterToken,
+		?int $posterFileId,
 		Configuration $configuration,
 	): Result
 	{
 		$result = new Result();
-
-		$posterFileId = $pendingFiles->get($posterToken)?->getFileId();
 		if ($posterFileId === null)
 		{
 			return $result->addError(new Error('the uploaded poster is gone'));
@@ -301,7 +486,7 @@ class FileSaver
 				true,
 			);
 
-			if ($diskFile)
+			if ($diskFile instanceof File)
 			{
 				$diskFiles[$position] = $diskFile;
 			}

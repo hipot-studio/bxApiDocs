@@ -7,7 +7,6 @@ namespace Bitrix\Mobile\Internal\Service\Marketing\Manifest;
 use Bitrix\Main\Application;
 use Bitrix\Main\Data\ManagedCache;
 use Bitrix\Main\Loader;
-use Bitrix\Main\Web\Json;
 use Bitrix\Mobile\Internal\Entity\Marketing\Banner\BannerDefinition;
 use Bitrix\Mobile\Internal\Service\Marketing\SelectionLog;
 
@@ -35,11 +34,11 @@ use Bitrix\Mobile\Internal\Service\Marketing\SelectionLog;
  */
 final class ManifestCatalog
 {
-	public const MIN_SCHEMA_VERSION = 1;
-	public const MAX_SCHEMA_VERSION = 1;
+	public const MIN_SCHEMA_VERSION = ManifestDocumentCheck::MIN_SCHEMA_VERSION;
+	public const MAX_SCHEMA_VERSION = ManifestDocumentCheck::MAX_SCHEMA_VERSION;
 
 	/** The newest schema and the revision of the checks; raise the latter whenever a check changes. */
-	public const ENGINE_REVISION = self::MAX_SCHEMA_VERSION . '.10';
+	public const ENGINE_REVISION = self::MAX_SCHEMA_VERSION . '.11';
 
 	public const CACHE_TTL = 86400;
 	private const CACHE_KEY_PREFIX = 'mobile_marketing_manifests_';
@@ -84,8 +83,8 @@ final class ManifestCatalog
 	)
 	{
 		$this->log = $log ?? new SelectionLog();
-		$this->paths = $paths ?? $this->listManifests($lister ?? self::listModuleManifests(...));
-		$this->reader = $reader ?? self::readModuleFile(...);
+		$this->paths = $paths ?? $this->listManifests($lister ?? ManifestDeclarationSource::listModuleFiles(...));
+		$this->reader = $reader ?? ManifestDeclarationSource::readModuleFile(...);
 		$this->parser = $parser ?? new BannerParser();
 		$this->cache = $cache;
 		$this->stat = $stat ?? self::statModuleFile(...);
@@ -225,9 +224,10 @@ final class ManifestCatalog
 	{
 		$accepted = [];
 		$unread = [];
-		foreach ($this->paths as $path)
+		foreach ((new ManifestDeclarationSource($this->paths, $this->reader, $this->parser))->read() as $event)
 		{
-			if (!is_string($path) || !self::isAllowedPath($path))
+			$path = $event->path;
+			if ($event->state === ManifestFileEvent::STATE_SKIPPED || !is_string($path))
 			{
 				$this->write('path ' . var_export($path, true) . ' skipped: a manifest is a .json file of '
 					. ManifestDirectory::Banners->value);
@@ -235,15 +235,32 @@ final class ManifestCatalog
 				continue;
 			}
 
-			$document = $this->readDocument($path);
-			if ($document === null)
+			if ($event->state === ManifestFileEvent::STATE_UNREAD)
 			{
+				$this->write($path . ' turned away: cannot be read');
 				$unread[] = $path;
 
 				continue;
 			}
 
-			array_push($accepted, ...$document);
+			if ($event->state === ManifestFileEvent::STATE_REJECTED)
+			{
+				$this->write($path . ' turned away: ' . $event->document?->reason);
+
+				continue;
+			}
+
+			foreach ($event->refusals as $refusal)
+			{
+				$code = $refusal['code'] === null ? '' : ' "' . $refusal['code'] . '"';
+				$this->write($path . ' banner #' . $refusal['index'] . $code . ' turned away: '
+					. SelectionLog::shorten($refusal['fault']->getMessage()));
+			}
+
+			foreach ($event->accepted as $normalized)
+			{
+				$accepted[] = [$normalized, $path];
+			}
 		}
 
 		$checked = [];
@@ -253,84 +270,6 @@ final class ManifestCatalog
 		}
 
 		return [$checked, $unread];
-	}
-
-	/**
-	 * @return list<array{0: NormalizedBanner, 1: string}>|null the checked banners of the document with its path,
-	 *     null when it cannot be read
-	 */
-	private function readDocument(string $path): ?array
-	{
-		$raw = ($this->reader)($path);
-		if (!is_string($raw))
-		{
-			$this->write($path . ' turned away: cannot be read');
-
-			return null;
-		}
-
-		try
-		{
-			$document = Json::decode($raw);
-		}
-		catch (\Throwable $throwable)
-		{
-			$this->write($path . ' turned away: malformed JSON: ' . SelectionLog::shorten($throwable->getMessage()));
-
-			return [];
-		}
-
-		$reason = self::findDocumentFault($document);
-		if ($reason !== null)
-		{
-			$this->write($path . ' turned away: ' . $reason);
-
-			return [];
-		}
-
-		$accepted = [];
-		foreach ($document['banners'] as $index => $node)
-		{
-			try
-			{
-				if (!is_array($node))
-				{
-					throw new ManifestException('', 'a banner must be an object');
-				}
-
-				$accepted[] = [$this->parser->normalize($node), $path];
-			}
-			catch (ManifestException $exception)
-			{
-				$code = is_array($node) && is_string($node['code'] ?? null) ? ' "' . $node['code'] . '"' : '';
-				$this->write($path . ' banner #' . $index . $code . ' turned away: '
-					. SelectionLog::shorten($exception->getMessage()));
-			}
-		}
-
-		return $accepted;
-	}
-
-	private static function findDocumentFault(mixed $document): ?string
-	{
-		if (!is_array($document) || ($document !== [] && array_is_list($document)))
-		{
-			return 'not an object';
-		}
-
-		$version = $document['meta']['schemaVersion'] ?? null;
-		if (!is_int($version) || $version < self::MIN_SCHEMA_VERSION || $version > self::MAX_SCHEMA_VERSION)
-		{
-			return 'schema version ' . var_export($version, true) . ' is not supported';
-		}
-
-		$banners = $document['banners'] ?? null;
-		if (!is_array($banners) || !array_is_list($banners))
-		{
-			return '"banners" is not a list';
-		}
-
-		return null;
 	}
 
 	/**
@@ -387,34 +326,6 @@ final class ManifestCatalog
 
 			return [];
 		}
-	}
-
-	/**
-	 * The module may be installed under /local/ or /bitrix/, so its directory is looked up in both.
-	 *
-	 * @return string[]
-	 */
-	private static function listModuleManifests(): array
-	{
-		$moduleRoot = Loader::getLocal('modules/' . self::MODULE_ID);
-
-		return is_string($moduleRoot) ? ManifestDirectory::Banners->listFiles($moduleRoot) : [];
-	}
-
-	/**
-	 * The module may be installed under /local/ or /bitrix/, so the file is looked up in both.
-	 */
-	private static function readModuleFile(string $path): ?string
-	{
-		$file = Loader::getLocal('modules/' . self::MODULE_ID . '/' . $path);
-		if (!is_string($file) || !is_readable($file))
-		{
-			return null;
-		}
-
-		$content = file_get_contents($file);
-
-		return $content === false ? null : $content;
 	}
 
 	/**

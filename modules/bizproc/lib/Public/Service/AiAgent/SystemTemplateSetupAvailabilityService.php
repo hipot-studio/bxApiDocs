@@ -9,22 +9,20 @@ use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\ValueObject\ManagedAgentIdentity;
 use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
 use Bitrix\Bizproc\Public\Command\AiAgent\Dto\SystemAiAgentContext;
 use Bitrix\Bizproc\Public\Dto\AiAgent\SystemTemplateSetupAvailability;
+use Bitrix\Bizproc\Public\Feature\AiAgent\BiDashboardAgentFlag;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
-use Bitrix\Main\Config\Option;
 
 /**
  * Whether an entry point to the setup of a system AI agent may be shown to a user.
  *
  * The answer is asked on every render of the surfaces offering the setup, so it is made of cheap checks only:
- * the option, the tariff, the right to create a template and the presence of the source template by its system
+ * the flag, the tariff, the right to create a template and the presence of the source template by its system
  * code. The full resolution of the source, with its graph and dependencies, stays with the launch
  * ({@see SystemTemplateSetupService::prepare()}), which refuses an agent that cannot run.
  */
 final class SystemTemplateSetupAvailabilityService
 {
 	private const BI_DASHBOARD_SYSTEM_CODE = 'bitrix_ai_bi_dashboard';
-
-	private const BI_DASHBOARD_OPTION = 'bitrix_ai_bi_dashboard_available';
 
 	private readonly \Closure $hasSystemSource;
 
@@ -45,7 +43,7 @@ final class SystemTemplateSetupAvailabilityService
 				->hasSource($identity)
 		;
 		$this->isSystemAgentEnabled = $isSystemAgentEnabled
-			?? static fn(string $systemCode): bool => self::isEnabledByOption($systemCode);
+			?? static fn(string $systemCode): bool => self::isEnabledByFlag($systemCode);
 		$this->isTariffAvailable = $isTariffAvailable
 			?? static fn(): bool => (new AiAgentsFeature())->isAvailable();
 	}
@@ -80,9 +78,9 @@ final class SystemTemplateSetupAvailabilityService
 		);
 	}
 
-	private static function isEnabledByOption(string $systemCode): bool
+	private static function isEnabledByFlag(string $systemCode): bool
 	{
 		return $systemCode === self::BI_DASHBOARD_SYSTEM_CODE
-			&& Option::get('bizproc', self::BI_DASHBOARD_OPTION, 'N') === 'Y';
+			&& BiDashboardAgentFlag::isEnabledForPortal();
 	}
 }

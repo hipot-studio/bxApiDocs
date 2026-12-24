@@ -9,6 +9,7 @@ use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
+use Bitrix\Disk\Public\Enum\ContentEncryptionState;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\ArgumentOutOfRangeException;
@@ -110,6 +111,12 @@ final class ContentManager
 		$searchDataFile = [];
 		$fileArray = null;
 
+		// The text of a document encrypted with a password cannot be read without the password.
+		if ($file->isPasswordProtected())
+		{
+			return $searchData;
+		}
+
 		//improve work with s3
 		if(!ModuleManager::isModuleInstalled('bitrix24') || TypeFile::isDocument($file))
 		{
@@ -118,6 +125,12 @@ final class ContentManager
 
 		if($fileArray && $fileArray['tmp_name'])
 		{
+			$encryptionState = File::getContentEncryptionResolver()->resolve($file, (string)$fileArray['tmp_name']);
+			if ($encryptionState === ContentEncryptionState::Encrypted)
+			{
+				return $searchData;
+			}
+
 			$isContentIndexingProhibited = !empty($fileArray['type'])
 				&& $this->isIndexingProhibitedForMimeType($file, $fileArray['type']);
 

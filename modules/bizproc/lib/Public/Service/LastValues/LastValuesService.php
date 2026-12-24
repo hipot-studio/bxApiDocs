@@ -37,17 +37,22 @@ class LastValuesService
 		$this->config = $config ?? new LastValues();
 	}
 
-	/** Availability of the inspector under its existing feature gate. */
+	/**
+	 * Availability of the inspector. The values are always captured now; bizprocdesigner of any version
+	 * still asks for it.
+	 *
+	 * @deprecated always true
+	 */
 	public function isAvailable(): bool
 	{
-		return $this->config->isCaptureEnabled();
+		return true;
 	}
 
 	/**
 	 * Values of the latest accepted event or finished classic run; a trigger node of the published template
 	 * narrows it to the latest event of that node. An empty map is the regular answer - no run yet,
-	 * an outdated snapshot, an inaccessible source document or a disabled feature; nothing is thrown
-	 * outwards, so a reading failure cannot break the caller.
+	 * an outdated snapshot or an inaccessible source document; nothing is thrown outwards, so a reading
+	 * failure cannot break the caller.
 	 *
 	 * @return array<string, array{
 	 *     value: string|int|float|bool|array,
@@ -64,7 +69,7 @@ class LastValuesService
 
 	public function getInspectorSnapshot(int $templateId, int $userId, ?string $blockId = null): ?Snapshot
 	{
-		if (!$this->isAvailable() || $templateId <= 0)
+		if ($templateId <= 0)
 		{
 			return null;
 		}

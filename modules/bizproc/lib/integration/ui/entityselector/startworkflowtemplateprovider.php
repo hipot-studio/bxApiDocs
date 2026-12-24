@@ -20,6 +20,17 @@ class StartWorkflowTemplateProvider extends TemplateProvider
 		$this->options['anyManualTrigger'] = ($options['anyManualTrigger'] ?? false) === true;
 	}
 
+	protected function getListingTemplateFilter(): ConditionTree
+	{
+		$filter = parent::getListingTemplateFilter();
+		if ($this->options['anyManualTrigger'])
+		{
+			$filter->where('TYPE', WorkflowTemplateType::Nodes->value);
+		}
+
+		return $filter;
+	}
+
 	protected function filterTemplates(EO_WorkflowTemplate_Collection $templates): EO_WorkflowTemplate_Collection
 	{
 		$nodeDocumentTypes = [];
@@ -54,28 +65,31 @@ class StartWorkflowTemplateProvider extends TemplateProvider
 		if ($this->complexDocumentTypesCache === null)
 		{
 			$complexDocumentTypes = [];
-			$legacyTemplates = WorkflowTemplateTable::query()
-				->setDistinct()
-				->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
-				->where($this->getDefaultTemplateFilter())
-				->where(
-					Query::filter()
-						->logic(ConditionTree::LOGIC_OR)
-						->where('TYPE', '!=', WorkflowTemplateType::Nodes->value)
-						->whereNull('TYPE'),
-				)
-				->exec()
-			;
-			while ($template = $legacyTemplates->fetch())
+			if (!$this->options['anyManualTrigger'])
 			{
-				$documentType = [$template['MODULE_ID'], $template['ENTITY'], $template['DOCUMENT_TYPE']];
-				$complexDocumentTypes[implode('|', $documentType)] = $documentType;
+				$legacyTemplates = WorkflowTemplateTable::query()
+					->setDistinct()
+					->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+					->where($this->getListingTemplateFilter())
+					->where(
+						Query::filter()
+							->logic(ConditionTree::LOGIC_OR)
+							->where('TYPE', '!=', WorkflowTemplateType::Nodes->value)
+							->whereNull('TYPE'),
+					)
+					->exec()
+				;
+				while ($template = $legacyTemplates->fetch())
+				{
+					$documentType = [$template['MODULE_ID'], $template['ENTITY'], $template['DOCUMENT_TYPE']];
+					$complexDocumentTypes[implode('|', $documentType)] = $documentType;
+				}
 			}
 
 			$nodeQuery = WorkflowTemplateTable::query()
 				->setDistinct()
 				->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
-				->where($this->getDefaultTemplateFilter())
+				->where($this->getListingTemplateFilter())
 				->where('TYPE', WorkflowTemplateType::Nodes->value)
 			;
 			$availabilityService = Container::instance()->getManualStartTemplateAvailabilityService();

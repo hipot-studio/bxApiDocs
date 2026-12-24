@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service;
 
 use Bitrix\Bizproc\Internal\Access\AccessController;
+use Bitrix\Bizproc\Internal\Access\Model\UserModel;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
+use Bitrix\Bizproc\Internal\Access\PermissionCache;
 use Bitrix\Bizproc\Result;
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 
@@ -27,7 +30,7 @@ class DelegationScopeValidator
 	public function validate(int $userId, array $userGroups = [], array $deletedUserGroups = []): Result
 	{
 		$result = new Result();
-		if ($this->canConfigure($userId))
+		if ($this->canConfigureFresh($userId))
 		{
 			return $result;
 		}
@@ -62,5 +65,50 @@ class DelegationScopeValidator
 		return AccessController::getInstance($userId)->check(
 			(string)PermissionDictionary::BIZPROC_TEMPLATE_CONFIGURE_RIGHTS,
 		);
+	}
+
+	/** Fresh primary-database gate for writes after the shared access lock has been acquired. */
+	public function canConfigureFresh(int $userId): bool
+	{
+		// This gate runs after waiting for the write lock. Drop the UserModel memoized before the wait, then read
+		// committed membership and grants from the primary; a cached positive result would allow a revoked delegate to write.
+		$connectionPool = Application::getInstance()->getConnectionPool();
+		$connectionPool->useMasterOnly(true);
+		try
+		{
+			if ($this->isAdministratorFromPrimary($userId))
+			{
+				return true;
+			}
+			$user = UserModel::createFreshFromId($userId);
+
+			$accessCodes = $user->getAccessCodes();
+			$effective = PermissionCache::getInstance()->computeEffective($accessCodes);
+		}
+		finally
+		{
+			$connectionPool->useMasterOnly(false);
+		}
+
+		return (int)($effective[PermissionDictionary::BIZPROC_TEMPLATE_CONFIGURE_RIGHTS] ?? 0) > 0;
+	}
+
+	/** Group 1 is the administrator group used by both UserModel::isAdmin() and CBitrix24::isPortalAdmin(). */
+	private function isAdministratorFromPrimary(int $userId): bool
+	{
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$now = $helper->getCurrentDateTimeFunction();
+		$query = sprintf(
+			"SELECT 1 FROM b_user_group UG INNER JOIN b_group G ON G.ID = UG.GROUP_ID "
+			. "WHERE UG.USER_ID = %d AND UG.GROUP_ID = 1 AND G.ACTIVE = 'Y' "
+			. "AND (UG.DATE_ACTIVE_FROM IS NULL OR UG.DATE_ACTIVE_FROM <= %s) "
+			. "AND (UG.DATE_ACTIVE_TO IS NULL OR UG.DATE_ACTIVE_TO >= %s)",
+			$userId,
+			$now,
+			$now,
+		);
+
+		return (bool)$connection->query($query)->fetch();
 	}
 }

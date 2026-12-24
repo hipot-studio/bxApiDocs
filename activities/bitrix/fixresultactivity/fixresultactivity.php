@@ -269,11 +269,15 @@ class CBPFixResultActivity extends BaseActivity implements IBPConfigurableActivi
 
 		$resultUser = $dialogMap['ResultFields']['Map'][self::RESULT_POSITIVE]['ResultUser'];
 		unset($resultUser['Default']);
+		$resultUser['Visibility'] = self::getVisibility('ResultType', 'result_type', self::RESULT_POSITIVE);
 		$resultUser['Getter'] = self::getNestedPropertyGetter('ResultFields', 'ResultUser');
+		$resultUser['Setter'] = self::getNestedPropertySetter('ResultFields', 'ResultUser');
 
 		$allowedUsers = $dialogMap['AccessFields']['Map'][self::SELECTED_USERS]['AllowedUsers'];
 		unset($allowedUsers['Default']);
+		$allowedUsers['Visibility'] = self::getVisibility('AccessType', 'access_type', self::SELECTED_USERS);
 		$allowedUsers['Getter'] = self::getNestedPropertyGetter('AccessFields', 'AllowedUsers');
+		$allowedUsers['Setter'] = self::getNestedPropertySetter('AccessFields', 'AllowedUsers');
 
 		$resultItemSet = self::getResultItemSet($documentType, $context);
 		$tabs = [
@@ -315,6 +319,7 @@ class CBPFixResultActivity extends BaseActivity implements IBPConfigurableActivi
 						'items' => $dialogItems,
 					],
 				],
+				'Visibility' => self::getVisibility('ResultType', 'result_type', self::RESULT_CREATED_ITEM),
 				'Getter' => self::getResultItemGetter(),
 			],
 			'AccessType' => $dialogMap['AccessType'],
@@ -322,9 +327,28 @@ class CBPFixResultActivity extends BaseActivity implements IBPConfigurableActivi
 		];
 	}
 
+	/** The template holds the types as numbers, so the controlling setting is read as an id. */
+	private static function getVisibility(string $property, string $fieldName, int $value): array
+	{
+		return [
+			'Inputs' => [$property => ['Kind' => 'id', 'FieldName' => $fieldName]],
+			'When' => ['Property' => $property, 'Op' => 'eq', 'Value' => $value],
+			'History' => false,
+		];
+	}
+
 	private static function getNestedPropertyGetter(string $group, string $name): Closure
 	{
 		return static fn($dialog, $property, $activity) => $activity['Properties'][$group][$name] ?? null;
+	}
+
+	private static function getNestedPropertySetter(string $group, string $name): Closure
+	{
+		return static function($value, array $properties = []) use ($group, $name): array {
+			$fields = is_array($properties[$group] ?? null) ? $properties[$group] : [];
+
+			return [$group => array_replace($fields, [$name => $value])];
+		};
 	}
 
 	/**

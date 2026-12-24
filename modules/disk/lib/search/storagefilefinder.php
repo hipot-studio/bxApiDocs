@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Search;
 
 use Bitrix\Disk;
+use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Main\Search;
@@ -43,7 +44,7 @@ class StorageFileFinder
 			return [];
 		}
 
-		$filter = [
+		$baseFilter = [
 			'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
 			'STORAGE.USE_INTERNAL_RIGHTS' => true,
 			'=STORAGE.MODULE_ID' => Driver::INTERNAL_MODULE_ID,
@@ -61,18 +62,63 @@ class StorageFileFinder
 
 		if (Reindex\HeadIndex::isReady())
 		{
-			$filter['*HEAD_INDEX.SEARCH_INDEX'] = $fulltextContent;
+			$baseFilter['*HEAD_INDEX.SEARCH_INDEX'] = $fulltextContent;
 		}
 		elseif (Reindex\BaseObjectIndex::isReady())
 		{
-			$filter['*SEARCH_INDEX'] = $fulltextContent;
+			$baseFilter['*SEARCH_INDEX'] = $fulltextContent;
 		}
-		else
+		$securityContext = new Disk\Security\DiskSecurityContext($this->userId);
+		$objectIds = (isset($baseFilter['*HEAD_INDEX.SEARCH_INDEX']) || isset($baseFilter['*SEARCH_INDEX']))
+			? $this->findIdsByFilter($baseFilter, $securityContext)
+			: [];
+		if (!Configuration::allowUseExtendedFullText() || !Reindex\ExtendedIndex::isReady())
 		{
-			return [];
+			return $objectIds;
 		}
 
-		$securityContext = new Disk\Security\DiskSecurityContext($this->userId);
+		unset($baseFilter['*HEAD_INDEX.SEARCH_INDEX'], $baseFilter['*SEARCH_INDEX']);
+		$baseFilter['*EXTENDED_INDEX.SEARCH_INDEX'] = $fulltextContent;
+		if (!Configuration::isBoardIndexEnabled())
+		{
+			$baseFilter[] = [
+				'LOGIC' => 'OR',
+				'!=TYPE_FILE' => Disk\TypeFile::BOARD,
+				'=TYPE_FILE' => null,
+			];
+		}
+		$extendedIds = $this->findIdsByFilter($baseFilter, $securityContext);
+		if ($extendedIds === [])
+		{
+			return $objectIds;
+		}
+		if ($objectIds === [])
+		{
+			return $extendedIds;
+		}
+
+		$mergedIds = array_unique([...$objectIds, ...$extendedIds]);
+		if (count($mergedIds) === count($objectIds))
+		{
+			return $objectIds;
+		}
+
+		$orderedIds = [];
+		foreach (ObjectTable::getList([
+			'select' => ['ID'],
+			'filter' => ['@ID' => $mergedIds],
+			'order' => $this->order,
+			'limit' => $this->limit,
+		]) as $row)
+		{
+			$orderedIds[] = $row['ID'];
+		}
+
+		return $orderedIds;
+	}
+
+	private function findIdsByFilter(array $filter, Disk\Security\DiskSecurityContext $securityContext): array
+	{
 		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
 			$securityContext,
 			[

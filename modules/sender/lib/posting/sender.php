@@ -48,6 +48,7 @@ class Sender
 	const RESULT_ERROR    = 3;
 	const RESULT_WAIT     = 4;
 	const RESULT_WAITING_RECIPIENT = 5;
+	const RESULT_BLOCKED = 6;
 
 	/** Transport exceptions in a row after which the provider is treated as unavailable and the batch stops. */
 	protected const TRANSPORT_EXCEPTION_SERIES_LIMIT = 10;
@@ -105,6 +106,8 @@ class Sender
 	protected $sendCount = 0;
 	/** @var  string $resultCode Code of result. */
 	protected $resultCode = self::RESULT_NONE;
+	/** @var string|null $errorMessage Error message. */
+	protected $errorMessage;
 
 	/**
 	 * @var IThreadStrategy
@@ -161,6 +164,16 @@ class Sender
 	public function getResultCode()
 	{
 		return $this->resultCode;
+	}
+
+	/**
+	 * Get terminal error message.
+	 *
+	 * @return string|null
+	 */
+	public function getErrorMessage(): ?string
+	{
+		return $this->errorMessage;
 	}
 
 	/**
@@ -251,6 +264,15 @@ class Sender
 			$this->resultCode = static::RESULT_WAITING_RECIPIENT;
 			$this->threadStrategy->updateStatus(PostingThreadTable::STATUS_NEW);
 			static::unlock($this->postingId, $threadId);
+			return;
+		}
+
+		if (!$this->checkGmailSenderLimit())
+		{
+			$this->resultCode = static::RESULT_BLOCKED;
+			$this->threadStrategy->updateStatus(PostingThreadTable::STATUS_NEW);
+			static::unlock($this->postingId, $threadId);
+
 			return;
 		}
 
@@ -436,6 +458,7 @@ class Sender
 		$onBeforeStartResult = $this->message->onBeforeStart();
 		if ($onBeforeStartResult->isSuccess())
 		{
+			Model\LetterTable::update($this->letterId, ['ERROR_MESSAGE' => '']);
 			$this->status = PostingTable::STATUS_PART;
 			Model\PostingTable::update($this->postingId, ['STATUS' => $this->status]);
 		}
@@ -449,6 +472,37 @@ class Sender
 		{
 			Model\LetterTable::update($this->letterId, ['ERROR_MESSAGE' => $errorMessage]);
 		}
+	}
+
+	protected function checkGmailSenderLimit(): bool
+	{
+		if (
+			$this->status !== PostingTable::STATUS_NEW
+			|| $this->isTrigger
+			|| $this->isReiterate
+			|| $this->message->getCode() !== Message\iBase::CODE_MAIL
+			|| !Bitrix24\Service::isCloud()
+		)
+		{
+			return true;
+		}
+
+		$emailFrom = $this->message->getConfiguration()->getOption('EMAIL_FROM')->getValue();
+		$result = (new Bitrix24\Limitation\GmailSenderLimit())->checkPosting(
+			$emailFrom,
+			(int)$this->postingId,
+			true
+		);
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		$this->errorMessage = Bitrix24\Limitation\GmailSenderLimit::encodeSavedError(
+			implode(', ', $result->getErrorMessages())
+		);
+
+		return false;
 	}
 
 	/**
@@ -609,9 +663,13 @@ class Sender
 				$eventData = [];
 				if ($this->canDenySendToRecipient($recipient))
 				{
-					$this->updateRecipientStatus($recipient['ID'],PostingRecipientTable::SEND_RESULT_ERROR);
+					$isMissingAddress = empty($recipient['CONTACT_CODE']);
+					$recipientStatus = $isMissingAddress
+						? PostingRecipientTable::SEND_RESULT_ERROR
+						: PostingRecipientTable::SEND_RESULT_DENY;
+					$this->updateRecipientStatus($recipient['ID'], $recipientStatus);
 					$sendResult = false;
-					$eventData = $this->executeEvent($recipient, $sendResult);
+					$eventData = $isMissingAddress ? $this->executeEvent($recipient, $sendResult) : null;
 				}
 				elseif($this->canSendMessageToRecipient($recipient))
 				{

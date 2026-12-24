@@ -115,7 +115,7 @@ class DailyCounterTable extends Entity\DataManager
 
 
 		$update = array(
-			$fieldName => new DB\SqlExpression("?# + ?i", $fieldName, $increment),
+			$fieldName => new DB\SqlExpression("?#.?# + ?i", static::getTableName(), $fieldName, $increment),
 		);
 
 		static::mergeData($insert, $update);

@@ -2,12 +2,18 @@
 
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED!==true)die();
 
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardHolder;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardMarkTrait;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceHolder;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceMarkTrait;
 
-class CBPStateMachineWorkflowActivity extends CBPCompositeActivity implements IBPActivityEventListener, TasksPresenceHolder
+class CBPStateMachineWorkflowActivity extends CBPCompositeActivity implements
+	IBPActivityEventListener,
+	TasksPresenceHolder,
+	LoopGuardHolder
 {
 	use TasksPresenceMarkTrait;
+	use LoopGuardMarkTrait;
 
 	private $documentId = array();
 	private $workflowTemplateId = null;

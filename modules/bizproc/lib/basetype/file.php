@@ -76,6 +76,15 @@ class File extends Base
 	}
 
 	/**
+	 * A value refers to a file attached to a workflow or a document.
+	 * @return bool
+	 */
+	public static function isContextFree(): bool
+	{
+		return false;
+	}
+
+	/**
 	 * Get formats list.
 	 * @return array
 	 */
@@ -887,7 +896,28 @@ HTML;
 			return \CRestUtil::GetFile($value);
 		}
 
+		// A file value is an id, a list of ids or a map of ids (the iblock document reads files as id => src):
+		// any other array (the shape of an upload, name and tmp_name) never went through the is_uploaded_file()
+		// gate of extractValue(), and a document would save tmp_name, any file of the server.
+		if ($context !== FieldType::VALUE_CONTEXT_REST && is_array($value) && !self::isKeyedByIds($value))
+		{
+			return null;
+		}
+
 		return parent::externalizeValue($fieldType, $context, $value);
+	}
+
+	private static function isKeyedByIds(array $value): bool
+	{
+		foreach ($value as $key => $item)
+		{
+			if (!is_int($key) || is_array($item) || is_object($item))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	public static function internalizeValue(FieldType $fieldType, $context, $value)

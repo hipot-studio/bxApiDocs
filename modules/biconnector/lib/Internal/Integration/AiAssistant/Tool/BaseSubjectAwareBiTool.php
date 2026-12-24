@@ -23,6 +23,11 @@ abstract class BaseSubjectAwareBiTool extends SubjectAwareToolContract implement
 {
 	use BiToolBehaviour;
 
+	protected static function isPrivateChatRead(?RequestSubjectDto $subject): bool
+	{
+		return $subject !== null && method_exists($subject, 'isPrivateChatRead') && $subject->isPrivateChatRead();
+	}
+
 	/**
 	 * Enforces the per-user BI-tools rate limit and lets the pinned context win
 	 * over the arguments the model sent, then delegates to the base runner.

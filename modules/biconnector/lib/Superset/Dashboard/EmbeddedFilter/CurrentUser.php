@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter;
 
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Model\Dashboard;
+use Bitrix\BIConnector\Internal\Integration\HumanResources\DepartmentName;
 use Bitrix\Main\Engine\CurrentUser as User;
 use Bitrix\Main\Loader;
 use Bitrix\HumanResources\Type\MemberEntityType;
@@ -120,6 +121,51 @@ class CurrentUser extends UrlFilter
 				'#FILTER_VALUES#' => $this->formatFilterValues($filterStateValues),
 			]
 		);
+	}
+
+	/** Rehydrate only the selectable org nodes that still reach exactly the requested scope. */
+	public function resolveSelection(array $nodes, array $config): ?array
+	{
+		$selection = [];
+		foreach ($nodes as $node)
+		{
+			$node = preg_match('/^[0-9]+$/D', (string)$node) === 1 ? 'user_' . $node : (string)$node;
+			if (!preg_match('/^(user_|all_department_|only_users_department_)([1-9]\d*)$/D', $node, $match))
+			{
+				return null;
+			}
+			$selection[] = ['entityId' => $match[1] === 'user_' ? 'user' : 'department', 'id' => $node];
+		}
+		$full = ($config['controlValues']['allowFullStructure'] ?? false) === true
+			|| CompanyStructureFullAccessPolicy::forUser((int)$this->user->getId());
+		[$allowed, $userIds] = $this->getValuesToApply($selection, $full);
+		if (!$userIds || array_column($allowed, 'id') !== array_column($selection, 'id'))
+		{
+			return null;
+		}
+		foreach ($allowed as &$item)
+		{
+			$id = (int)substr($item['id'], strrpos($item['id'], '_') + 1);
+			if ($item['entityId'] === 'department')
+			{
+				$label = DepartmentName::get($id);
+			}
+			else
+			{
+				$user = \Bitrix\Main\UserTable::getRow([
+					'select' => ['NAME', 'LAST_NAME', 'LOGIN'], 'filter' => ['=ID' => $id, '=ACTIVE' => 'Y'],
+				]);
+				$label = $user ? \CUser::FormatName(\CSite::GetNameFormat(false), $user) : null;
+			}
+			if (!$label)
+			{
+				return null;
+			}
+			$item['label'] = $label;
+		}
+		unset($item);
+
+		return ['value' => array_values(array_unique($userIds)), 'state' => $allowed];
 	}
 
 	private function getValuesToApply(array $defaultValues, bool $allowFullStructure): array

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\StaffTrack\Internal\Service\Delivery;
 
+use Bitrix\StaffTrack\Internal\Geo\Distance;
+
 /**
  * The geometry of a delivery zone: up to ten contours of [lat, lon] vertices, without holes. A point is in the
  * zone when it is inside any of its contours by the even-odd rule, so a self-intersecting contour is not refused.
@@ -94,6 +96,14 @@ class ZoneGeometry
 			return false;
 		}
 
+		return $this->isInsideParts($parts, $latitude, $longitude);
+	}
+
+	/**
+	 * @param list<list<array{float|int, float|int}>> $parts
+	 */
+	public function isInsideParts(array $parts, float $latitude, float $longitude): bool
+	{
 		foreach ($parts as $part)
 		{
 			if ($this->isInsideContour($part, $latitude, $longitude))
@@ -103,6 +113,96 @@ class ZoneGeometry
 		}
 
 		return false;
+	}
+
+	/**
+	 * Returns how far the point is from the zone: none when it is inside, otherwise the distance to the nearest edge
+	 * of any part on the plane of a local equirectangular projection around the point, scaled as {@see Distance}
+	 * measures. Rounded up and no less than a meter, so only a point inside is at no distance - one on the edge that
+	 * the even-odd rule leaves outside is a meter away.
+	 *
+	 * @param list<list<array{float|int, float|int}>> $parts Contours accepted by validate().
+	 * @param float $latitude
+	 * @param float $longitude
+	 * @return int whole meters
+	 */
+	public function distanceInMeters(array $parts, float $latitude, float $longitude): int
+	{
+		if ($this->contains($parts, $latitude, $longitude))
+		{
+			return 0;
+		}
+
+		$metersPerLatitudeDegree = Distance::inMeters($latitude, $longitude, $latitude + 1, $longitude);
+		$metersPerLongitudeDegree = Distance::inMeters($latitude, 0.0, $latitude, 1.0);
+
+		$nearest = INF;
+		foreach ($parts as $part)
+		{
+			$lastKey = array_key_last($part);
+			if ($lastKey === null)
+			{
+				continue;
+			}
+
+			[$previousX, $previousY] = $this->project(
+				$part[$lastKey],
+				$latitude,
+				$longitude,
+				$metersPerLatitudeDegree,
+				$metersPerLongitudeDegree,
+			);
+			foreach ($part as $vertex)
+			{
+				[$x, $y] = $this->project(
+					$vertex,
+					$latitude,
+					$longitude,
+					$metersPerLatitudeDegree,
+					$metersPerLongitudeDegree,
+				);
+				$nearest = min($nearest, $this->distanceToSegment($previousX, $previousY, $x, $y));
+				$previousX = $x;
+				$previousY = $y;
+			}
+		}
+
+		return max(1, (int)ceil($nearest));
+	}
+
+	/**
+	 * The vertex on the plane whose origin is the point: x to the east, y to the north, in meters. A step across the
+	 * antimeridian goes the shorter way round, as {@see Distance} takes it.
+	 *
+	 * @param array{float|int, float|int} $vertex
+	 * @return array{float, float}
+	 */
+	private function project(
+		array $vertex,
+		float $latitude,
+		float $longitude,
+		float $metersPerLatitudeDegree,
+		float $metersPerLongitudeDegree,
+	): array
+	{
+		$longitudeDegrees = $vertex[1] - $longitude;
+		$longitudeDegrees -= 360 * round($longitudeDegrees / 360);
+
+		return [$longitudeDegrees * $metersPerLongitudeDegree, ($vertex[0] - $latitude) * $metersPerLatitudeDegree];
+	}
+
+	/**
+	 * The distance from the origin of the plane to the segment between two points.
+	 */
+	private function distanceToSegment(float $startX, float $startY, float $endX, float $endY): float
+	{
+		$deltaX = $endX - $startX;
+		$deltaY = $endY - $startY;
+		$lengthSquared = $deltaX * $deltaX + $deltaY * $deltaY;
+		$share = $lengthSquared > 0 ? -($startX * $deltaX + $startY * $deltaY) / $lengthSquared : 0.0;
+		$share = max(0.0, min(1.0, $share));
+
+		return hypot($startX + $share * $deltaX, $startY + $share * $deltaY);
 	}
 
 	private function isValidPart(mixed $part): bool

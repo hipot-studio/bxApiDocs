@@ -14,7 +14,7 @@ class HotkeysOptionsService
 {
 	/**
 	 * Contract with the frontend: these mirror HOTKEYS_OPTION_CATEGORY / HOTKEYS_OPTION_NAME in
-	 * bizprocdesigner/install/js/bizprocdesigner/editor/chart/src/entities/hotkeys/api/hotkeys-api.js
+	 * bizprocdesigner/install/js/bizprocdesigner/editor/chart/internal/model/src/entities/hotkeys/api/hotkeys-api.js
 	 * (branch bp/task-737919, not merged here yet). Renaming either side silently disables the feature,
 	 * so keep both in sync.
 	 */

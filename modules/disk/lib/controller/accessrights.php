@@ -38,6 +38,7 @@ use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\ExternalLinkTable;
 use Bitrix\Disk\Internals\ObjectOptionsTable;
 use Bitrix\Disk\Internals\SharingTable;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\Public\Provider\ExternalLinkProvider;
 use Bitrix\Disk\Public\Provider\ExternalLinkTariffProvider;
 use Bitrix\Disk\Type\AccessRight;
@@ -45,6 +46,7 @@ use Bitrix\Disk\TypeFile;
 use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\AutoWire\BinderArgumentException;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
@@ -327,7 +329,8 @@ final class AccessRights extends Engine\Controller
 	): ?array
 	{
 		$isFolder = $object instanceof Folder;
-		$objectOptions = $object->getRealObject()->getObjectOptions();
+		$realObject = $object->getRealObject();
+		$objectOptions = $realObject->getObjectOptions();
 		$isObjectEditable = $canEdit && $this->isObjectEditable($object->getRealObject());
 		$membersAccessDisableReason = $this->checkManageMembersAccess($object->getRealObject());
 		$membersAccess = $this->processActionShowSharingDetailChangeRights($object, $membersAccessDisableReason);
@@ -343,6 +346,9 @@ final class AccessRights extends Engine\Controller
 			'fileName' => $object->getName(),
 			'typeFile' => $isFolder ? null : $object->getTypeFile(),
 			'isFolder' => $isFolder,
+			'isPasswordProtected' => $realObject instanceof File
+				&& $realObject->isPasswordProtected()
+				&& Feature::isEnabled(PasswordProtectedBadgeFlag::class),
 			'allowManagePublicAccessWithViewingRights' =>
 				$objectOptions[ObjectOptionsTable::NAME_ALLOW_MANAGE_PUBLIC_ACCESS_ON_READ]
 			,

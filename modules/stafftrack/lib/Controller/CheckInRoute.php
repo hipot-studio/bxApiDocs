@@ -19,6 +19,7 @@ use Bitrix\StaffTrack\Public\Provider\CheckInFocusProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInFocusScope;
 use Bitrix\StaffTrack\Public\Provider\CheckInProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInSectionUrlProvider;
+use Bitrix\StaffTrack\Public\Provider\GeoProvider;
 use Bitrix\StaffTrack\Public\Services\DayAddressQueue;
 use Bitrix\StaffTrack\Public\Services\EmployeeRouteAccessService;
 use Bitrix\StaffTrack\Public\Services\PointSnapshot;
@@ -46,6 +47,11 @@ class CheckInRoute extends Controller
 				],
 			],
 			'getLastPointSnapshot' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
+			'getPointAddress' => [
 				'+prefilters' => [
 					new CloseSession(),
 				],
@@ -217,6 +223,53 @@ class CheckInRoute extends Controller
 		return [
 			'snapshotUrl' => $this->getPointSnapshot()->renderUrl((float)$point['lat'], (float)$point['lon']),
 		];
+	}
+
+	/**
+	 * @return array{address: string|null}|null
+	 */
+	public function getPointAddressAction(int $employeeId, int $checkInId): ?array
+	{
+		$viewerId = (int)CurrentUser::get()->getId();
+		if (!$this->canViewRoute($viewerId, $employeeId))
+		{
+			$this->addError(new Error('Access denied', self::ACCESS_DENIED));
+
+			return null;
+		}
+
+		$point = $this->getCheckInProvider()->getPointOfUser(
+			$employeeId,
+			$checkInId,
+			$this->getTimezoneOffset($employeeId),
+		);
+
+		if ($point === null)
+		{
+			return ['address' => null];
+		}
+
+		$address = trim((string)($point['address'] ?? ''));
+		if ($address === '')
+		{
+			$address = trim($this->resolvePointAddress((float)$point['lat'], (float)$point['lon']));
+		}
+
+		return ['address' => $address === '' ? null : $address];
+	}
+
+	protected function resolvePointAddress(float $lat, float $lon): string
+	{
+		try
+		{
+			$result = (new GeoProvider($lat, $lon))->getAddress();
+		}
+		catch (\Throwable)
+		{
+			return '';
+		}
+
+		return $result->isSuccess() ? (string)($result->getData()['address'] ?? '') : '';
 	}
 
 	/**

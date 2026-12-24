@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\ExternalLink;
 
+use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\ExternalLink;
 use Bitrix\Disk\Internal\Enum\ExternalLinkScenario;
@@ -175,7 +176,7 @@ final class MailAttachmentExternalLinkService
 		{
 			foreach ($obsoleteLinks as $obsoleteLink)
 			{
-				if (!$obsoleteLink->delete())
+				if (!AuditOperationContextStack::runWithoutAudit(fn() => $obsoleteLink->delete()))
 				{
 					$this->rollback($connection);
 

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Seo\WebHook;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Context;
 use Bitrix\Main\Error;
@@ -10,7 +11,9 @@ use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Web\Json;
 use Bitrix\Seo\Engine\Bitrix as EngineBitrix;
+use Bitrix\Seo\LeadAds;
 use Bitrix\Seo\Region\VkAvailability;
+use Bitrix\Seo\Retargeting\Services\RequestFacebook;
 
 /**
  * Class Service
@@ -310,12 +313,27 @@ class Service
 			return false;
 		}
 
-		if (!$engine->getInterface())
+		$regionalProxyUrl = null;
+		if (
+			($parameters['CODE'] ?? null) === LeadAds\Service::getEngineCode(LeadAds\Service::TYPE_FACEBOOK)
+			&& Application::getInstance()->getLicense()->getRegion() !== 'ru'
+		)
 		{
-			return false;
+			$regionalProxyUrl = (new RequestFacebook())->getProxyUrl();
 		}
 
-		$response = $engine->getInterface()->getTransport()->call($methodName, $parameters);
+		if ($methodName === 'seo.client.webhook.remove' && $regionalProxyUrl !== null)
+		{
+			$response = $engine->queryWithProxyFallback(
+				$regionalProxyUrl,
+				static fn(\CBitrixSeoOAuthInterface $interface) => $interface->getTransport()->call($methodName, $parameters),
+			);
+		}
+		else
+		{
+			$requestEngine = $regionalProxyUrl !== null ? $engine->withProxyUrl($regionalProxyUrl) : $engine;
+			$response = $requestEngine->getInterface()?->getTransport()->call($methodName, $parameters);
+		}
 
 		return (isset($response['result']['RESULT']) && $response['result']['RESULT']);
 	}

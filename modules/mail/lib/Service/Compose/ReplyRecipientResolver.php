@@ -55,6 +55,54 @@ class ReplyRecipientResolver
 		];
 	}
 
+	/**
+	 * Entity selector items of one field with the CRM identity of their addresses (contract C4): such an item
+	 * stays an address book item and carries the CRM entity and the 'crm' source in its custom data. An
+	 * address named twice is kept once, and the CRM item wins over the plain one.
+	 *
+	 * @param array<string, array{entityType: string, entityId: int}> $identities Lowercase address => entity.
+	 */
+	public function applyCrmIdentities(array $items, array $identities): array
+	{
+		$result = [];
+
+		foreach ($items as $item)
+		{
+			$customData = (array)($item['customData'] ?? []);
+			$email = (string)($customData['email'] ?? $item['id'] ?? '');
+			$key = mb_strtolower($email);
+			$identity = $identities[$key] ?? null;
+
+			if ($identity !== null)
+			{
+				$item['customData'] = array_merge(
+					[
+						'email' => $email,
+						'name' => (string)($customData['name'] ?? $email),
+					],
+					$customData,
+					[
+						'entityType' => $identity['entityType'],
+						'entityId' => $identity['entityId'],
+						'source' => 'crm',
+					],
+				);
+			}
+
+			if (!isset($result[$key]) || ($identity !== null && !$this->hasCrmIdentity($result[$key])))
+			{
+				$result[$key] = $item;
+			}
+		}
+
+		return array_values($result);
+	}
+
+	private function hasCrmIdentity(array $item): bool
+	{
+		return ($item['customData']['source'] ?? null) === 'crm';
+	}
+
 	private function resolveTo(array $message, string $scenario): array
 	{
 		if ($scenario === ComposeFormDataProvider::SCENARIO_REPLY_ALL)

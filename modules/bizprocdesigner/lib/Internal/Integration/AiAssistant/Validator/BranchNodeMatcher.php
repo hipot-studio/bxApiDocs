@@ -74,10 +74,7 @@ final class BranchNodeMatcher
 			{
 				foreach ($rule->constructions as $construction)
 				{
-					if (
-						$construction->type === AgentComplexConstruction::TYPE_ACTION
-						|| $construction->type === AgentComplexConstruction::TYPE_FILTER
-					)
+					if ($construction->carriesSettings())
 					{
 						return false;
 					}

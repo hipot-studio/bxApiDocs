@@ -5,6 +5,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true) die();
 use Bitrix\Mail;
 use Bitrix\Mail\Helper\DownloadResponse;
 use Bitrix\Mail\Helper\MailboxAccess;
+use Bitrix\Mail\Helper\Message\CrmActivityUnbinding;
 use Bitrix\Mail\Helper\Message\Loader\QueryBuilder;
 use Bitrix\Mail\Integration\Calendar\ICal\ICalMailManager;
 use Bitrix\Mail\Internals\MessageAccessTable;
@@ -19,6 +20,7 @@ use Bitrix\Mail\Helper\Cache\SanitizedBodyCache;
 use Bitrix\Mail\Helper\Label\LabelsFeature;
 use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
+use Bitrix\Mail\Internal\Service\Mailbox\MailboxLinkPolicy;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationActionGuard;
 use Bitrix\Mail\Integration\AI;
 
@@ -502,7 +504,8 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 			$mailBox = $this->getMailbox((int)$message['MAILBOX_ID']);
 			if ($mailBox)
 			{
-				if ($link = $mailBox->getLink())
+				$link = MailboxLinkPolicy::toSafeHref((string)$mailBox->getLink());
+				if ($link !== null)
 				{
 					$message['hideFastReplyPanel'] = true;
 					$message['hideMailControlPanel'] = true;
@@ -621,6 +624,13 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 				);
 			}
 		}
+
+		$message['__crm_unbind_allowed'] = empty($binds[MessageAccessTable::ENTITY_TYPE_CRM_ACTIVITY])
+			|| !$this->isCrmEnable
+			|| CrmActivityUnbinding::canUnbindActivities(
+				CrmActivityUnbinding::filterExisting($binds[MessageAccessTable::ENTITY_TYPE_CRM_ACTIVITY]),
+			)
+		;
 
 		if (!empty($binds[MessageAccessTable::ENTITY_TYPE_BLOG_POST]) && Main\Loader::includeModule('blog'))
 		{

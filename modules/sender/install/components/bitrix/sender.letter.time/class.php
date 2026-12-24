@@ -6,13 +6,13 @@ use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Mail;
 use Bitrix\Main\Mail\SenderSendCounter;
-use Bitrix\Main\Type;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Main\ModuleManager;
 use Bitrix\Sender\Access\ActionDictionary;
 use Bitrix\Sender\Dispatch;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Integration;
+use Bitrix\Sender\Integration\Bitrix24\Limitation\GmailSenderLimit;
 use Bitrix\Sender\Internals\CommonSenderComponent;
 use Bitrix\Sender\Internals\PrettyDate;
 use Bitrix\Sender\Security;
@@ -84,14 +84,10 @@ class SenderLetterTimeComponent extends CommonSenderComponent
 
 	protected function preparePost()
 	{
-		$dateTime = null;
 		$code = $this->request->get('LETTER_TIME');
-		if (Type\DateTime::isCorrect($code))
+		$dateTime = Dispatch\MethodTime::createDateTimeFromUserTime(is_string($code) ? $code : null);
+		if ($dateTime)
 		{
-			/** @var Type\DateTime $dateTime Time */
-			$dateTime = new Type\DateTime($code);
-			$diff = \CTimeZone::GetOffset();
-			$dateTime->add(($diff > 0 ? "-" : "") . "PT" . abs($diff) . "S");
 			$code = 'time';
 		}
 
@@ -106,6 +102,10 @@ class SenderLetterTimeComponent extends CommonSenderComponent
 			switch ($code)
 			{
 				case 'now':
+					if (!$this->checkGmailSenderLimitBeforeSendNow())
+					{
+						return;
+					}
 					$method->now();
 					break;
 
@@ -118,17 +118,24 @@ class SenderLetterTimeComponent extends CommonSenderComponent
 					{
 						$this->errors->setError(new Error(Loc::getMessage('SENDER_LETTER_TIME_COMP_ERR_SCHEDULE_WRONG_TIME')));
 					}
-					if (empty($scheduleWeekDays))
+					$schedule = (new Dispatch\MethodSchedule($this->letter))
+						->setMonthsOfYear($scheduleMonths)
+						->setDaysOfMonth($scheduleMonthDays)
+						->setDaysOfWeek($scheduleWeekDays)
+					;
+					if ($scheduleTime)
+					{
+						$schedule->setTime($scheduleTime[0], $scheduleTime[1]);
+					}
+					if (!$scheduleWeekDays || ($scheduleMonths && $scheduleMonthDays && !$schedule->getNextDate()))
 					{
 						$this->errors->setError(new Error(Loc::getMessage('SENDER_LETTER_TIME_COMP_ERR_SCHEDULE_WRONG_WEEK_DAYS')));
 					}
-					$method->set(
-						(new Dispatch\MethodSchedule($this->letter))
-							->setMonthsOfYear($scheduleMonths)
-							->setDaysOfMonth($scheduleMonthDays)
-							->setDaysOfWeek($scheduleWeekDays)
-							->setTime($scheduleTime[0], $scheduleTime[1])
-					);
+					if (!$this->errors->isEmpty())
+					{
+						return;
+					}
+					$method->set($schedule);
 					break;
 
 				case Dispatch\Method::TIME:
@@ -180,6 +187,35 @@ class SenderLetterTimeComponent extends CommonSenderComponent
 		}
 	}
 
+	/**
+	 * Sending now goes through the planned status, which the synchronous check of the letter skips,
+	 * so a used-up daily quota is reported here; the audience is checked by the agent after the rebuild.
+	 */
+	private function checkGmailSenderLimitBeforeSendNow(): bool
+	{
+		if (!$this->arParams['IS_MAIL_TRANSPORT'])
+		{
+			return true;
+		}
+
+		$emailFrom = (string)$this->letter->getMessage()->getConfiguration()->get('EMAIL_FROM', '');
+		$result = (new GmailSenderLimit())->checkLaunch(
+			$emailFrom,
+			(int)$this->letter->get('POSTING_ID'),
+			Integration\Bitrix24\Service::isCloud()
+		);
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		// The fresh answer goes before a reason saved by an earlier background block.
+		$this->user_errors = array_merge($result->getErrors(), $this->user_errors);
+		$this->errors->add($result->getErrors());
+
+		return false;
+	}
+
 	protected function prepareResult()
 	{
 		/* Set title */
@@ -224,6 +260,21 @@ class SenderLetterTimeComponent extends CommonSenderComponent
 			$this->errors->setError(new Error(Loc::getMessage('SENDER_LETTER_TIME_COMP_ERR_NO_LETTER')));
 			return false;
 		}
+
+		$errorMessage = GmailSenderLimit::decodeSavedError(
+			trim((string)$this->letter->get('ERROR_MESSAGE'))
+		);
+		if (
+			$errorMessage !== null
+			&& GmailSenderLimit::isApplicable(
+				(string)$email,
+				Integration\Bitrix24\Service::isCloud()
+			)
+		)
+		{
+			$this->user_errors[] = new Error($errorMessage, GmailSenderLimit::ERROR_LIMIT);
+		}
+		$this->arResult['USER_ERRORS'] = $this->user_errors;
 
 
 		// Process POST

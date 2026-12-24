@@ -44,4 +44,14 @@ final class EmbeddingMenuProvider
 
 		return (new Embedding\EmbeddingMenuProvider())->getLeftMenuItems($placement);
 	}
+
+	public function getAccessibleIds(string $placement, int $userId): array
+	{
+		if (!$this->isAvailable())
+		{
+			return [];
+		}
+
+		return (new Embedding\EmbeddingMenuProvider())->getAccessibleIds($placement, $userId);
+	}
 }

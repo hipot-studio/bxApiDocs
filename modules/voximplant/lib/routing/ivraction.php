@@ -55,10 +55,9 @@ class IvrAction extends Node
 				}
 				else
 				{
-					list($directNode, $nextNode) = Router::buildQueueGraph($entityInfo['ENTITY_ID'], $config['TIMEMAN'] === 'Y');
+					$directNode = Router::buildQueueGraph($entityInfo['ENTITY_ID'], $config['TIMEMAN'] === 'Y');
 				}
 				$this->setNext($directNode);
-				$lastNode = $nextNode;
 			}
 			else
 			{

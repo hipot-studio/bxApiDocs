@@ -24,9 +24,8 @@ class Message extends Controller
 			[
 				new Main\Engine\ActionFilter\ContentType([Main\Engine\ActionFilter\ContentType::JSON, 'application/x-www-form-urlencoded']),
 				new Main\Engine\ActionFilter\Authentication(),
-				new Main\Engine\ActionFilter\HttpMethod(
-					[Main\Engine\ActionFilter\HttpMethod::METHOD_GET, Main\Engine\ActionFilter\HttpMethod::METHOD_POST]
-				),
+				new Main\Engine\ActionFilter\HttpMethod([Main\Engine\ActionFilter\HttpMethod::METHOD_POST]),
+				new Main\Engine\ActionFilter\Csrf(),
 				new Intranet\ActionFilter\IntranetUser(),
 			];
 	}
@@ -171,9 +170,6 @@ class Message extends Controller
 	}
 
 	/**
-	 * The controller allows GET and drops Csrf from the default prefilters,
-	 * so a state-changing action has to ask for both back.
-	 *
 	 * @param string $id Composite grid id "{uidId}-{mailboxId}"
 	 * @param string $isFavorite Target state, 'Y' to add, otherwise remove
 	 * @return array{id: string, isFavorite: bool}|null
@@ -275,14 +271,14 @@ class Message extends Controller
 	}
 
 	/**
-	 * @param array $ids
-	 * @return bool
+	 * @return bool|array{bindings: array<int, array{crmBindId: int, crmBindTypeId: int}>}
 	 */
-	public function createCrmActivitiesAction(array $ids): bool
+	public function createCrmActivitiesAction(array $ids, bool $includeBindings = false): array|bool
 	{
+		$bindings = [];
 		foreach ($ids as $id)
 		{
-			$result = \Bitrix\Mail\Helper\Message\MessageActions::createCrmActivity($id, 1);
+			$result = \Bitrix\Mail\Helper\Message\MessageActions::createCrmActivity($id, includeBinding: $includeBindings);
 
 			if (!$result->isSuccess())
 			{
@@ -291,8 +287,13 @@ class Message extends Controller
 
 				return false;
 			}
+
+			if ($includeBindings)
+			{
+				$bindings[$id] = $result->getData();
+			}
 		}
 
-		return true;
+		return $includeBindings ? ['bindings' => $bindings] : true;
 	}
 }

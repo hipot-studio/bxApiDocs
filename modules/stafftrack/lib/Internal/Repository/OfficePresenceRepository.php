@@ -40,6 +40,7 @@ class OfficePresenceRepository
 	 */
 	public function getByUserId(int $userId): ?array
 	{
+		/** @var array{USER_ID: int, OFFICE_ID: int, IN_ZONE_DATE: ?DateTime, LAST_POINT_DATE: DateTime}|false $row */
 		$row = OfficePresenceTable::getByPrimary($userId, ['select' => self::COLUMNS])->fetch();
 
 		return $row === false ? null : $row;
@@ -211,6 +212,8 @@ class OfficePresenceRepository
 	 * the comparison was earned in a moment the row already knows a better one for.
 	 *
 	 * @param array{OFFICE_ID: int, IN_ZONE_DATE: ?DateTime, LAST_POINT_DATE: DateTime} $row
+	 * @return array{LAST_POINT_DATE?: DateTime}
+	 *     |array{LAST_POINT_DATE?: DateTime, IN_ZONE_DATE: DateTime, OFFICE_ID: int}
 	 */
 	private function raisedFields(array $row, int $officeId, DateTime $lastPointDate, ?DateTime $inZoneDate): array
 	{
@@ -240,7 +243,8 @@ class OfficePresenceRepository
 	 * assigns left to right and may already show the raised moment there, PostgreSQL shows the old one,
 	 * and both answer the same under "<=".
 	 *
-	 * @param array{LAST_POINT_DATE?: DateTime, IN_ZONE_DATE?: DateTime, OFFICE_ID?: int} $fields
+	 * @param array{LAST_POINT_DATE?: DateTime}
+	 *     |array{LAST_POINT_DATE?: DateTime, IN_ZONE_DATE: DateTime, OFFICE_ID: int} $fields
 	 * @return array<string, SqlExpression>
 	 */
 	private function monotonicAssignments(array $fields): array

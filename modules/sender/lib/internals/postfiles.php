@@ -85,12 +85,17 @@ class PostFiles
 				$result[] = $fileId;
 			}
 		}
+		$uploadedFiles = $result;
 
 		$result = array_merge($result, $this->getExisted($files));
 
 		// the file input keeps posting a removed file among the values, marking it in "<name>_del" only
 		$deletedFiles = $this->getDeleted();
 		$result = array_values(array_diff($result, $deletedFiles));
+
+		// a removal mark comes from the client, so only files of this letter may be deleted by it
+		$ownFiles = array_map('intval', array_merge($savedFiles, $uploadedFiles));
+		$deletedFiles = array_intersect($deletedFiles, $ownFiles);
 
 		$filesToDelete = array_diff($savedFiles, $result);
 		$filesToDelete = array_merge($deletedFiles, $filesToDelete);

@@ -156,6 +156,17 @@ class Auth
 					}
 					$result['canUseRecoveryCodes'] = $otpService->isRecoveryCodesEnabled();
 				}
+
+				if (
+					$otpService
+					&& $otpService->isMessengerConfirmOffered((int)$APPLICATION->GetPageProperty('api_version'))
+				)
+				{
+					$portalUserId = self::resolvePortalUserId(is_array($otpParams) ? $otpParams : []);
+					$result['canUseMessengerConfirm'] =
+						$portalUserId !== null && $otpService->canUseMessengerConfirm($portalUserId)
+					;
+				}
 			}
 		}
 

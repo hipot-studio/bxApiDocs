@@ -5,6 +5,7 @@ use Bitrix\Main\Context;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
+use Bitrix\Sender\Internals\PrettyDate;
 use Bitrix\Sender\MailingChainTable;
 use Bitrix\Sender\PostingTable;
 use Bitrix\Sender\Stat\Statistics;
@@ -154,7 +155,9 @@ class SenderCampaignStatComponent extends CBitrixComponent
 			$arResult['DATA']['posting']['linkParams'] = $arResult['POSTING']['LINK_PARAMS'];
 			if ($arResult['POSTING']['DATE_SENT'])
 			{
-				$arResult['DATA']['posting']['dateSent'] = FormatDate('x', $arResult['POSTING']['DATE_SENT']->getTimestamp());
+				$arResult['DATA']['posting']['dateSent'] = PrettyDate::formatSentDateTime(
+					$arResult['POSTING']['DATE_SENT']
+				);
 			}
 
 			$arResult['DATA']['posting']['createdBy'] = array(

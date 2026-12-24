@@ -12,6 +12,9 @@ class ScheduledTriggerMessage extends AbstractMessage
 		public readonly int $templateId,
 		public readonly string $triggerName,
 		public readonly ?string $scheduledAt,
+		// unix time of the slot the runner sends a schedule that spreads its start for, marks the start to be paced;
+		// null for any other schedule and for an older message
+		public readonly ?int $spreadSlot = null,
 	)
 	{
 	}
@@ -22,6 +25,7 @@ class ScheduledTriggerMessage extends AbstractMessage
 			'templateId' => $this->templateId,
 			'triggerName' => $this->triggerName,
 			'scheduledAt' => $this->scheduledAt,
+			'spreadSlot' => $this->spreadSlot,
 		];
 	}
 }

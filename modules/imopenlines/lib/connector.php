@@ -19,6 +19,7 @@ use Bitrix\Im\User;
 use Bitrix\Im\V2\Entity\User\User as UserV2;
 use Bitrix\Im\Model\ChatTable;
 use Bitrix\Im\Model\MessageTable;
+use Bitrix\Im\Model\MessageParamTable;
 use Bitrix\Im\V2\Entity\User\Data\BotData;
 use Bitrix\Imbot\Bot\CopilotChatBot;
 
@@ -39,6 +40,12 @@ class Connector
 	public const DELIVER_OPERATION_UPDATE = 'update';
 
 	public const LOCK_MAX_ITERATIONS = 3;
+
+	// Ids of imconnector connectors (Library::ID_MAXBUSINESS_CONNECTOR) as plain strings: a reference to a class
+	// of another module in a constant expression breaks handlers that run without imconnector loaded.
+	private const CONNECTORS_WITH_REPLY_QUOTE = [
+		'maxbusiness',
+	];
 
 	/** Session fields an external connector is allowed to update through `extra`, kept as a map */
 	private const SESSION_EXTRA_ALLOWED_FIELDS = [
@@ -2208,6 +2215,8 @@ class Connector
 				return false;
 			}
 
+			$messageFields = self::quoteRepliedMessage($connectorId, $messageFields);
+
 			// Skip operator-name signature only when the sticker travels as a network carrier: there the peer
 			// renders the image alone, while other connectors still send the sticker as a signed image file.
 			if (
@@ -3617,6 +3626,53 @@ class Connector
 		}
 
 		return false;
+	}
+
+	/**
+	 * The portal does not pass REPLY_ID to the connector, so for a connector without replies of its
+	 * own the message the operator replies to goes ahead of the text as the quote of the messenger.
+	 * A message the client has never seen, a hidden note of the silent mode, is not quoted.
+	 */
+	private static function quoteRepliedMessage(string $connectorId, array $messageFields): array
+	{
+		$replyId = (int)($messageFields['PARAMS']['REPLY_ID'] ?? 0);
+		if (
+			$replyId <= 0
+			|| !in_array($connectorId, self::CONNECTORS_WITH_REPLY_QUOTE, true)
+			|| !Loader::includeModule('im')
+		)
+		{
+			return $messageFields;
+		}
+
+		$repliedMessage = MessageTable::getRow([
+			'select' => ['MESSAGE'],
+			'filter' => ['=ID' => $replyId, '=CHAT_ID' => (int)($messageFields['TO_CHAT_ID'] ?? 0)],
+		]);
+		$repliedText = trim((string)preg_replace('/^>>.*(\R|$)/m', '', (string)($repliedMessage['MESSAGE'] ?? '')));
+		if ($repliedText === '' || self::isHiddenMessage($replyId))
+		{
+			return $messageFields;
+		}
+
+		$messageFields['MESSAGE'] =
+			'>>' . implode("\n>>", preg_split('/\r\n|\r|\n/', $repliedText)) . "\n"
+			. ($messageFields['MESSAGE'] ?? '')
+		;
+
+		return $messageFields;
+	}
+
+	private static function isHiddenMessage(int $messageId): bool
+	{
+		return (bool)MessageParamTable::getRow([
+			'select' => ['ID'],
+			'filter' => [
+				'=MESSAGE_ID' => $messageId,
+				'=PARAM_NAME' => 'COMPONENT_ID',
+				'=PARAM_VALUE' => 'HiddenMessage',
+			],
+		]);
 	}
 
 	/**

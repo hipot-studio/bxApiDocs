@@ -10,6 +10,7 @@ use Bitrix\Disk\Internal\Dto\Audit\AuditObjectSnapshot;
 use Bitrix\Disk\Internal\Dto\Audit\AuditSubject;
 use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
 use Bitrix\Disk\Internal\Service\Audit\AuditEventCodeRegistry;
+use Bitrix\Disk\Internal\Service\Audit\AuditBulkDetails;
 use Bitrix\Disk\Internal\Service\Audit\AuditRightsDetails;
 use Bitrix\Disk\Public\Event\AbstractEvent;
 use Bitrix\Main\Type\DateTime;
@@ -20,6 +21,7 @@ abstract class AbstractAuditEvent extends AbstractEvent
 	public const EVENT_NAME = 'onAuditDomainEvent';
 
 	public const SOURCE_OBJECT_LIFECYCLE = 'object_lifecycle';
+	public const SOURCE_BULK_OPERATION = 'bulk_operation';
 	public const SOURCE_RIGHTS = 'rights';
 	public const SOURCE_PUBLIC_LINK = 'public_link';
 	public const SOURCE_UNIFIED_LINK = 'unified_link';
@@ -47,7 +49,14 @@ abstract class AbstractAuditEvent extends AbstractEvent
 		$this->assertKnownSource($source);
 		$this->assertKnownTargetType($targetType);
 		$this->assertNotEmpty($targetId, 'targetId');
-		AuditRightsDetails::validate($eventCode->value, $details);
+		if (AuditBulkDetails::isBulkEvent($eventCode->value))
+		{
+			AuditBulkDetails::validate($details);
+		}
+		else
+		{
+			AuditRightsDetails::validate($eventCode->value, $details);
+		}
 
 		$this->occurredAt = $occurredAt !== null ? clone $occurredAt : new DateTime();
 
@@ -84,6 +93,7 @@ abstract class AbstractAuditEvent extends AbstractEvent
 	{
 		return [
 			self::SOURCE_OBJECT_LIFECYCLE,
+			self::SOURCE_BULK_OPERATION,
 			self::SOURCE_RIGHTS,
 			self::SOURCE_PUBLIC_LINK,
 			self::SOURCE_UNIFIED_LINK,
@@ -112,6 +122,7 @@ abstract class AbstractAuditEvent extends AbstractEvent
 				AuditEventCodeRegistry::TARGET_PUBLIC_LINK,
 				AuditEventCodeRegistry::TARGET_UNIFIED_LINK,
 				AuditEventCodeRegistry::TARGET_TRASHCAN,
+				AuditEventCodeRegistry::TARGET_BULK_OPERATION,
 			],
 			true,
 		))

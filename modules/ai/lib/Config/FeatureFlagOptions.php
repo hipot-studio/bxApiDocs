@@ -22,14 +22,15 @@ namespace Bitrix\AI\Config;
  * ages the first rewrite would report it as released today - the very defect the seeding exists
  * to prevent. Adding a name here needs nothing: an excluded option is never reported.
  *
- * Watched release flags of this module today: `tariff_limit_policy_enabled`,
- * `bitrixgpt_enabled_west`, `bitrixgpt_vl_enabled`.
+ * Watched release flags of this module today: `bitrixgpt_enabled_west`, `bitrixgpt_vl_enabled`.
  */
 final class FeatureFlagOptions
 {
 	private const EXCLUDED_OPTIONS = [
-		// Limit checking mode, not a release.
+		// Operational limit-check mode.
 		'check_limits',
+		// Retired tariff policy switch, not a release.
+		'tariff_limit_policy_enabled',
 		// Engineering queue modes.
 		'force_queue',
 		'queue_mode',

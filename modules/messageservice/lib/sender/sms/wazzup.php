@@ -118,13 +118,7 @@ class Wazzup extends Sender\BaseConfigurable
 
 	public static function onReceivedStatusDelivered(Event $event): bool
 	{
-		$params = $event->getParameters();
-		if (empty($params) || empty($params['id']))
-		{
-			return false;
-		}
-
-		$message = \Bitrix\MessageService\Message::loadByExternalId(self::ID, $params['id']);
+		$message = self::loadMessageByStatusEvent($event);
 		if ($message && $message->getStatusId() < MessageStatus::DELIVERED)
 		{
 			return $message->updateStatus(MessageStatus::DELIVERED);
@@ -135,19 +129,46 @@ class Wazzup extends Sender\BaseConfigurable
 
 	public static function onReceivedStatusRead(Event $event): bool
 	{
-		$params = $event->getParameters();
-		if (empty($params) || empty($params['id']))
-		{
-			return false;
-		}
-
-		$message = \Bitrix\MessageService\Message::loadByExternalId(self::ID, $params['id']);
+		$message = self::loadMessageByStatusEvent($event);
 		if ($message && $message->getStatusId() < MessageStatus::READ)
 		{
 			return $message->updateStatus(MessageStatus::READ);
 		}
 
 		return false;
+	}
+
+	/**
+	 * The status events of imconnector come from every connector, a custom REST connector included,
+	 * so only Wazzup events with a scalar message ID are taken.
+	 */
+	private static function loadMessageByStatusEvent(Event $event): ?\Bitrix\MessageService\Message
+	{
+		$params = $event->getParameters();
+		if (($params['connector'] ?? null) !== Library::ID_WAZZUP_CONNECTOR)
+		{
+			return null;
+		}
+
+		$externalId = $params['id'] ?? null;
+		if (is_array($externalId))
+		{
+			// Outgoing messages store the first element of the connector message ID list.
+			$externalId = reset($externalId);
+		}
+
+		if (!is_string($externalId) && !is_int($externalId))
+		{
+			return null;
+		}
+
+		$externalId = (string)$externalId;
+		if ($externalId === '')
+		{
+			return null;
+		}
+
+		return \Bitrix\MessageService\Message::loadByExternalId(self::ID, $externalId);
 	}
 
 	public function canUse()

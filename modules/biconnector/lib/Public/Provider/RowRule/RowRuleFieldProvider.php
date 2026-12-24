@@ -48,12 +48,16 @@ class RowRuleFieldProvider
 	}
 
 	/**
-	 * @return array{items: array{code: string, name: string, type: string}[]} Sorted by name.
+	 * @return array{items: array{code: string, name: string, type: string, source: ?string}[]} Sorted by name;
+	 *     `source` is the source type of an external dataset, null for a table of the product.
 	 */
 	public function getTables(): array
 	{
+		$titles = ($this->titlesLoader)();
+		$sources = $this->tableTypeReader->getTypes(array_map('strval', array_keys($titles)));
+
 		$items = [];
-		foreach (($this->titlesLoader)() as $code => $name)
+		foreach ($titles as $code => $name)
 		{
 			$code = (string)$code;
 			$items[] = [
@@ -62,6 +66,7 @@ class RowRuleFieldProvider
 				'type' => ($this->userTableChecker)($code)
 					? TableGroupService::TABLE_TYPE_CUSTOM
 					: TableGroupService::TABLE_TYPE_SYSTEM,
+				'source' => ($sources[$code] ?? null)?->value,
 			];
 		}
 

@@ -6,7 +6,6 @@ namespace Bitrix\BizprocDesigner\Infrastructure\Controller;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Public\Provider\RunDiagnostics\Dto\RunDiagnostics as RunDiagnosticsDto;
-use Bitrix\Bizproc\Public\Provider\RunDiagnostics\Dto\RunItem;
 use Bitrix\Bizproc\Public\Provider\RunDiagnostics\RunDiagnosticsProvider;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Service\TemplateEditAccess;
@@ -17,9 +16,8 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 
 /**
- * Diagnostics of production runs on the scheme of the editor. The editor is entered here, the diagnostics itself
- * lives in {@see RunDiagnosticsProvider}, which also asks for the right to publish before the journal of a template
- * is switched on.
+ * The states of the nodes of the run of a debug session on the scheme of the editor. The editor is entered here, the
+ * diagnostics itself and the right to read the session live in {@see RunDiagnosticsProvider}.
  */
 class RunDiagnostics extends JsonController
 {
@@ -35,47 +33,21 @@ class RunDiagnostics extends JsonController
 
 	public function configureActions(): array
 	{
-		$postOnly = [
-			'+prefilters' => [new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])],
-		];
-
 		return [
-			'list' => $postOnly,
-			'get' => $postOnly,
-			'enableTemplateJournal' => $postOnly,
+			'getSession' => [
+				'+prefilters' => [new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])],
+			],
 		];
 	}
 
-	public function listAction(int $templateId, ?string $cursor = null): ?array
+	public function getSessionAction(int $templateId, int $debugSessionId): ?array
 	{
 		if ($this->refuseForbidden($templateId))
 		{
 			return null;
 		}
 
-		$result = $this->provider()->listRuns($templateId, $this->getUserId(), $cursor);
-		if (!$this->isSuccessful($result))
-		{
-			return null;
-		}
-
-		$data = $result->getData();
-
-		return [
-			'items' => array_map(static fn(RunItem $item): array => $item->toArray(), $data['items']),
-			'nextCursor' => $data['nextCursor'],
-			'journal' => $data['journal'],
-		];
-	}
-
-	public function getAction(int $templateId, string $workflowId): ?array
-	{
-		if ($this->refuseForbidden($templateId))
-		{
-			return null;
-		}
-
-		$result = $this->provider()->getRun($templateId, $workflowId, $this->getUserId());
+		$result = $this->provider()->getSessionNodes($templateId, $debugSessionId, $this->getUserId());
 		if (!$this->isSuccessful($result))
 		{
 			return null;
@@ -85,22 +57,6 @@ class RunDiagnostics extends JsonController
 		$run = $result->getData()['run'];
 
 		return $run->toArray();
-	}
-
-	public function enableTemplateJournalAction(int $templateId): ?array
-	{
-		if ($this->refuseForbidden($templateId))
-		{
-			return null;
-		}
-
-		$result = $this->provider()->enableTemplateJournal($templateId, $this->getUserId());
-		if (!$this->isSuccessful($result))
-		{
-			return null;
-		}
-
-		return $result->getData();
 	}
 
 	/**

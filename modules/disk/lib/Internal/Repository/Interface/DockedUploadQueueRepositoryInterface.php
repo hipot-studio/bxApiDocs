@@ -7,6 +7,7 @@ use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadQueue;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadQueueCollection;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Main\Repository\RepositoryInterface;
+use Bitrix\Main\Type\DateTime;
 
 /**
  * DI-seam for docked upload queue persistence.
@@ -99,7 +100,15 @@ interface DockedUploadQueueRepositoryInterface extends RepositoryInterface
 	 *
 	 * @param int[] $queueIds
 	 */
-	public function markDismissedByIds(array $queueIds, int $userId): int;
+	public function markDismissedByIds(
+		array $queueIds,
+		int $userId,
+		int $chunkSize = 500,
+		?DateTime $retainUntil = null,
+	): int;
+
+	/** @param int[] $queueIds */
+	public function releaseDismissedQueueRetention(array $queueIds, int $userId, DateTime $retainUntil): void;
 
 	/**
 	 * Which of the named queues of the user are dismissed right now - what the close reads

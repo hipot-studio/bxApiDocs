@@ -34,12 +34,13 @@ class Workflow extends Base
 			return null;
 		}
 
+		$timeline->withAutoDecisions();
 		$workflowState = $timeline->getWorkflowState();
 
 		$userIds = [$workflowState->getStartedBy()];
 		foreach ($timeline->getTasks() as $task)
 		{
-			$userIds = array_merge($userIds, $task->getTaskUserIds());
+			$userIds = array_merge($userIds, $task->getTaskUserIds(), $task->getOriginalUserIds());
 		}
 
 		$userService = new UserService();

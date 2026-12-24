@@ -44,6 +44,9 @@ class ImplementationSection extends Controller
 			'getPageData' => [
 				'-prefilters' => [AdminUser::class],
 			],
+			'getModuleBlocks' => [
+				'-prefilters' => [AdminUser::class],
+			],
 			'getProgress' => [
 				'-prefilters' => [AdminUser::class],
 			],
@@ -61,6 +64,18 @@ class ImplementationSection extends Controller
 		$page = $provider->getPage((int)CurrentUser::get()->getId());
 
 		return AjaxJson::createSuccess((new PageDtoMapper())->toDto($page));
+	}
+
+	public function getModuleBlocksAction(): AjaxJson
+	{
+		$provider = new PageDataProvider();
+
+		if (!$provider->isAvailable())
+		{
+			return $this->createExceptionResponse(new SectionUnavailableException());
+		}
+
+		return AjaxJson::createSuccess((new PageDtoMapper())->toModuleBlocks($provider->getModuleBlocks()));
 	}
 
 	public function getProgressAction(): AjaxJson

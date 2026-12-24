@@ -184,22 +184,25 @@ class UserEventHandler
 			->getAll()
 		;
 
-		Container::getEventSenderService()->removeEventHandlers(
-			'humanresources',
-			EventName::OnMemberDeleted->name
-		);
-
-		Container::getEventSenderService()->removeEventHandlers(
-			'humanresources',
-			EventName::OnMemberAdded->name
-		);
-
 		array_walk(
 			$departments, fn(&$department) => $department = DepartmentBackwardAccessCode::makeById((int)$department)
 		);
 
 		$removedMembers = [];
 		$addedMembers = [];
+
+		// Silence the member mirror only while reconciling: removed handlers would stay removed for the rest
+		// of the request.
+		$semaphore = Container::getSemaphoreService();
+		$lockedSemaphores = [];
+		foreach ([EventName::OnMemberDeleted, EventName::OnMemberAdded] as $eventName)
+		{
+			$key = 'humanresources-' . $eventName->name;
+			if ($semaphore->lock($key))
+			{
+				$lockedSemaphores[] = $key;
+			}
+		}
 
 		try
 		{
@@ -293,6 +296,13 @@ class UserEventHandler
 		}
 		catch (ObjectPropertyException|ArgumentException|SystemException)
 		{
+		}
+		finally
+		{
+			foreach ($lockedSemaphores as $key)
+			{
+				$semaphore->unlock($key);
+			}
 		}
 
 		self::sendNotifications($removedMembers, $addedMembers);

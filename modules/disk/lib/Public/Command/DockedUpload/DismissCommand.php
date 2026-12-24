@@ -12,6 +12,8 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditCaptureService;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\DurableOrphanReleaser;
 use Bitrix\Disk\Internal\Service\DockedUpload\QueueEventNotifier;
@@ -21,6 +23,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Result;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\UI\FileUploader\Uploader;
 use Throwable;
 
@@ -50,6 +53,8 @@ use Throwable;
  */
 class DismissCommand extends AbstractCommand
 {
+	private const QUEUE_RETENTION_SECONDS = 60;
+
 	public function __construct(
 		public readonly int $userId,
 		private readonly ?DockedUploadItemRepository $itemRepository = null,
@@ -88,9 +93,12 @@ class DismissCommand extends AbstractCommand
 		}
 
 		$queueIds = [];
+		$expiresAtByQueue = [];
 		foreach ($queues as $queue)
 		{
-			$queueIds[] = (int)$queue->getId();
+			$queueId = (int)$queue->getId();
+			$queueIds[] = $queueId;
+			$expiresAtByQueue[$queueId] = $queue->getExpiresAt()?->getTimestamp() ?? PHP_INT_MAX;
 		}
 
 		// One read of every row of every closed queue: it supplies the temp tokens to free
@@ -123,6 +131,8 @@ class DismissCommand extends AbstractCommand
 			}
 		}
 
+		$retentionDeadline = time() + self::QUEUE_RETENTION_SECONDS;
+		$retainUntil = DateTime::createFromTimestamp($retentionDeadline);
 		$connection = Application::getConnection();
 		$connection->startTransaction();
 		try
@@ -134,7 +144,7 @@ class DismissCommand extends AbstractCommand
 			// Hence the read in between: the guard, not the snapshot taken before the
 			// transaction, says which queues were closed. Three statements for the whole
 			// widget, whatever the number of queues.
-			$queueRepository->markDismissedByIds($queueIds, $this->userId);
+			$queueRepository->markDismissedByIds($queueIds, $this->userId, retainUntil: $retainUntil);
 			$dismissedIds = $queueRepository->findDismissedIds($queueIds, $this->userId);
 
 			$itemRepository->updateStatusByQueues(
@@ -151,6 +161,39 @@ class DismissCommand extends AbstractCommand
 			$connection->rollbackTransaction();
 
 			return $result->addError(UnexpectedErrorReporter::report($exception, 'dismiss'));
+		}
+
+		if ($dismissedIds !== [])
+		{
+			$retainedCandidates = array_filter(
+				$dismissedIds,
+				static fn(int $queueId): bool => $expiresAtByQueue[$queueId] <= $retentionDeadline,
+			);
+			$this->deferPastAnswer(function () use (
+				$dismissedIds, $retainedCandidates, $queueRepository, $retainUntil,
+			): void {
+				AuditCaptureService::runFailOpen(function () use (
+					$dismissedIds, $retainedCandidates, $queueRepository, $retainUntil,
+				): Result {
+					try
+					{
+						AuditUploadQueueRecorder::recordFinishedBatch($dismissedIds, $this->userId, 'dismissed');
+					}
+					finally
+					{
+						if ($retainedCandidates !== [])
+						{
+							$queueRepository->releaseDismissedQueueRetention(
+								$retainedCandidates,
+								$this->userId,
+								$retainUntil,
+							);
+						}
+					}
+
+					return new Result();
+				});
+			});
 		}
 
 		// Freeing temp files is external, best-effort and says nothing to the answer, so it

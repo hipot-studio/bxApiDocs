@@ -46,6 +46,11 @@ class NodeCatalogItemDto implements JsonSerializable
 		public readonly ?array $contentBlock = null,
 		public readonly ?array $contentBlockProducer = null,
 		public readonly ?array $contentBlockConsumer = null,
+		/**
+		 * Whether a node dropped from the palette still has to be configured: `false` only for a node of the
+		 * unified panel that offers no base-settings block, every other node opens a settings form first.
+		 */
+		public readonly bool $settingsRequired = true,
 	){}
 
 	public function jsonSerialize(): array
@@ -66,6 +71,7 @@ class NodeCatalogItemDto implements JsonSerializable
 			'returnProperties' => $this->returnProperties,
 			'hasAuxPorts' => $this->hasAuxPorts,
 			'relationsAvailable' => $this->relationsAvailable,
+			'settingsRequired' => $this->settingsRequired,
 			'contentBlock' => $this->contentBlock,
 			'contentBlockProducer' => $this->contentBlockProducer,
 			'contentBlockConsumer' => $this->contentBlockConsumer,

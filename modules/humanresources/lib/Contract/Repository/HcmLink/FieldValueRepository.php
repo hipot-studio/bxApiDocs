@@ -13,7 +13,8 @@ interface FieldValueRepository
 
 	public function update(FieldValue $item): FieldValue;
 
-	public function getByUnique(int $entityId, int $fieldId): ?FieldValue;
+	/** A locking read requires a transaction on the repository connection. */
+	public function getByUnique(int $entityId, int $fieldId, bool $forUpdate = false): ?FieldValue;
 
 	/**
 	 * @param list<int> $fieldIds

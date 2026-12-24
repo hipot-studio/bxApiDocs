@@ -44,6 +44,7 @@ trait DashboardWriteActions
 			$actor,
 			resumeNotInstalled: true,
 			description: $request->description,
+			groupIds: $request->groupIds,
 		);
 
 		return new ArrayResponse(BuilderDashboardUrl::addTo($this->answer($result)));

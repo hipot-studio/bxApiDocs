@@ -28,6 +28,11 @@ final class AuditPublicLinkEventProducer
 
 	public function publishCreated(ExternalLink $link, ?int $createdBy = null): Result
 	{
+		if ($link->isAutomatic() || AuditOperationContextStack::isAuditSkipped())
+		{
+			return new Result();
+		}
+
 		return AuditCaptureService::runFailOpen(fn(): Result => $this->sendLinkEvent(
 			link: $link,
 			eventCode: AuditEventCode::PublicLinkCreated,
@@ -138,6 +143,11 @@ final class AuditPublicLinkEventProducer
 		array $details,
 	): Result
 	{
+		if (AuditOperationContextStack::isAuditSkipped())
+		{
+			return new Result();
+		}
+
 		$context = AuditOperationContextStack::current();
 		$event = new AuditLinkEvent(
 			eventCode: $eventCode,

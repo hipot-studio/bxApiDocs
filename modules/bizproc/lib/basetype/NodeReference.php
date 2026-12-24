@@ -27,6 +27,15 @@ class NodeReference extends Base
 		return FieldType::NODEREFERENCE;
 	}
 
+	/**
+	 * A value is a name of a node of the same workflow template.
+	 * @return bool
+	 */
+	public static function isContextFree(): bool
+	{
+		return false;
+	}
+
 	public static function getName(): string
 	{
 		return Loc::getMessage('BIZPROC_BASE_TYPE_NODE_REFERENCE_NAME') ?? '';

@@ -63,6 +63,8 @@ final class Onboarding extends Base
 	 * `canEnableFeatures` is false when there is nothing left to enable, which turns the tour into preview mode.
 	 * `shouldShowPresenceAha` belongs to the popup about the presence list, not to the tour: its audience is the
 	 * one of the list, narrower than `type` (a head of an empty department gets no list).
+	 * `isAutoStartAvailable` says whether the slide of the automatic start of the work day may be offered: the switch
+	 * of the check-in withdraws it, though the switch of the settings stays there locked.
 	 *
 	 * @ajaxAction stafftrackmobile.v2.CheckIn.Onboarding.getConfig
 	 * @return array{
@@ -74,6 +76,7 @@ final class Onboarding extends Base
 	 *     employeeGeoAhaState: string|null,
 	 *     isGeoFeaturesAvailableByRegion: bool,
 	 *     shouldShowPresenceAha: bool,
+	 *     isAutoStartAvailable: bool,
 	 * }
 	 */
 	#[CloseSession]
@@ -97,7 +100,61 @@ final class Onboarding extends Base
 			'employeeGeoAhaState' => $onboardingProvider->getEmployeeGeoAhaState($userId),
 			'isGeoFeaturesAvailableByRegion' => Feature::isGeoFeaturesAvailableByRegion(),
 			'shouldShowPresenceAha' => $onboardingProvider->shouldShowPresenceAha($userId),
+			'isAutoStartAvailable' => $this->isAutoStartAvailable($onboardingProvider),
 		];
+	}
+
+	/**
+	 * The window "New: automatic start of the work day" of a head. Whether the tour will be shown to the head again
+	 * is known to the client alone - the mark of a shown tour is kept on the device - so the client passes it, 'Y'
+	 * for a tour it remembers as shown; the server adds the mark of the onboarding the head switched on.
+	 *
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Onboarding.getAutoStartPromoState
+	 * @return array{shouldShow: bool}
+	 */
+	#[CloseSession]
+	#[IntranetOnly]
+	public function getAutoStartPromoStateAction(string $tourRemembered = 'N'): array
+	{
+		$provider = new CheckInOnboardingProvider();
+
+		// @phpstan-ignore function.alreadyNarrowedType (the stafftrack of the portal may predate the method)
+		if (!method_exists($provider, 'shouldShowAutoStartPromo'))
+		{
+			return ['shouldShow' => false];
+		}
+
+		return [
+			'shouldShow' => $provider->shouldShowAutoStartPromo(
+				(int)$this->getCurrentUser()?->getId(),
+				$tourRemembered === 'Y',
+			),
+		];
+	}
+
+	/**
+	 * Called once the window is closed in any way, the button "Enable" included: it is offered once per person.
+	 *
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Onboarding.markAutoStartPromoShown
+	 */
+	#[CloseSession]
+	#[IntranetOnly]
+	public function markAutoStartPromoShownAction(): void
+	{
+		$provider = new CheckInOnboardingProvider();
+
+		// @phpstan-ignore function.alreadyNarrowedType (the stafftrack of the portal may predate the method)
+		if (!method_exists($provider, 'markAutoStartPromoShown'))
+		{
+			$this->addError(new Error(
+				'The automatic start of the work day is not supported',
+				Settings::ERROR_DAY_START_UNSUPPORTED,
+			));
+
+			return;
+		}
+
+		$provider->markAutoStartPromoShown((int)$this->getCurrentUser()?->getId());
 	}
 
 	/**
@@ -190,5 +247,20 @@ final class Onboarding extends Base
 		}
 
 		return ['success' => true];
+	}
+
+	/**
+	 * stafftrack and stafftrackmobile are updated independently, and a stafftrack build without the automatic start
+	 * has nothing to offer: the client reads the answer as it reads a server that does not send the key.
+	 */
+	private function isAutoStartAvailable(CheckInOnboardingProvider $provider): bool
+	{
+		// @phpstan-ignore function.alreadyNarrowedType (the stafftrack of the portal may predate the method)
+		if (!method_exists($provider, 'isAutoStartOfferable'))
+		{
+			return false;
+		}
+
+		return $provider->isAutoStartOfferable();
 	}
 }

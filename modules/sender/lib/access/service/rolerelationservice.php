@@ -33,11 +33,14 @@ class RoleRelationService implements RoleRelationServiceInterface
 	 */
 	public function getRolesByRelations(array $relations): ?array
 	{
-		$senderRoleRelations = RoleRelationTable::query()
-				->setSelect(['ROLE_ID'])
-				->whereIn('RELATION', $relations)
-				->exec()
-				->fetchAll();
+		$query = RoleRelationTable::query()
+			->setSelect(['ROLE_ID'])
+			->whereIn('RELATION', $relations)
+		;
+		$senderRoleRelations = RoleDealCategoryService::filterRelationsByExistingDealCategories($query)
+			->exec()
+			->fetchAll()
+		;
 
 		$roles = [];
 		foreach($senderRoleRelations as $relation)

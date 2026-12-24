@@ -133,6 +133,34 @@ class Rest
 	}
 
 	/**
+	 * Checks that Market kit (set of applications) is known and module rest is available.
+	 *
+	 * @param string $kitCode Kit code.
+	 * @return bool
+	 */
+	public static function isMarketKitSupported(string $kitCode): bool
+	{
+		return Loader::includeModule('rest') && isset(self::MARKET_KIT[$kitCode]);
+	}
+
+	/**
+	 * Checks that current user may install Market applications by the rules of rest.
+	 *
+	 * @return bool
+	 */
+	public static function canCurrentUserInstallApplications(): bool
+	{
+		global $USER;
+
+		if (!($USER instanceof \CUser) || !Loader::includeModule('rest'))
+		{
+			return false;
+		}
+
+		return (bool)\CRestUtil::canInstallApplication();
+	}
+
+	/**
 	 * Checks that Market kit (set of applications) is installed.
 	 *
 	 * @param string $kitCode Kit code.

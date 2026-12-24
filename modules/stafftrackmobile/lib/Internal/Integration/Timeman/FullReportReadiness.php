@@ -25,6 +25,7 @@ class FullReportReadiness
 		return
 			Loader::includeModule('timeman')
 			&& class_exists(OnFullReportSavedEvent::class)
+			// @phpstan-ignore function.alreadyNarrowedType (the timeman of the portal may predate the method)
 			&& method_exists(FullReportProvider::class, 'isReportReadyForSubmit')
 		;
 	}

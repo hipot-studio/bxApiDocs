@@ -30,7 +30,9 @@ final class SharedSessionScope
 			&& (int)$session->getObjectId() === (int)$state['OBJECT_ID']
 			&& (int)$session->getVersionId() === (int)$state['VERSION_ID']
 			&& $session->getType() === (int)$state['SESSION_TYPE']
-			&& ($version === 1 || (int)$session->getExternalLinkId() === (int)$state['EXTERNAL_LINK_ID']),
+			&& ($version === 1 || (int)$session->getExternalLinkId() === (int)$state['EXTERNAL_LINK_ID']
+				|| (isset(DocumentSessionManager::extractVoMetadata($session)['viewKey'])
+					&& HostDocumentKey::isIsolatedViewState($state))),
 		);
 		if ($version === 0 || $sessions === [])
 		{
@@ -87,6 +89,42 @@ final class SharedSessionScope
 		{
 			return null;
 		}
+	}
+
+	public static function viewSubject(DocumentSession $session): string
+	{
+		return 'vp1_' . substr(hash('sha256', 'disk.vo.view|' . $session->getExternalHash()), 0, 32);
+	}
+
+	/** Read principals can be revoked and can pull their signed source, but never authorize a save. */
+	public static function matchesViewBinding(DocumentSession $session, array $row): bool
+	{
+		$access = self::access($row);
+		$vo = DocumentSessionManager::extractVoMetadata($session);
+		$context = $access['context'] ?? [];
+		$key = $vo['viewKey'] ?? null;
+		return $session->getService() === DocumentService::Vibeoffice && $session->isView()
+			&& $access !== null && $access['actorUserId'] === null
+			&& ($context['grantMode'] ?? null) === 'view'
+			&& in_array($key, ['edit', 'overflow', 'version'], true)
+			&& ($context['key'] ?? null) === $key
+			&& ($context['objectId'] ?? null) === (int)$session->getObjectId()
+			&& ($context['versionId'] ?? null) === (int)$session->getVersionId()
+			&& ($context['attachedId'] ?? null) === (int)$session->getContext()?->getAttachedObjectId()
+			&& ($context['externalId'] ?? null) === (int)$session->getExternalLinkId()
+			&& ($context['sourceType'] ?? null) === $access['sourceType']
+			&& $access['sourceId'] === ($context['externalId'] ?: $context['attachedId'])
+			&& ($context['userId'] ?? null) === $session->getUserId()
+			&& is_string($vo['viewEntry'] ?? null) && ($context['entry'] ?? null) === $vo['viewEntry']
+			&& (int)$row['DOCUMENT_SESSION_ID'] === (int)$session->getId()
+			&& $row['HOST_DOC_KEY'] === HostDocumentKey::resolve($session)
+			&& ($row['PLATFORM_USER_ID'] ?? null) === self::viewSubject($session)
+			&& is_string($row['OPEN_TOKEN'] ?? null) && OpenAttemptState::isLatestToken($vo, $row['OPEN_TOKEN']);
+	}
+
+	public static function matchesGrantBinding(DocumentSession $session, array $row): bool
+	{
+		return $session->isView() ? self::matchesViewBinding($session, $row) : self::matchesBinding($session, $row);
 	}
 
 	public static function matchesBinding(DocumentSession $session, array $row): bool

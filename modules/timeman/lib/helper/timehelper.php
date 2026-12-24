@@ -220,13 +220,16 @@ class TimeHelper
 	 */
 	public function buildTimestampFromWallTime(int $userId, string $date, int $seconds): int
 	{
+		return $this->buildDateTimeFromWallTime($this->getUserDateTimeZone($userId), $date, $seconds)->getTimestamp();
+	}
+
+	public function buildDateTimeFromWallTime(\DateTimeZone $timeZone, string $date, int $seconds): \DateTime
+	{
 		$time = str_pad((string)$this->getHours($seconds), 2, '0', STR_PAD_LEFT)
 			. ':' . str_pad((string)$this->getMinutes($seconds), 2, '0', STR_PAD_LEFT)
 			. ':' . str_pad((string)$this->getSeconds($seconds), 2, '0', STR_PAD_LEFT);
 
-		$dateTime = new \DateTime($date . ' ' . $time, $this->getUserDateTimeZone($userId));
-
-		return $dateTime->getTimestamp();
+		return new \DateTime($date . ' ' . $time, $timeZone);
 	}
 
 	/**

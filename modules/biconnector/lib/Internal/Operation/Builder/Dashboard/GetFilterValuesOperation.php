@@ -5,6 +5,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Dashboard;
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
+use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\Dashboard;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Integration\Superset\Repository\SupersetUserRepository;
@@ -36,7 +37,12 @@ final class GetFilterValuesOperation
 	/**
 	 * @param \Closure(int): ?User|null $findSupersetUser Superset account of a portal user; the repository by default.
 	 */
-	public function __construct(?ReadyDashboardGuard $guard = null, ?\Closure $findSupersetUser = null)
+	public function __construct(
+		?ReadyDashboardGuard $guard = null,
+		?\Closure $findSupersetUser = null,
+		private readonly ?Dashboard $loadedMetadata = null,
+		private readonly ?int $streamTimeout = null,
+	)
 	{
 		$this->guard = $guard ?? new ReadyDashboardGuard();
 		$this->findSupersetUser = $findSupersetUser
@@ -82,15 +88,19 @@ final class GetFilterValuesOperation
 		$limit = $limit === null ? self::LIMIT_DEFAULT : max(1, min(self::LIMIT_MAX, $limit));
 
 		$filters = new AppliedFilters($userId);
-		$dashboardDtoResp = IntegratorFactory::getInstance()->getDashboardById($externalId);
-		if ($dashboardDtoResp->hasErrors() || !$dashboardDtoResp->getData())
+		$dashboardDto = $this->loadedMetadata;
+		if ($dashboardDto?->id !== $externalId)
 		{
-			return Refusal::integratorFailure(
-				$dashboardDtoResp,
-				['stage' => 'get_filter_values.dashboard_metadata', 'dashboard_id' => $dashboardId, 'user_id' => $userId],
-			);
+			$dashboardDtoResp = IntegratorFactory::getInstance()->getDashboardById($externalId);
+			if ($dashboardDtoResp->hasErrors() || !$dashboardDtoResp->getData())
+			{
+				return Refusal::integratorFailure(
+					$dashboardDtoResp,
+					['stage' => 'get_filter_values.dashboard_metadata', 'dashboard_id' => $dashboardId, 'user_id' => $userId],
+				);
+			}
+			$dashboardDto = $dashboardDtoResp->getData();
 		}
-		$dashboardDto = $dashboardDtoResp->getData();
 
 		$filterColumnCheck = $filters->validate($dashboardDto, [['name' => $filterColumn, 'value' => []]]);
 		if (!$filterColumnCheck->isSuccess())
@@ -140,6 +150,8 @@ final class GetFilterValuesOperation
 			$urlParamsResult->getData()['urlParams'],
 			$search,
 			$limit,
+			streamTimeout: $this->streamTimeout ?? 60,
+			arbitrateServiceFailure: $this->streamTimeout === null,
 		);
 
 		if ($response->hasErrors())

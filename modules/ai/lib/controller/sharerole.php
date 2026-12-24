@@ -192,18 +192,21 @@ class ShareRole extends Controller
 	/**
 	 * Outputs the role avatar image inline; falls back to the default avatar. CSRF check is disabled
 	 * so that the URL can be used in img tags.
+	 * The role file is served only when cb matches the role's current hash.
 	 *
 	 * @param RoleService $roleService
 	 * @param int $roleId
 	 * @param string $avatarSize One of \Bitrix\AI\Enum\RoleAvatarSize values.
+	 * @param string $cb Role hash from the avatar link.
 	 * @return BFile
 	 */
 	public function showAvatarAction(
 		RoleService $roleService,
 		int $roleId,
-		string $avatarSize
+		string $avatarSize,
+		string $cb = ''
 	): BFile
 	{
-		return $roleService->getAvatarByRoleId($roleId, $avatarSize);
+		return $roleService->getAvatarByRoleId($roleId, $avatarSize, $cb);
 	}
 }

@@ -50,8 +50,8 @@ final class ReferenceRewriter
 	private const CONDITION_ENTRY_LISTS = ['mixedcondition', 'NodeCondition'];
 
 	/**
-	 * The format the editor issues a name in, reproduced on the server:
-	 * {@see bizprocdesigner/install/js/bizprocdesigner/editor/chart/src/shared/utils/create-unique-id.js}.
+	 * The format the editor issues a name in, reproduced on the server: {@see
+	 * bizprocdesigner/install/js/bizprocdesigner/editor/chart/internal/lib/common/src/shared/utils/create-unique-id.js}
 	 */
 	private const NAME_GROUP_MIN = 1000;
 	private const NAME_GROUP_MAX = 9999;
@@ -668,7 +668,7 @@ final class ReferenceRewriter
 	 * of the rules of a node, and the copy of the activity a rule mirrors - out of the very same generator
 	 * the names of the nodes come from, so by shape alone such an identifier is a name. Its clipboard leaves
 	 * them exactly as they are and says nothing about them ({@see
-	 * bizprocdesigner/install/js/bizprocdesigner/editor/chart/src/entities/blocks/utils/exchange-buffer.js},
+	 * editor/chart/internal/model/src/entities/blocks/utils/exchange-buffer.js},
 	 * `rewriteActivityIds` renames only what it collected off `Name` and `Children`), and a fragment must not
 	 * say more about the same content than the clipboard does - a node whose rules carry three such
 	 * identifiers was landing in the list of the places to review with nothing to review.

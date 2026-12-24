@@ -14,6 +14,9 @@ use Bitrix\Disk\Public\Service\Restrictions\WriteErrorTransportMap;
 use Bitrix\Disk\Internal\Service\Audit\AuditActionContextResolver;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictMark;
+use Bitrix\Disk\Internals\ObjectNameKey;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Internals\Controller;
 use Bitrix\Disk\Internals\Error\Error;
@@ -44,6 +47,9 @@ class StorageController extends Controller
 	public const MIN_API_DISK_VERSION = 29;
 	public const MIN_API_DISK_VERSION_FOR_JSON_LIST_IN_SNAPSHOT = 74;
 	public const MIN_API_DISK_VERSION_FOR_NEW_SNAPSHOT = 37;
+	public const MIN_API_DISK_VERSION_FOR_LOCKED_STATUS = 100;
+	public const MIN_API_DISK_VERSION_FOR_CONFLICT_VERSION = 101;
+	private const MAX_DEVICE_NAME_LENGTH = 255;
 
 	const STATUS_TOO_BIG         = 'too_big';
 	const STATUS_NOT_FOUND       = 'not_found';
@@ -72,6 +78,13 @@ class StorageController extends Controller
 	private const SESSION_DISK_USAGE_DATE = 'DISK_BDISK_USAGE_DATE';
 
 	const ERROR_CREATE_FORK_FILE = 'SC_FF_22001';
+
+	private const MESSAGE_ELEMENT_ID_MISMATCH = 'Element id mismatch';
+	private const HTTP_STATUS_LINES = [
+		404 => '404 Not Found',
+		409 => '409 Conflict',
+		507 => '507 Insufficient Storage',
+	];
 
 	private $ignoreQuotaError = false;
 	/** @var NewDiskStorage|DiskStorage */
@@ -244,6 +257,11 @@ class StorageController extends Controller
 
 	protected function runAction()
 	{
+		if (in_array($this->getAction(), ['upload', 'update', 'directory', 'delete', 'rollbackUpload'], true))
+		{
+			return AuditOperationContextStack::runWithoutAudit(fn() => parent::runAction());
+		}
+
 		$user = $this->getUser();
 		$userId = $user instanceof \CUser ? (int)$user->getId() : 0;
 		$actionContext = (new AuditActionContextResolver())->resolveForDesktop($userId);
@@ -258,9 +276,10 @@ class StorageController extends Controller
 	{
 		if(!$this->ignoreQuotaError() && $this->isQuotaError())
 		{
-			parent::sendJsonResponse(array(
+			$quotaResponse = array(
 				'status' => static::STATUS_NO_SPACE,
-			));
+			);
+			$this->emitJsonResponse($quotaResponse, $this->addDownloadHttpStatus($quotaResponse, null));
 		}
 
 		$detail = array();
@@ -289,7 +308,98 @@ class StorageController extends Controller
 
 		header("X-Bitrix-Disk-API: " . self::VERSION);
 
+		$this->emitJsonResponse($response, $this->addDownloadHttpStatus($response, $params));
+	}
+
+	/**
+	 * A successful download answers with the bytes of the file, so a client that does not look at the status
+	 * takes any answer with 200 for the content. A refusal of a download is told by its HTTP status as well.
+	 * The body of the answer stays as it was.
+	 *
+	 * @param array $response The answer.
+	 * @param array|null $params Parameters of the answer.
+	 * @return array|null
+	 */
+	private function addDownloadHttpStatus(array $response, ?array $params): ?array
+	{
+		if(!empty($params['http_status']) || $this->getAction() !== 'download')
+		{
+			return $params;
+		}
+
+		$httpStatus = $this->resolveDownloadHttpStatus($response);
+		if($httpStatus === null)
+		{
+			return $params;
+		}
+
+		$params = $params ?? array();
+		$params['http_status'] = $httpStatus;
+
+		return $params;
+	}
+
+	private function resolveDownloadHttpStatus(array $response): ?int
+	{
+		$status = $response['status'] ?? null;
+		if($status === static::STATUS_SUCCESS)
+		{
+			return null;
+		}
+
+		if($status === static::STATUS_NOT_FOUND)
+		{
+			// The object is alive when the client knows another version of it or names it by another id:
+			// a client taking 404 for a deletion must not remove its copy.
+			if(isset($response['file']) || ($response['message'] ?? null) === self::MESSAGE_ELEMENT_ID_MISMATCH)
+			{
+				return 409;
+			}
+
+			// The object is there, its bytes are not: the client may try again later.
+			return isset($response['message']) ? 500 : 404;
+		}
+
+		return match ($status)
+		{
+			static::STATUS_ACCESS_DENIED, static::STATUS_DENIED => 403,
+			static::STATUS_NO_SPACE => 507,
+			default => 500,
+		};
+	}
+
+	/**
+	 * Sends the answer as it is built and ends the request.
+	 *
+	 * @param array $response The answer.
+	 * @param array|null $params Parameters of the answer: http_status.
+	 * @return void
+	 */
+	protected function emitJsonResponse(array $response, ?array $params): void
+	{
+		$httpStatus = (int)($params['http_status'] ?? 0);
+		// The parent sends only 403, 500 and 510.
+		if(isset(self::HTTP_STATUS_LINES[$httpStatus]))
+		{
+			header('HTTP/1.1 ' . self::HTTP_STATUS_LINES[$httpStatus], true, $httpStatus);
+		}
+
 		parent::sendJsonResponse($response, $params);
+	}
+
+	protected function triggerOnBeforeAction($action)
+	{
+		$result = parent::triggerOnBeforeAction($action);
+		if($result !== true && $action === 'download')
+		{
+			// An empty answer with 200 would be taken for an empty file.
+			$this->sendJsonResponse(array(
+				'status' => static::STATUS_DENIED,
+				'message' => 'The download is refused',
+			));
+		}
+
+		return $result;
 	}
 
 	private function storeUsagePerDay()
@@ -470,6 +580,7 @@ class StorageController extends Controller
 
 		$storage = $this->getStorageObject($this->request->getPost('storageExtra'), $this->request->getPost('storageId'));
 		$extra = $storage->parseElementExtra($this->request->getPost('extra'));
+		$this->refuseIfIdIsNotOfElement($storage, $id, $extra, false);
 
 		$file = $storage->getFile($id, $extra);
 		//not found or we have new version
@@ -514,6 +625,8 @@ class StorageController extends Controller
 		$lastVersion = null;
 		$storage = $this->getStorageObject($this->request->getPost('storageExtra'), $this->request->getPost('storageId'));
 		$extra = $storage->parseElementExtra($this->request->getPost('extra'));
+		// A delete addressed by another id than its object would remove what the client did not name.
+		$this->refuseIfIdIsNotOfElement($storage, $id, $extra, $isDirectory);
 
 		$element = $isDirectory?
 			$storage->getDirectory($id, $extra):
@@ -624,6 +737,18 @@ class StorageController extends Controller
 			{
 				$this->sendJsonSuccessResponse($targetFolder);
 			}
+			$twinId = $this->findWindowsNameTwinOfRenameOrMove(
+				$storage,
+				$folderName,
+				trim($targetFolder['name']),
+				$targetFolder['extra']['sectionId'] ?? null,
+				$parentFolderId,
+				(int)$targetFolder['extra']['id'],
+			);
+			if($twinId)
+			{
+				$this->sendWindowsNameTwinOfFolderResponse();
+			}
 			if(!$isSameName)
 			{
 				$item = $storage->renameDirectory($folderName, $targetFolder['extra']['id'], $parentFolderId);
@@ -645,6 +770,7 @@ class StorageController extends Controller
 		}
 		else
 		{
+			$this->refuseWindowsNameTwinOfFolder($storage, $folderName, $parentFolderId, null);
 			//todo folder may make in storage root, but parentFolder not exist
 			$item = $storage->addDirectory($folderName, $parentFolderId, array(
 				'originalTimestamp' => $this->request->getPost('originalTimestamp'),
@@ -765,8 +891,8 @@ class StorageController extends Controller
 		if($inRoot)
 		{
 			$storageExtra = $storage->getStorageExtra();
-			$targetSectionId = $storageExtra['sectionId'];
-			$parentFolderId = $storageExtra['sectionId'];
+			$targetSectionId = $storageExtra['sectionId'] ?? null;
+			$parentFolderId = $storageExtra['sectionId'] ?? null;
 		}
 		else
 		{
@@ -797,6 +923,7 @@ class StorageController extends Controller
 			$version = $this->request->getPost('version');
 			$fileExtra = $storage->parseElementExtra($this->request->getPost('extra'));
 			$elementId = $fileExtra['id'];
+			$this->refuseIfIdIsNotOfElement($storage, $this->request->getPost('id'), $fileExtra, false);
 
 			$file = $storage->getFile($this->request->getPost('id'), $fileExtra);
 			if(empty($file))
@@ -805,10 +932,81 @@ class StorageController extends Controller
 					'status' => static::STATUS_NOT_FOUND,
 				));
 			}
-			if($storage->compareVersion($file['version'], $version) > 0)
+			if(!empty($file['isDeleted']))
 			{
+				// A file in the trash takes neither content nor a new name: the client gets the deleted card.
 				$file['status'] = static::STATUS_OLD_VERSION;
 				$this->sendJsonResponse($file);
+			}
+			// A file named JSON before or after the save may hold such a text for its own sake.
+			if(
+				$tmpFile
+				&& $this->makeUploadErrorBodyDetector()->isErrorBody(
+					$tmpFile,
+					(string)$filename,
+					(string)$file['extra']['name'],
+				)
+			)
+			{
+				// The client wrote an error answer of a download into the file: it is not the content of it.
+				$tmpFile->delete();
+				$this->sendJsonResponse(array(
+					'status' => static::STATUS_DENIED,
+					'message' => 'Content looks like an error answer of the server',
+				));
+			}
+			// The version is the time of synchronization: lock, unlock, rename and move move it on as well.
+			// A save is a conflict only if the content itself changed after the version of the client.
+			$baseFileId = (int)$file['revision'];
+			$isBaseStale = $storage->compareVersion($file['version'], $version) > 0;
+			$isSameContent = $tmpFile && $storage->isUploadSameAsContent($file, $tmpFile);
+			$conflictMark = null;
+			if($isBaseStale && !$isSameContent && $storage->isContentChangedAfter($file, $version))
+			{
+				// A real conflict: the content of the client becomes a new version over the head, which stays
+				// in the history, if the history keeps it; otherwise the client keeps its change as a copy.
+				$conflictMark = $this->makeConflictMark($storage, $file, $tmpFile, (string)$version);
+				if(!$conflictMark)
+				{
+					$this->expectConflictCopy($storage, $file, $tmpFile);
+					$file['status'] = static::STATUS_OLD_VERSION;
+					$this->sendJsonResponse($file);
+				}
+			}
+
+			if($isBaseStale)
+			{
+				// The name and the folder on the server are newer than the base of the client: a stale
+				// client changes them only where it changed them itself, it does not undo the change of another.
+				// A client that does not tell what it knew cannot tell its change apart: the server keeps its own.
+				$clientExtra = $this->request->getPost('extra');
+				$knownName = is_array($clientExtra) && isset($clientExtra['name'])
+					? (string)$clientExtra['name']
+					: null
+				;
+				if($knownName === null || ObjectNameKey::of((string)$filename) === ObjectNameKey::of($knownName))
+				{
+					$filename = $file['extra']['name'];
+				}
+				$knownParentId = $this->resolveRealFolderId((int)$fileExtra['sectionId']);
+				// A save into the root names no folder: the root of the storage is the folder it asks for.
+				$requestedParentId = $parentFolderId ?: $storage->getRootFolderId();
+				if(!$knownParentId || $requestedParentId == $knownParentId)
+				{
+					$parentFolderId = $file['extra']['sectionId'];
+				}
+			}
+
+			$isLockedByAnother = $tmpFile && !$isSameContent && $storage->isLockedByAnother($file);
+			if($isLockedByAnother)
+			{
+				// The content cannot land, so neither do the name and the folder sent with it.
+				if($this->isDesktopReadyForLockedStatus())
+				{
+					$this->sendLockedResponse($storage, (int)$elementId);
+				}
+				$filename = $file['extra']['name'];
+				$parentFolderId = $file['extra']['sectionId'];
 			}
 
 			//todo simple check for move/rename
@@ -816,6 +1014,22 @@ class StorageController extends Controller
 			$renameAfterContentUpdate = false;
 			if($isMoveOrRename)
 			{
+				$twinId = $this->findWindowsNameTwinOfRenameOrMove(
+					$storage,
+					(string)$filename,
+					$file['extra']['name'] ?? '',
+					$file['extra']['sectionId'] ?? null,
+					$parentFolderId,
+					(int)$elementId,
+				);
+				if($twinId)
+				{
+					$opponentFile = $this->loadWindowsTwinCard($storage, $twinId);
+					$opponentFile['status'] = static::STATUS_NON_UNIQUE_NAME;
+
+					$this->sendJsonResponse($opponentFile);
+				}
+
 				// The name may differ from the stored one only by case or Unicode normalization.
 				if(!$storage->isUnique($filename, $parentFolderId, $opponentId, (int)$elementId))
 				{
@@ -867,9 +1081,60 @@ class StorageController extends Controller
 				}
 			}
 
+			if($tmpFile && $isSameContent)
+			{
+				// The file already holds this content: no version is written, the client gets the card.
+				$this->sendSameContentSave(
+					$storage,
+					$file,
+					$renameAfterContentUpdate ? array($filename, $elementId, $parentFolderId) : null,
+				);
+			}
+
 			if($tmpFile) //update content
 			{
-				$file = $storage->updateFile($filename, $elementId, $tmpFile, array('originalTimestamp' => $this->request->getPost('originalTimestamp')));
+				for($attempt = 1; ; $attempt++)
+				{
+					$file = $storage->updateFile($filename, $elementId, $tmpFile, array(
+						'originalTimestamp' => $this->request->getPost('originalTimestamp'),
+						'expectedBaseFileId' => $baseFileId,
+						// A stale client may save over a content brought back by deleting the head version:
+						// its write takes a version of its own, so the content it replaces stays in the history.
+						'disableVersionJoin' => $isBaseStale,
+						// A client that knows the status of a lock is told of it instead of getting a copy.
+						'forkOnLock' => !$this->isDesktopReadyForLockedStatus(),
+						'syncConflictMark' => $conflictMark,
+					));
+					if(
+						$file
+						|| $attempt > 1
+						|| !$this->hasStorageError($storage, $storage::ERROR_CONTENT_VERSION_CONFLICT)
+					)
+					{
+						break;
+					}
+
+					// Another write of the content landed between the check of the version and this one: once,
+					// the content is written over it as a conflict version, if the history keeps the landed one.
+					$currentFile = $this->findFileCard($storage, (int)$elementId);
+					if($currentFile && $storage->isUploadSameAsContent($currentFile, $tmpFile))
+					{
+						// The landed write already holds the content of the client (a save sent twice): no conflict.
+						$storage->clearErrors();
+						$this->sendSameContentSave(
+							$storage,
+							$currentFile,
+							$renameAfterContentUpdate ? array($filename, $elementId, $parentFolderId) : null,
+						);
+					}
+					$conflictMark = $this->makeConflictMark($storage, $currentFile, $tmpFile, (string)$version);
+					if(!$conflictMark)
+					{
+						break;
+					}
+					$storage->clearErrors();
+					$baseFileId = (int)$currentFile['revision'];
+				}
 				if($file && $renameAfterContentUpdate)
 				{
 					$file = $storage->renameFile($filename, $elementId, $parentFolderId) ?: $file;
@@ -879,10 +1144,40 @@ class StorageController extends Controller
 					$event = new Event(Driver::INTERNAL_MODULE_ID, self::EVENT_ON_AFTER_DISK_FILE_UPDATE, array($file['extra']['id'], $file));
 					$event->send();
 
+					if($conflictMark)
+					{
+						$conflict = $this->completeConflictVersionSave($storage, $file);
+						if(
+							$conflict
+							&& Desktop::getApiDiskVersion() >= self::MIN_API_DISK_VERSION_FOR_CONFLICT_VERSION
+						)
+						{
+							$file['conflict'] = $conflict;
+						}
+					}
+
 					$this->sendJsonSuccessResponse($file);
 				}
 
 				$this->errorCollection->add($storage->getErrors());
+				if($this->errorCollection->getErrorByCode($storage::ERROR_CONTENT_VERSION_CONFLICT))
+				{
+					// Another write of the content landed between the check of the version and this one.
+					$this->errorCollection->clear();
+					$currentFile = $this->findFileCard($storage, (int)$elementId);
+					$this->expectConflictCopy($storage, $currentFile, $tmpFile);
+					$currentFile['status'] = static::STATUS_OLD_VERSION;
+					$this->sendJsonResponse($currentFile);
+				}
+				if(
+					$this->isDesktopReadyForLockedStatus()
+					&& $this->errorCollection->getErrorByCode(File::ERROR_EXCLUSIVE_LOCK)
+				)
+				{
+					// Another user locked the file between the check and the write.
+					$this->errorCollection->clear();
+					$this->sendLockedResponse($storage, (int)$elementId);
+				}
 				if($this->errorCollection->getErrorByCode($storage::ERROR_CREATE_FORK_FILE))
 				{
 					$urlManager = Driver::getInstance()->getUrlManager();
@@ -910,6 +1205,21 @@ class StorageController extends Controller
 		}
 		elseif($tmpFile)
 		{
+			// A name that is another one on Windows is taken as that name: the client gets its rival. Without the
+			// right to add the names of the folder are not told: the add is refused for rights.
+			$targetFolderId = (int)($parentFolderId ?: $storage->getRootFolderId());
+			$twinId = $storage->canAddToFolder($targetFolderId)
+				? $storage->findWindowsNameTwinId((string)$filename, $targetFolderId)
+				: null
+			;
+			if($twinId)
+			{
+				$opponentFile = $this->loadWindowsTwinCard($storage, $twinId);
+				$opponentFile['status'] = static::STATUS_OLD_VERSION;
+
+				$this->sendJsonResponse($opponentFile);
+			}
+
 			if(!$storage->isUnique($filename, $parentFolderId, $opponentId))
 			{
 				$opponentFile = array();
@@ -938,6 +1248,8 @@ class StorageController extends Controller
 				$event = new Event(Driver::INTERNAL_MODULE_ID, self::EVENT_ON_AFTER_DISK_FILE_ADD, array($newFile['extra']['id'], $newFile));
 				$event->send();
 
+				$this->linkConflictCopy($storage, $newFile);
+
 				$this->sendJsonSuccessResponse($newFile);
 			}
 			//else denied
@@ -947,6 +1259,311 @@ class StorageController extends Controller
 			'status' => static::STATUS_DENIED,
 			'message'=> 'Error in add/update file',
 		));
+	}
+
+	/**
+	 * A folder named as another one on Windows only would mix two folders into one path there: it is refused,
+	 * not merged into the rival.
+	 */
+	private function refuseWindowsNameTwinOfFolder(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		string $folderName,
+		$parentFolderId,
+		?int $excludeId,
+	): void
+	{
+		$parentId = (int)($parentFolderId ?: $storage->getRootFolderId());
+		// Without the right to add the names of the folder are not told: the add is refused for rights.
+		if(!$storage->canAddToFolder($parentId) || !$storage->findWindowsNameTwinId($folderName, $parentId, $excludeId))
+		{
+			return;
+		}
+
+		$this->sendWindowsNameTwinOfFolderResponse();
+	}
+
+	/**
+	 * A twin hidden from the user still makes the pair for those who see both: the name is refused, but the card
+	 * is told only of an object the user can read.
+	 */
+	private function loadWindowsTwinCard(Bitrix24Disk\Legacy\AbstractStorage $storage, int $twinId): array
+	{
+		if(!$storage->canReadObject($twinId))
+		{
+			return array();
+		}
+
+		return $storage->getFile(null, array('id' => $twinId), true) ?: array();
+	}
+
+	private function sendWindowsNameTwinOfFolderResponse(): void
+	{
+		$this->sendJsonResponse(array(
+			'status' => static::STATUS_DENIED,
+			'message' => 'Name differs only by trailing dots or spaces',
+		));
+	}
+
+	/**
+	 * A rename is made in the folder the object is in, and a move then takes it with the name it has: the new
+	 * name must not be a twin in either of the two folders.
+	 */
+	private function findWindowsNameTwinOfRenameOrMove(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		string $newName,
+		string $currentName,
+		$currentParentId,
+		$targetParentId,
+		int $objectId,
+	): ?int
+	{
+		$rootId = $storage->getRootFolderId();
+		$folderIds = array((int)($targetParentId ?: $rootId));
+		if($newName !== $currentName)
+		{
+			$folderIds[] = (int)($currentParentId ?: $rootId);
+		}
+
+		foreach(array_unique($folderIds) as $folderId)
+		{
+			$twinId = $storage->findWindowsNameTwinId($newName, $folderId, $objectId);
+			if($twinId)
+			{
+				return $twinId;
+			}
+		}
+
+		return null;
+	}
+
+	protected function makeUploadErrorBodyDetector(): Bitrix24Disk\Legacy\UploadErrorBodyDetector
+	{
+		return new Bitrix24Disk\Legacy\UploadErrorBodyDetector();
+	}
+
+	/**
+	 * Only a client of this version of the API and later handles the status of a lock: an older one could take
+	 * an unknown status for a success and keep its change unsent, so it gets the copy in the saved files.
+	 */
+	private function isDesktopReadyForLockedStatus(): bool
+	{
+		return Desktop::getApiDiskVersion() >= self::MIN_API_DISK_VERSION_FOR_LOCKED_STATUS;
+	}
+
+	/**
+	 * Answers a save of the content the file already holds: no version is written, but the new name and folder
+	 * of the client land, if given as [name, id of the file, id of the folder].
+	 */
+	private function sendSameContentSave(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		array $file,
+		?array $rename,
+	): void
+	{
+		if($rename)
+		{
+			[$filename, $elementId, $parentFolderId] = $rename;
+			$renamedFile = $storage->renameFile($filename, $elementId, $parentFolderId);
+			if(!$renamedFile)
+			{
+				$this->errorCollection->addOne(new Error('Error in rename (update) file'));
+				$this->sendJsonErrorResponse();
+			}
+			// Another content may have landed meanwhile: the client keeps the card of the content it holds.
+			if((int)$renamedFile['revision'] === (int)$file['revision'])
+			{
+				$file = $renamedFile;
+			}
+		}
+		$this->sendJsonSuccessResponse($storage->completeSameContentSave($file));
+	}
+
+	/**
+	 * The mark of the conflict version a real conflict of the save is settled by, or null if the client gets
+	 * old_version. Only content takes a version; a client that does not know the status of a lock keeps
+	 * old_version instead of a copy in the saved files of the user.
+	 */
+	private function makeConflictMark(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		array $file,
+		?Bitrix24Disk\TmpFile $tmpFile,
+		string $clientVersion,
+	): ?SyncConflictMark
+	{
+		if(
+			!$tmpFile
+			|| !$file
+			|| !$storage->canWriteConflictVersion($file)
+			|| (!$this->isDesktopReadyForLockedStatus() && $storage->isLockedByAnother($file))
+		)
+		{
+			return null;
+		}
+
+		return $storage->buildSyncConflictMark($file, $clientVersion, $this->getDeviceName());
+	}
+
+	/**
+	 * The name of the device the client runs on, if it tells it.
+	 */
+	private function getDeviceName(): ?string
+	{
+		$deviceName = $this->request->getPost('deviceName');
+		if(!is_string($deviceName) || trim($deviceName) === '')
+		{
+			return null;
+		}
+
+		return mb_substr(trim($deviceName), 0, self::MAX_DEVICE_NAME_LENGTH);
+	}
+
+	/**
+	 * A real conflict answered old_version makes the client upload its change as a copy: it is expected, to be
+	 * linked to the file. A client that does not know the status of a lock gets old_version for the lock alone.
+	 * The answer to the client does not depend on it.
+	 */
+	private function expectConflictCopy(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		array $file,
+		?Bitrix24Disk\TmpFile $tmpFile,
+	): void
+	{
+		try
+		{
+			if(
+				!$tmpFile
+				|| !$file
+				|| (!$this->isDesktopReadyForLockedStatus() && $storage->isLockedByAnother($file))
+			)
+			{
+				return;
+			}
+
+			$storage->expectConflictCopy($file);
+		}
+		catch(\Throwable $exception)
+		{
+			$this->logSyncConflictError('Sync conflict copy expectation failed: {message}', $exception);
+		}
+	}
+
+	/**
+	 * The conflict version is written: the answer to the client is a success whatever fails after the write,
+	 * only the conflict field is left out of it then.
+	 */
+	private function completeConflictVersionSave(Bitrix24Disk\Legacy\AbstractStorage $storage, array $file): array
+	{
+		try
+		{
+			return $storage->completeConflictVersionSave($file);
+		}
+		catch(\Throwable $exception)
+		{
+			$this->logSyncConflictError('Sync conflict version completion failed: {message}', $exception);
+		}
+
+		return array();
+	}
+
+	/**
+	 * The answer to the client does not depend on the link of an expected conflict copy and on the notification.
+	 */
+	private function linkConflictCopy(Bitrix24Disk\Legacy\AbstractStorage $storage, array $newFile): void
+	{
+		try
+		{
+			$storage->linkConflictCopy($newFile);
+		}
+		catch(\Throwable $exception)
+		{
+			$this->logSyncConflictError('Sync conflict copy link failed: {message}', $exception);
+		}
+	}
+
+	private function logSyncConflictError(string $message, \Throwable $exception): void
+	{
+		try
+		{
+			LoggerFactory::create('sync_conflict')->error($message, ['message' => $exception->getMessage()]);
+		}
+		catch(\Throwable)
+		{
+			// Logging must not change the answer of the save.
+		}
+	}
+
+	private function hasStorageError(Bitrix24Disk\Legacy\AbstractStorage $storage, string $code): bool
+	{
+		foreach($storage->getErrors() as $error)
+		{
+			if($error instanceof Error && $error->getCode() === $code)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Answers that the file is locked by another user, with the card of the file and its lock.
+	 */
+	private function sendLockedResponse(Bitrix24Disk\Legacy\AbstractStorage $storage, int $fileId): void
+	{
+		$card = $this->findFileCard($storage, $fileId);
+		$card['status'] = static::STATUS_LOCKED;
+
+		$this->sendJsonResponse($card);
+	}
+
+	/**
+	 * Answers not_found when the id the client sent does not name the object of its extra.
+	 */
+	private function refuseIfIdIsNotOfElement(
+		Bitrix24Disk\Legacy\AbstractStorage $storage,
+		$id,
+		array $extra,
+		bool $isDirectory,
+	): void
+	{
+		if($storage->isIdOfElement($id, $extra, $isDirectory))
+		{
+			return;
+		}
+
+		$this->sendJsonResponse(array(
+			'status' => static::STATUS_NOT_FOUND,
+			'message' => self::MESSAGE_ELEMENT_ID_MISMATCH,
+		));
+	}
+
+	/**
+	 * Returns the card of the file as it is stored now, or an empty array.
+	 */
+	private function findFileCard(Bitrix24Disk\Legacy\AbstractStorage $storage, int $fileId): array
+	{
+		$file = $fileId > 0 ? $storage->getFile(null, array('id' => $fileId), true) : null;
+
+		return is_array($file) ? $file : array();
+	}
+
+	/**
+	 * Returns the id of the real folder behind the given one (the folder itself if it is not a link), or 0.
+	 */
+	private function resolveRealFolderId(int $folderId): int
+	{
+		if($folderId <= 0)
+		{
+			return 0;
+		}
+
+		$folder = Folder::loadById($folderId);
+		if(!$folder)
+		{
+			return $folderId;
+		}
+
+		return (int)($folder->isLink() ? $folder->getRealObjectId() : $folderId);
 	}
 
 	protected function tryToFixInvalidDeletedFile($fileId)
@@ -1164,7 +1781,8 @@ class StorageController extends Controller
 
 		if($storage->lockFile($file))
 		{
-			$this->sendJsonSuccessResponse();
+			// The lock moves the version of the file on: the client gets it at once.
+			$this->sendJsonSuccessResponse($this->findFileCard($storage, (int)$file['extra']['id']));
 		}
 		else
 		{
@@ -1195,7 +1813,8 @@ class StorageController extends Controller
 
 		if($storage->unlockFile($file))
 		{
-			$this->sendJsonSuccessResponse();
+			// The lock moves the version of the file on: the client gets it at once.
+			$this->sendJsonSuccessResponse($this->findFileCard($storage, (int)$file['extra']['id']));
 		}
 		else
 		{

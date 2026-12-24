@@ -38,6 +38,9 @@ class WorktimeEventTable extends Main\ORM\Data\DataManager
 	const EVENT_TYPE_EDIT_BREAK_LENGTH = 'EDIT_BREAK_LENGTH';
 
 	const EVENT_TYPE_EDIT_WORKTIME = 'EDIT_WORKTIME';
+	public const INTERNAL_AUTO_CLOSE_PLAN = 'AUTO_CLOSE_PLAN';
+	public const INTERNAL_EVENT_TYPES = [self::INTERNAL_AUTO_CLOSE_PLAN, 'AUTO_CLOSE_TIME_ZONE'];
+	public const SYSTEM_EVENT_SOURCE = 'SYSTEM';
 
 	public static function getObjectClass()
 	{
@@ -64,7 +67,7 @@ class WorktimeEventTable extends Main\ORM\Data\DataManager
 			(new Fields\IntegerField('USER_ID'))
 			,
 			(new Fields\EnumField('EVENT_TYPE'))
-				->configureValues(static::getEventTypeRange())
+				->configureValues([...static::getEventTypeRange(), ...self::INTERNAL_EVENT_TYPES])
 			,
 			(new Fields\StringField('EVENT_SOURCE'))
 			,
@@ -95,7 +98,7 @@ class WorktimeEventTable extends Main\ORM\Data\DataManager
 	public static function getEventTypeRange()
 	{
 		$reflection = new \ReflectionClass(__CLASS__);
-		$constants = array_diff($reflection->getConstants(), $reflection->getParentClass()->getConstants());
+		$constants = array_diff_key($reflection->getConstants(), $reflection->getParentClass()->getConstants());
 		return array_filter($constants, function ($element) {
 			return strncmp('EVENT_TYPE', $element, 10) === 0;
 		}, ARRAY_FILTER_USE_KEY);

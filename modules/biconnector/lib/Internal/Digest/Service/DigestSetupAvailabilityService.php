@@ -82,6 +82,7 @@ final class DigestSetupAvailabilityService
 			$userId <= 0
 			|| !$this->portalConditions->isCloudPortal()
 			|| !$this->portalConditions->isBuilderEnabled()
+			|| !$this->portalConditions->isRightsTariffEnabled()
 			|| !$this->portalConditions->isAiEnabled()
 			|| !$this->portalConditions->isBiReady()
 			|| !$this->portalConditions->isSystemTemplateAvailable(self::SYSTEM_CODE, $userId)

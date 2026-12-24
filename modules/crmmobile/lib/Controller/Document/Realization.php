@@ -4,7 +4,7 @@ namespace Bitrix\CrmMobile\Controller\Document;
 
 class Realization extends Base
 {
-	public function setShippedAction(int $documentId, string $value)
+	public function setShippedAction(int $documentId, string $value): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\RealizationDocument::class,
@@ -16,7 +16,7 @@ class Realization extends Base
 		);
 	}
 
-	public function deleteAction(int $documentId, string $value)
+	public function deleteAction(int $documentId, string $value): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\RealizationDocument::class,

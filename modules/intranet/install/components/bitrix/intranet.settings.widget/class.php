@@ -10,19 +10,23 @@ use Bitrix\Intranet\MainPage\Publisher;
 use Bitrix\Intranet\MainPage;
 use Bitrix\Intranet;
 use Bitrix\Main\UI\Spotlight;
+use Bitrix\Main\UserTable;
 use Bitrix\Security\Mfa\Otp;
 use Bitrix\Intranet\Settings\Widget\Requisite;
 use Bitrix\Main\Engine\Response\AjaxJson;
 use Bitrix\Bitrix24;
+use Bitrix\Bitrix24\Public\Entity\Holding\AffiliateProfiledCollection;
+use Bitrix\Intranet\Internal\Entity\SettingsWidget\HoldingWidgetState;
 
 class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitrix\Main\Engine\Contract\Controllerable
 {
 	//region Holding
 	private bool $isBitrix24 = false;
 	private bool $isHolding = false;
+	private bool $isBound = false;
 	private bool $canBeHolding = false;
 	private bool $canBeAffiliate = false;
-	private array $affiliates = [];
+	private ?AffiliateProfiledCollection $affiliates = null;
 	//endregion
 
 	private bool $showWidget = false;
@@ -33,6 +37,7 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 
 	private static array $cachedResult = [];
 	private static int $number = 0;
+	/** @var array<string, HoldingWidgetState> */
 	private static array $cachedAffiliates = [];
 
 	public function configureActions(): array
@@ -77,26 +82,37 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 		return $data;
 	}
 
-	protected function getAffiliate(): ?array
+	protected function getAffiliate(): ?Bitrix24\Holding\AffiliateProfiled
 	{
-		$affiliates = array_filter(
-			$this->affiliates ?? [],
-			fn(Bitrix24\Holding\AffiliateProfiled $affiliate) => $affiliate->isCurrent()
-		);
-		if ($affiliate = reset($affiliates))
+		foreach ($this->affiliates ?? [] as $affiliate)
 		{
-			return [
-				'name' => $affiliate->getName(),
-				'url' => $affiliate->getUrl(),
-				'profileId' => $affiliate->getProfileId(),
-				'profileName' => $affiliate->getProfileName(),
-				'profilePhoto' => $affiliate->getProfilePhoto(),
-				'profileTheme' => $affiliate->getProfileTheme(),
-				'isHolding' => $affiliate->isHolding(),
-			];
+			if ($affiliate->isCurrent())
+			{
+				return $affiliate;
+			}
 		}
 
 		return null;
+	}
+
+	protected function getAffiliateData(): ?array
+	{
+		$affiliate = $this->getAffiliate();
+
+		if ($affiliate === null)
+		{
+			return null;
+		}
+
+		return [
+			'name' => $affiliate->getName(),
+			'url' => $affiliate->getUrl(),
+			'profileId' => $affiliate->getProfileId(),
+			'profileName' => $affiliate->getProfileName(),
+			'profilePhoto' => $affiliate->getProfilePhoto(),
+			'profileTheme' => $affiliate->getProfileTheme(),
+			'isHolding' => $affiliate->isHolding(),
+		];
 	}
 
 	protected function canShowWidget(): bool
@@ -108,10 +124,9 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 
 		return
 			$this->isBitrix24
-			&& (
-				count($this->affiliates) > 1
-				|| Bitrix24\Holding\AffiliateProfiled::areMultipleFor($this->getUser()) === true
-			)
+			&& $this->getUser()->getId() > 0
+			&& !in_array($this->getUser()->getExternalAuthId(), UserTable::getExternalUserTypes(), true)
+			&& (new Intranet\User($this->getUser()->getId()))->isIntranet()
 		;
 	}
 
@@ -120,14 +135,9 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 		return Bitrix24\Holding\CurrentPortal::getInstance();
 	}
 
-	protected function refreshAffiliateProfiledList(Intranet\CurrentUser $user): void
+	protected function getAffiliateProfiledList(Intranet\CurrentUser $user): ?AffiliateProfiledCollection
 	{
-		Bitrix24\Holding\AffiliateProfiled::refreshList($user);
-	}
-
-	protected function getAffiliateProfiledList(Intranet\CurrentUser $user): ?array
-	{
-		return Bitrix24\Holding\AffiliateProfiled::getList($user);
+		return Bitrix24\Holding\AffiliateProfiled::getCollection($user);
 	}
 
 	protected function initAffiliates(bool $refreshList = true): void
@@ -135,25 +145,23 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 		$cacheKey = $this->getUser()->getId() . ':' . ($refreshList ? 'full' : 'light');
 		if (!isset(self::$cachedAffiliates[$cacheKey]))
 		{
-			$affiliates = [];
+			$affiliates = new AffiliateProfiledCollection();
 			$isHolding = false;
 
 			$currentPortal = $this->getCurrentPortal();
-			if ($currentPortal->isBound())
+			$isBound = $currentPortal->isBound();
+
+			if ($isBound)
 			{
 				$user = $this->getUser();
 				$isHolding = $currentPortal->isHolding();
 
-				if ($refreshList)
+				foreach ($this->getAffiliateProfiledList($user) ?? [] as $affiliate)
 				{
-					$this->refreshAffiliateProfiledList($user);
-					$affiliates = array_filter(
-						$this->getAffiliateProfiledList($user) ?? [],
-						fn(Bitrix24\Holding\AffiliateProfiled $affiliate) => (
-							$affiliate->isAvailable()
-							|| ($user->isAdmin() && ($isHolding || $affiliate->isHolding()))
-						)
-					);
+					if ($affiliate->isAvailable() || ($user->isAdmin() && ($isHolding || $affiliate->isHolding())))
+					{
+						$affiliates->add($affiliate);
+					}
 				}
 			}
 			elseif ($refreshList && $currentPortal->canBeBound())
@@ -161,12 +169,18 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 				$isHolding = $currentPortal->canBeHolding();
 			}
 
-			self::$cachedAffiliates[$cacheKey] =
-				[$isHolding, $affiliates, $currentPortal->canBeHolding(), $currentPortal->canBeAffiliate()]
-			;
+			self::$cachedAffiliates[$cacheKey] = new HoldingWidgetState(
+				$isHolding, $affiliates, $currentPortal->canBeHolding(), $currentPortal->canBeAffiliate(),
+				$isBound,
+			);
 		}
 
-		[$this->isHolding, $this->affiliates, $this->canBeHolding, $this->canBeAffiliate] = self::$cachedAffiliates[$cacheKey];
+		$state = self::$cachedAffiliates[$cacheKey];
+		$this->isHolding = $state->isHolding;
+		$this->isBound = $state->isBound;
+		$this->affiliates = $state->affiliates;
+		$this->canBeHolding = $state->canBeHolding;
+		$this->canBeAffiliate = $state->canBeAffiliate;
 	}
 
 	public function getDataAction(): Bitrix\Main\Response
@@ -249,7 +263,8 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 			$result['IS_FREE_LICENSE'] = \CBitrix24::isFreeLicense();
 			$result['HOLDING'] = [
 				'isHolding' => $this->isHolding,
-				'affiliate' => $this->getAffiliate(),
+				'isBound' => $this->isBound,
+				'affiliate' => $this->getAffiliateData(),
 				'canBeHolding' => $this->canBeHolding,
 				'canBeAffiliate' => $this->canBeAffiliate,
 			];
@@ -274,13 +289,6 @@ class IntranetSettingsWidgetComponent extends CBitrixComponent implements \Bitri
 			{
 				$this->isBitrix24 = true;
 				$this->initAffiliates(false);
-				if (
-					!$this->getUser()->isAdmin()
-					&& Bitrix24\Holding\AffiliateProfiled::areMultipleFor($this->getUser()) === null
-				)
-				{
-					$this->initAffiliates();
-				}
 			}
 
 			if (Loader::includeModule('crm') && $this->getUser()->isAdmin())

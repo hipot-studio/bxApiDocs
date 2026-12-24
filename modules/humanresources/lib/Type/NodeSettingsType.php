@@ -19,6 +19,8 @@ enum NodeSettingsType: string
 	case WelcomeBox = 'WELCOME_BOX';
 	case AiReports = 'AI_REPORTS';
 	case DayStartCheckinRequired = 'DAY_START_CHECKIN_REQUIRED';
+	case DayAutoStart = 'DAY_AUTO_START';
+	case OfficeOnlyDayStart = 'OFFICE_ONLY_DAY_START';
 
 	public function isAuthorityType(): bool
 	{
@@ -62,7 +64,14 @@ enum NodeSettingsType: string
 	 */
 	public static function getCasesWithBooleanValue(): array
 	{
-		return [self::AutoCheckin, self::WelcomeBox, self::AiReports, self::DayStartCheckinRequired];
+		return [
+			self::AutoCheckin,
+			self::WelcomeBox,
+			self::AiReports,
+			self::DayStartCheckinRequired,
+			self::DayAutoStart,
+			self::OfficeOnlyDayStart,
+		];
 	}
 
 	public static function getCasesWithUserIdsValue(): array
@@ -86,6 +95,8 @@ enum NodeSettingsType: string
 			self::WelcomeBox,
 			self::AiReports,
 			self::DayStartCheckinRequired,
+			self::DayAutoStart,
+			self::OfficeOnlyDayStart,
 		];
 	}
 
@@ -94,7 +105,14 @@ enum NodeSettingsType: string
 	 */
 	public static function getCasesForPublicApiOnly(): array
 	{
-		return [self::AutoCheckin, self::WelcomeBox, self::AiReports, self::DayStartCheckinRequired];
+		return [
+			self::AutoCheckin,
+			self::WelcomeBox,
+			self::AiReports,
+			self::DayStartCheckinRequired,
+			self::DayAutoStart,
+			self::OfficeOnlyDayStart,
+		];
 	}
 
 	public static function booleanToString(bool $value): string

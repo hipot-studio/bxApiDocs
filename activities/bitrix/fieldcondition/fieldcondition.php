@@ -206,6 +206,23 @@ class CBPFieldCondition extends CBPActivityCondition
 		$arDocumentFields = [];
 		foreach ($arDocumentFieldsTmp as $key => $value)
 		{
+			if (($value['Type'] ?? null) === 'select' && is_array($value['Settings']['Groups'] ?? null))
+			{
+				foreach ($value['Settings']['Groups'] as &$group)
+				{
+					if (is_array($group['items'] ?? null))
+					{
+						// A JS object enumerates numeric stage IDs before string IDs.
+						$group['items'] = array_map(
+							static fn($id, $label) => [$id, $label],
+							array_keys($group['items']),
+							array_values($group['items']),
+						);
+					}
+				}
+				unset($group);
+			}
+
 			$arDocumentFields[$key] = $value;
 		}
 
@@ -221,6 +238,76 @@ class CBPFieldCondition extends CBPActivityCondition
 				'documentType' => $documentType,
 			]
 		);
+	}
+
+	/**
+	 * The editor of the type on the form built by the properties map of the branch: the data and the saved rows
+	 * the old dialog hands its script, under the field names it posts. The lists are built for the form only.
+	 */
+	public static function getMapEditor(array $documentType, mixed $value, array $context): ?array
+	{
+		$documentService = CBPRuntime::getRuntime()->getDocumentService();
+		$isForm = array_key_exists('Template', $context);
+		$documentFields = ($isForm || $value !== null) ? $documentService->getDocumentFields($documentType) : [];
+		$documentFields = is_array($documentFields) ? $documentFields : [];
+
+		$data = [];
+		if ($isForm)
+		{
+			$data = [
+				'DocumentFields' => $documentFields,
+				'DocumentType' => $documentType,
+				'UseOperatorModified' =>
+					$documentService->isFeatureEnabled($documentType, CBPDocumentService::FEATURE_MARK_MODIFIED_FIELDS)
+						? 'Y'
+						: 'N'
+				,
+				'Script' => (string)getLocalPath('activities/bitrix/fieldcondition/script.js'),
+				'Messages' => \Bitrix\Main\Localization\Loc::loadLanguageFile(__DIR__ . '/properties_dialog.php'),
+			];
+		}
+
+		return [
+			'Editor' => 'field',
+			'Data' => $data,
+			'Value' => $value === null ? null : self::getMapEditorValue($value, $documentFields),
+			'Offered' => true,
+		];
+	}
+
+	/**
+	 * The saved rows as the old dialog reads them from the template (an alias of a field becomes its code),
+	 * with the single empty row its form opens when there are none.
+	 */
+	private static function getMapEditorValue(mixed $value, array $documentFields): array
+	{
+		$documentFieldsAliasesMap = CBPDocument::getDocumentFieldsAliasesMap($documentFields);
+
+		$fields = [];
+		if (is_array($value))
+		{
+			$i = 0;
+			foreach ($value as $row)
+			{
+				if (!isset($documentFields[$row[0]]) && isset($documentFieldsAliasesMap[$row[0]]))
+				{
+					$row[0] = $documentFieldsAliasesMap[$row[0]];
+				}
+
+				$fields['field_condition_count'] = isset($fields['field_condition_count'])
+					? $fields['field_condition_count'] . ',' . $i
+					: (string)$i
+				;
+				$fields['field_condition_field_' . $i] = $row[0];
+				$fields['field_condition_condition_' . $i] = $row[1];
+				$fields['field_condition_value_' . $i] = $row[2];
+				$fields['field_condition_joiner_' . $i] = $row[3] ?? null;
+
+				$i++;
+			}
+		}
+
+		return $fields ?: ['field_condition_count' => '1'];
 	}
 
 	public static function GetPropertiesDialogValues(

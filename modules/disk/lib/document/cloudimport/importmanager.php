@@ -67,6 +67,10 @@ final class ImportManager implements IErrorable
 	{
 		/** @var Entry $cloudImport */
 		$cloudImport = $attachedObject->getObject()->getLastCloudImportEntry();
+		if (!$cloudImport instanceof Entry || $cloudImport->isPickerImport())
+		{
+			return null;
+		}
 		$documentHandler = Driver::getInstance()
 			->getDocumentHandlersManager()
 			->getHandlerByCode($cloudImport->getService())
@@ -88,6 +92,28 @@ final class ImportManager implements IErrorable
 	 */
 	public function startImport($fileId)
 	{
+		$fields = $this->readImportFields($fileId);
+
+		return $fields === null ? null : Entry::add($fields, $this->errorCollection);
+	}
+
+	public function startPickerImport(string $fileId): ?Entry
+	{
+		$fields = $this->preparePickerImport($fileId);
+
+		return $fields === null ? null : Entry::add($fields, $this->errorCollection);
+	}
+
+	/** @internal */
+	public function preparePickerImport(string $fileId): ?array
+	{
+		$fields = $this->readImportFields($fileId);
+
+		return $fields === null ? null : $fields + ['CONTENT_URL' => Entry::PICKER_IMPORT_ORIGIN];
+	}
+
+	private function readImportFields(mixed $fileId): ?array
+	{
 		$fileData = new Document\FileData;
 		$fileData->setId($fileId);
 
@@ -98,20 +124,23 @@ final class ImportManager implements IErrorable
 			return null;
 		}
 
-		$cloudImport = Entry::add(array(
+		return [
 			'USER_ID' => $this->documentHandler->getUserId(),
 			'SERVICE' => $this->documentHandler::getCode(),
 			'SERVICE_OBJECT_ID' => $fileData->getId(),
 			'ETAG' => $fileMetadata['etag'],
 			'CONTENT_SIZE' => $fileMetadata['size'],
 			'MIME_TYPE' => $fileMetadata['mimeType'],
-		), $this->errorCollection);
-
-		return $cloudImport;
+		];
 	}
 
 	public function forkImport(Entry $cloudImport)
 	{
+		if ($cloudImport->isPickerImport())
+		{
+			return null;
+		}
+
 		$fileData = new Document\FileData;
 		$fileData->setId($cloudImport->getServiceObjectId());
 
@@ -162,11 +191,19 @@ final class ImportManager implements IErrorable
 	 */
 	public function uploadChunk(Entry $entry)
 	{
+		$readId = $entry->getServiceReadId();
+		if ($readId === null)
+		{
+			$this->errorCollection->addOne(new Error('Missing or invalid Dropbox revision'));
+
+			return false;
+		}
+
 		$tmpFile = \CTempFile::getFileName(uniqid('_wd', true));
 		checkDirPath($tmpFile);
 
 		$fileData = new Document\FileData;
-		$fileData->setId($entry->getServiceObjectId());
+		$fileData->setId($readId);
 		$fileData->setMimeType($entry->getMimeType());
 		$fileData->setSrc($tmpFile);
 
@@ -208,7 +245,7 @@ final class ImportManager implements IErrorable
 			->setContentRange(array($startRange, $startRange + $chunkSize - 1))
 		;
 		$tmpFileArray = \CFile::makeFileArray($tmpFile);
-		if(!$uploadFileManager->upload($fileData->getId(), $tmpFileArray))
+		if(!$uploadFileManager->upload($entry->getServiceObjectId(), $tmpFileArray))
 		{
 			$this->errorCollection->add($uploadFileManager->getErrors());
 			return false;
@@ -297,60 +334,132 @@ final class ImportManager implements IErrorable
 	 */
 	public function saveFile(Entry $entry, Folder $folder)
 	{
-		if(!$entry->getTmpFile())
+		$upload = $this->prepareUpload($entry);
+		if ($upload === null)
 		{
-			$this->errorCollection->addOne(new Error('Could not find cloud import', self::ERROR_COULD_NOT_FIND_CLOUD_IMPORT));
 			return null;
 		}
 
-		if($entry->getContentSize() != $entry->getDownloadedContentSize())
+		$file = $folder->uploadFile($upload['file'], $upload['data'], [], true);
+		if (!$file)
 		{
-			$this->errorCollection->addOne(new Error('Content size != downloaded content size'));
+			$entry->getTmpFile()->delete();
+			$this->errorCollection->add($folder->getErrors());
+
 			return null;
 		}
 
-		$fileData = new Document\FileData;
-		$fileData->setId($entry->getServiceObjectId());
-		$fileMetadata = $this->documentHandler->getFileMetadata($fileData);
-		if(!$fileMetadata || empty($fileMetadata['name']))
+		$entry->linkObject($file);
+
+		return $file;
+	}
+
+	/** @internal */
+	public function readEntryMetadata(Entry $entry): ?array
+	{
+		$readId = $entry->getServiceReadId();
+		if ($readId === null)
+		{
+			return null;
+		}
+
+		$fileData = new Document\FileData();
+		$fileData->setId($readId);
+		$metadata = $this->documentHandler->getFileMetadata($fileData);
+
+		return is_array($metadata) ? $metadata : null;
+	}
+
+	/** @internal The caller owns the staged b_file entry. */
+	public function stagePickerFile(
+		Entry $entry,
+		Folder $folder,
+		?array $emptyFileMetadata = null,
+		?array $fileMetadata = null,
+	): ?array
+	{
+		$emptyFile = null;
+		try
+		{
+			if ($emptyFileMetadata !== null)
+			{
+				$emptyFile = new IO\File(\CTempFile::getFileName('empty-import'));
+				if ($emptyFile->putContents('') === false)
+				{
+					return null;
+				}
+			}
+
+			$upload = $this->prepareUpload($entry, $emptyFileMetadata ?? $fileMetadata, $emptyFile);
+
+			return $upload === null ? null : $folder->stageUpload($upload['file'], $upload['data']);
+		}
+		finally
+		{
+			$emptyFile?->delete();
+		}
+	}
+
+	private function prepareUpload(Entry $entry, ?array $fileMetadata = null, ?IO\File $emptyFile = null): ?array
+	{
+		if ($emptyFile === null)
+		{
+			if (!$entry->getTmpFile())
+			{
+				$this->errorCollection->addOne(
+					new Error('Could not find cloud import', self::ERROR_COULD_NOT_FIND_CLOUD_IMPORT),
+				);
+
+				return null;
+			}
+			if (!$entry->isDownloaded())
+			{
+				$this->errorCollection->addOne(new Error('Content size != downloaded content size'));
+
+				return null;
+			}
+
+			$fileMetadata ??= $this->readEntryMetadata($entry);
+		}
+
+		if (empty($fileMetadata['name']))
 		{
 			$this->errorCollection->add($this->documentHandler->getErrors());
+
 			return null;
 		}
-
-		$name = $fileMetadata['name'];
-		if(!getFileExtension($name))
-		{
-			$name = $this->recoverExtensionInName($name, $fileMetadata['mimeType']);
-		}
-
-		$tmpFile = $entry->getTmpFile();
-		$fileArray = \CFile::makeFileArray($tmpFile->getAbsolutePath());
+		$fileArray = $emptyFile === null
+			? \CFile::makeFileArray($entry->getTmpFile()->getAbsolutePath())
+			: \CFile::makeFileArray($emptyFile->getPhysicalPath(), $fileMetadata['mimeType'])
+		;
 		if (!$fileArray)
 		{
 			return null;
 		}
+		if ($emptyFile !== null)
+		{
+			// The clouds module takes the size of an empty upload from this key.
+			$fileArray['file_size'] = 0;
+		}
 
-		$file = $folder->uploadFile(
-			$fileArray,
-			array(
+		$name = $fileMetadata['name'];
+		if ($entry->isPickerImport() && $this->documentHandler instanceof Document\GoogleHandler)
+		{
+			$name = Document\GoogleHandler::getWorkspaceExportFileName($name, $fileMetadata['mimeType']);
+		}
+		if (!getFileExtension($name))
+		{
+			$name = $this->recoverExtensionInName($name, $fileMetadata['mimeType']);
+		}
+
+		return [
+			'file' => $fileArray,
+			'data' => [
 				'NAME' => $name,
 				'CREATED_BY' => $this->documentHandler->getUserId(),
 				'CONTENT_PROVIDER' => $this->documentHandler::getCode(),
-			),
-			array(),
-			true
-		);
-
-		if(!$file)
-		{
-			$tmpFile->delete();
-			$this->errorCollection->add($folder->getErrors());
-			return null;
-		}
-		$entry->linkObject($file);
-
-		return $file;
+			],
+		];
 	}
 
 	/**

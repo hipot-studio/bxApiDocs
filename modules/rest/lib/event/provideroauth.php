@@ -1,7 +1,9 @@
 <?php
 namespace Bitrix\Rest\Event;
 
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\SystemException;
+use Bitrix\Rest\Internal\Service\UsageMark\UsageMarker;
 use Bitrix\Rest\OAuthService;
 use Bitrix\Rest\Tools\Diagnostics\Event\Logger;
 use Bitrix\Rest\Tools\Diagnostics\Event\LogType;
@@ -82,7 +84,24 @@ class ProviderOAuth implements ProviderInterface
 						'RESPONSE_DATA' => $result,
 					]);
 				}
+
+				if (is_array($result) && !isset($result['error']))
+				{
+					$this->markOutgoingUsage();
+				}
 			}
+		}
+	}
+
+	private function markOutgoingUsage(): void
+	{
+		try
+		{
+			ServiceLocator::getInstance()->get(UsageMarker::class)->markOutgoingEvent();
+		}
+		catch (\Throwable)
+		{
+			// A usage mark must not break event sending.
 		}
 	}
 }

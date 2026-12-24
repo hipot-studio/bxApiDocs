@@ -112,20 +112,22 @@ final class RecentlyUsedTable extends DataManager
 		$connection = Application::getConnection();
 		if($connection instanceof MysqlCommonConnection)
 		{
-			// language=mysql
-			$connection->queryExecute("
-				DELETE FROM b_disk_recently_used
-				WHERE USER_ID = {$userId}
-				  AND ID < (
-					  SELECT ID FROM (
-						  SELECT ID 
-						  FROM b_disk_recently_used 
-						  WHERE USER_ID = {$userId} 
-						  ORDER BY ID DESC 
-						  LIMIT 1 OFFSET {$offset}
-					  ) AS tlimit
-				  )
-			");
+			// A plain SELECT is a consistent read without row locks. The single DELETE with a subquery
+			// takes shared next-key locks on IX_DISK_RU_2 and deadlocks with concurrent inserts of the same user.
+			$limitRow = $connection->query("
+				SELECT ID
+				FROM b_disk_recently_used
+				WHERE USER_ID = " . (int)$userId . "
+				ORDER BY ID DESC
+				LIMIT 1 OFFSET " . (int)$offset . "
+			")->fetch();
+			if ($limitRow)
+			{
+				$connection->queryExecute("
+					DELETE FROM b_disk_recently_used
+					WHERE USER_ID = " . (int)$userId . " AND ID < " . (int)$limitRow['ID'] . "
+				");
+			}
 		}
 		else
 		{

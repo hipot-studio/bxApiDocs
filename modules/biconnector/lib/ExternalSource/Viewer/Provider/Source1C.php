@@ -13,10 +13,16 @@ final class Source1C implements Provider
 	private int $sourceId;
 	private ?array $settings = null;
 
+	public function __construct(private readonly ?\Closure $sourceFactory = null)
+	{
+	}
+
 	public function getData(): ProviderDataDto
 	{
 		/* @var ExternalSource\Source\Source1C $source */
-		$source = Source\Factory::getSource(ExternalSource\Type::Source1C, $this->sourceId);
+		$source = $this->sourceFactory
+			? ($this->sourceFactory)(ExternalSource\Type::Source1C, $this->sourceId)
+			: Source\Factory::getSource(ExternalSource\Type::Source1C, $this->sourceId);
 		$datasetId = (int)($this->settings['dataset']['ID'] ?? null);
 		if ($datasetId)
 		{

@@ -83,8 +83,40 @@ class MessageEventManager
 				{
 					MessageInternalDateHandler::clearStartInternalDate($mailboxId, $oldDirMd5);
 				}
+
+				// The server holds the letter in the target right away, its row there comes only with the next sync
+				if ($dirHash !== null && $this->checkForNeedClearTargetCache($mailboxId, $dirHash, $fieldsData))
+				{
+					MessageInternalDateHandler::clearStartInternalDate($mailboxId, $dirHash);
+				}
 			}
 		}
+	}
+
+	/**
+	 * Same rule as the update path ({@see MailMessageUidTable::onAfterUpdate}): the letter joins the folder, so
+	 * only a countable one strictly earlier than the cached minimum, or any in a folder cached empty, moves it.
+	 */
+	private function checkForNeedClearTargetCache(int $mailboxId, string $dirMd5, array $messages): bool
+	{
+		$cache = MessageInternalDateHandler::getCachedStartInternalDateForDir($mailboxId, $dirMd5);
+		if ($cache === null)
+		{
+			return false;
+		}
+
+		foreach ($messages as $message)
+		{
+			if (
+				MessageInternalDateHandler::isCountableMessageRow($message)
+				&& ($cache->value === null || $message['INTERNALDATE'] < $cache->value)
+			)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function checkForNeedClearCache(int $mailboxId, string $dirMd5, array $messages): bool

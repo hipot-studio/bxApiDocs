@@ -126,7 +126,8 @@ class Service
 			else
 			{
 				$request = Request::create($type);
-				$clientDataProvider = static::getEngine($request)?->getInterface();
+				$engine = static::getEngine($request);
+				$clientDataProvider = $engine?->getInterface();
 				if (!$clientDataProvider)
 				{
 					return [];
@@ -241,11 +242,61 @@ class Service
 	 */
 	public static function clearAuthForClient($client, $localOnly = false)
 	{
+		$engineCode = $client['engine_code'] ?? null;
+		$clientId = $client['proxy_client_id'] ?? null;
 		if (!$localOnly)
 		{
-			static::getEngine()?->getInterface()?->clearClientAuth($client['engine_code'], $client['proxy_client_id']);
+			self::clearRemoteAuthForClient($engineCode, $clientId);
 		}
-		static::clearClientsCache($client['engine_code'], $client['proxy_client_id']);
+		static::clearClientsCache($engineCode, $clientId);
+	}
+
+	private static function clearRemoteAuthForClient($engineCode, $clientId): void
+	{
+		$engine = static::getEngine();
+		if ($engine === null)
+		{
+			return;
+		}
+
+		$type = match (true)
+		{
+			!is_string($engineCode) => null,
+			str_ends_with($engineCode, '.facebook') => 'facebook',
+			str_ends_with($engineCode, '.instagram') => 'instagram',
+			default => null,
+		};
+		$proxyUrl = '';
+		if (
+			$type !== null
+			&& empty($engine->getAuthSettings()['PROXY_URL'])
+			&& Application::getInstance()->getLicense()->getRegion() !== 'ru'
+		)
+		{
+			$proxyUrl = Request::create($type)->getProxyUrl();
+		}
+
+		$hasClientId = (is_int($clientId) || (is_string($clientId) && preg_match('/^[0-9]+$/D', $clientId) === 1))
+			&& $clientId > 0;
+		if ($proxyUrl === '' || !$hasClientId)
+		{
+			$requestEngine = $proxyUrl !== '' ? $engine->withProxyUrl($proxyUrl) : $engine;
+			$requestEngine->getInterface()?->clearClientAuth($engineCode, $clientId);
+			return;
+		}
+
+		// Read the raw response before the OAuth wrapper unwraps the REST result.
+		$engine->queryWithProxyFallback(
+			$proxyUrl,
+			static function (\CBitrixSeoOAuthInterface $interface) use ($engineCode, $clientId) {
+				if (!$interface->getAppID() || !$interface->getAppSecret())
+				{
+					return null;
+				}
+
+				return $interface->getTransport()->clearClientAuth($engineCode, $clientId);
+			},
+		);
 	}
 
 	/**
@@ -296,17 +347,19 @@ class Service
 			return null;
 		}
 
+		$proxyUrl = $request?->getProxyUrl() ?? '';
+		$useRequestProxy = $proxyUrl !== '' && Application::getInstance()->getLicense()->getRegion() !== 'ru';
 		if (!static::$engine)
 		{
 			static::$engine = new Bitrix();
 
-			if ($request)
+			if ($request !== null && !$useRequestProxy)
 			{
-				static::$engine->setAuthSettings(['PROXY_URL' => $request->getProxyUrl()]);
+				static::$engine->setAuthSettings(['PROXY_URL' => $proxyUrl]);
 			}
 		}
 
-		return static::$engine;
+		return $useRequestProxy ? static::$engine->withProxyUrl($proxyUrl) : static::$engine;
 	}
 
 	/**

@@ -101,6 +101,17 @@ class PilotAudienceService
 	 */
 	public function matchTemplates(int $userId, array $templateIds): array
 	{
+		return array_keys($this->matchTemplatePilotIds($userId, $templateIds));
+	}
+
+	/**
+	 * Publication identities travel with the membership result: a replacement snapshot must never use
+	 * the audience of the publication it replaced.
+	 * @return array<int, int> pilot ID by template ID
+	 * @throws AudienceUnavailableException
+	 */
+	public function matchTemplatePilotIds(int $userId, array $templateIds): array
+	{
 		$templateIds = $this->normalizeTemplateIds($templateIds);
 		if ($userId <= 0 || !$templateIds || !$this->presence->hasAnyPilot())
 		{
@@ -113,16 +124,16 @@ class PilotAudienceService
 			return [];
 		}
 
-		return $this->queryMatchedTemplates($templateIds, $codes);
+		return $this->queryMatchedTemplatePilotIds($templateIds, $codes);
 	}
 
 	/**
 	 * @param int[] $templateIds
 	 * @param string[] $codes
-	 * @return int[]
+	 * @return array<int, int>
 	 * @throws AudienceUnavailableException
 	 */
-	private function queryMatchedTemplates(array $templateIds, array $codes): array
+	private function queryMatchedTemplatePilotIds(array $templateIds, array $codes): array
 	{
 		try
 		{
@@ -136,7 +147,7 @@ class PilotAudienceService
 						['join_type' => Join::TYPE_INNER],
 					),
 				)
-				->setSelect(['TEMPLATE_ID'])
+				->setSelect(['ID', 'TEMPLATE_ID'])
 				->whereIn('TEMPLATE_ID', $templateIds)
 				->whereIn(self::AUDIENCE_RELATION. '.ACCESS_CODE', $codes)
 				->setDistinct()
@@ -148,7 +159,7 @@ class PilotAudienceService
 			throw AudienceUnavailableException::audienceStorageUnavailable($exception);
 		}
 
-		return array_map('intval', array_column($rows, 'TEMPLATE_ID'));
+		return array_map('intval', array_column($rows, 'ID', 'TEMPLATE_ID'));
 	}
 
 	/**

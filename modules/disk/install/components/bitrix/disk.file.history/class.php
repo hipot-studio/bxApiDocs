@@ -4,9 +4,11 @@ use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Integration\Bitrix24Manager;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictMark;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Disk\Internals\Engine\Contract\SidePanelWrappable;
 use Bitrix\Disk\TypeFile;
+use Bitrix\Disk\User;
 use Bitrix\Disk\Ui\FileAttributes;
 use Bitrix\Disk\Version;
 use Bitrix\Main\DI\ServiceLocator;
@@ -139,6 +141,7 @@ class CDiskFileHistoryComponent extends DiskComponent implements SidePanelWrappa
 		$fileNameForJs = CUtil::JSEscape($this->file->getName());
 		$urlManager = \Bitrix\Disk\Driver::getInstance()->getUrlManager();
 		$rows = [];
+		$syncConflictMarks = $this->collectSyncConflictMarks($this->arResult['ITEMS']);
 		foreach ($this->arResult['ITEMS'] as $version)
 		{
 			$objectArray = $version->toArray();
@@ -253,7 +256,8 @@ class CDiskFileHistoryComponent extends DiskComponent implements SidePanelWrappa
 				'data' => $objectArray,
 				'columns' => [
 					'FORMATTED_SIZE' => CFile::formatSize($version->getSize()),
-					'NAME' => "<button type=\"button\" class=\"disk-file-history-version-name\" data-testid=\"disk-file-history-version-name\" {$attr}>" . htmlspecialcharsbx($version->getName()) . "</button>",
+					'NAME' => "<button type=\"button\" class=\"disk-file-history-version-name\" data-testid=\"disk-file-history-version-name\" {$attr}>" . htmlspecialcharsbx($version->getName()) . "</button>"
+						. $this->renderSyncConflictBadges($version, $syncConflictMarks),
 					'CREATE_USER' => $anchorCreateUser,
 					'CREATE_TIME_VERSION' => $version->getCreateTime(),
 					'CREATE_TIME_FILE' => $version->getObjectCreateTime(),
@@ -294,6 +298,130 @@ class CDiskFileHistoryComponent extends DiskComponent implements SidePanelWrappa
 		];
 
 		return $grid;
+	}
+
+	/**
+	 * @param Version[] $versions
+	 * @return array{
+	 *     marks: array<int, SyncConflictMark>,
+	 *     versions: array<int, Version>,
+	 *     overwrittenBy: array<int, Version>,
+	 * }
+	 */
+	private function collectSyncConflictMarks(array $versions): array
+	{
+		$result = ['marks' => [], 'versions' => [], 'overwrittenBy' => []];
+		foreach ($versions as $version)
+		{
+			$result['versions'][(int)$version->getId()] = $version;
+			$mark = $version->getSyncConflictMark();
+			if ($mark)
+			{
+				$result['marks'][(int)$version->getId()] = $mark;
+				$result['overwrittenBy'][$mark->overwrittenVersionId] = $version;
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The badges after the name of the version: the version a desktop save was written over and the version
+	 * of that save. The titles carry the details, user values are escaped.
+	 */
+	private function renderSyncConflictBadges(Version $version, array $syncConflictMarks): string
+	{
+		$versionId = (int)$version->getId();
+		$html = '';
+
+		$mark = $syncConflictMarks['marks'][$versionId] ?? null;
+		if ($mark)
+		{
+			$html .= $this->renderSyncConflictBadge(
+				Loc::getMessage('DISK_FILE_HISTORY_SYNC_CONFLICT_BADGE'),
+				$this->buildConflictTitle($mark, $syncConflictMarks['versions'][$mark->overwrittenVersionId] ?? null),
+			);
+		}
+
+		$overwrittenBy = $syncConflictMarks['overwrittenBy'][$versionId] ?? null;
+		if ($overwrittenBy)
+		{
+			$html .= $this->renderSyncConflictBadge(
+				Loc::getMessage('DISK_FILE_HISTORY_SYNC_OVERWRITTEN_BADGE'),
+				(string)Loc::getMessage('DISK_FILE_HISTORY_SYNC_OVERWRITTEN_TITLE', [
+					'#USER#' => $this->getUserName((int)$overwrittenBy->getCreatedBy()),
+				]),
+			);
+		}
+
+		return $html;
+	}
+
+	private function renderSyncConflictBadge(?string $text, string $title): string
+	{
+		return ' <span class="disk-file-history-sync-conflict" data-testid="disk-file-history-sync-conflict" title="'
+			. htmlspecialcharsbx($title) . '">' . htmlspecialcharsbx((string)$text) . '</span>';
+	}
+
+	private function buildConflictTitle(SyncConflictMark $mark, ?Version $overwritten): string
+	{
+		$user = $this->getUserName($mark->overwrittenById);
+		$baseTime = $this->parseClientVersionTime($mark->clientVersion);
+		$hasTime = $overwritten !== null;
+		$hasBase = $baseTime !== null;
+		$hasDevice = $mark->deviceName !== null && $mark->deviceName !== '';
+		$replace = [
+			'#USER#' => $user,
+			'#TIME#' => $hasTime ? $this->formatTime($overwritten->getCreateTime()) : '',
+			'#BASE_TIME#' => $hasBase ? $this->formatTime($baseTime) : '',
+			'#DEVICE#' => (string)$mark->deviceName,
+		];
+
+		$code = match (true) {
+			$hasTime && $hasBase && $hasDevice => 'TITLE_BASE_DEVICE',
+			$hasTime && $hasBase => 'TITLE_BASE',
+			$hasTime && $hasDevice => 'TITLE_DEVICE',
+			$hasTime => 'TITLE',
+			$hasBase && $hasDevice => 'TITLE_NO_TIME_BASE_DEVICE',
+			$hasBase => 'TITLE_NO_TIME_BASE',
+			$hasDevice => 'TITLE_NO_TIME_DEVICE',
+			default => 'TITLE_NO_TIME',
+		};
+		$title = Loc::getMessage('DISK_FILE_HISTORY_SYNC_CONFLICT_' . $code, $replace);
+
+		return (string)$title;
+	}
+
+	/**
+	 * The desktop sends the version of a file as the milliseconds of its time, the way the legacy API
+	 * formats it: seconds with a '000' tail.
+	 */
+	private function parseClientVersionTime(string $clientVersion): ?DateTime
+	{
+		if (!preg_match('/^\d{4,}000$/', $clientVersion))
+		{
+			return null;
+		}
+
+		return DateTime::createFromTimestamp((int)substr($clientVersion, 0, -3));
+	}
+
+	private function formatTime(?DateTime $time): string
+	{
+		if (!$time)
+		{
+			return '';
+		}
+		$userTime = clone $time;
+
+		return (string)$userTime->toUserTime();
+	}
+
+	protected function getUserName(int $userId): string
+	{
+		$user = $userId > 0 ? User::loadById($userId) : null;
+
+		return $user ? (string)$user->getFormattedName() : '';
 	}
 
 	private function hideDeleteIfThereOnlyOneVersion($versionRows)

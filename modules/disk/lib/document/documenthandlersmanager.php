@@ -11,6 +11,7 @@ use Bitrix\Disk\Document\OnlyOffice\OnlyOfficeHandler;
 use Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
 use Bitrix\Disk\Driver;
+use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Enum\CustomServerTypes;
 use Bitrix\Disk\Internal\Interface\CustomServerInterface;
 use Bitrix\Disk\Internal\Service\CustomServerConfigsMapper;
@@ -217,6 +218,14 @@ class DocumentHandlersManager
 		}
 
 		return $this->customServerAvailability->isAvailableCustomServerForUse($customServer);
+	}
+
+	public function shouldOpenOnlyOfficeFileInVibeoffice(File $file): bool
+	{
+		return $this->resolveEffectiveHandler(
+			OnlyOfficeHandler::getCode(),
+			DocumentResolveContext::forLoadedFile($file),
+		) instanceof VibeofficeHandler;
 	}
 
 	private function isOnlyOfficeFamilyCode(string $code): bool

@@ -9,7 +9,11 @@ use Bitrix\StaffTrack\Helper\DateHelper;
 use Bitrix\StaffTrack\Provider\OptionProvider;
 use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\Timeman\Model\Schedule\ScheduleTable;
+use Bitrix\Timeman\V2\Internal\Entity\Record\RecordStatus;
 use Bitrix\Timeman\V2\Public\Dto\Record\Record;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartLocation;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartLocationStatus;
 use Bitrix\Timeman\V2\Public\Provider\Params\ListParams;
 use Bitrix\Timeman\V2\Public\Provider\Params\Record\Filter;
 use Bitrix\Timeman\V2\Public\Provider\RecordProvider;
@@ -38,6 +42,54 @@ class WorkDayService extends BaseService
 			'isNotWorkingDay' => self::isNotWorkingDay($userId),
 			'record' => $record?->toArray(),
 		];
+	}
+
+	public static function isWorkDayRunning(int $userId): bool
+	{
+		try
+		{
+			if (!static::isAvailable())
+			{
+				return false;
+			}
+
+			$record = (new RecordProvider())->getCurrentRecord($userId, false, false);
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+
+		return self::isRunningRecord($record);
+	}
+
+	public static function findCurrentRecordStart(int $userId): ?int
+	{
+		try
+		{
+			if (!static::isAvailable())
+			{
+				return null;
+			}
+
+			return (new RecordProvider())->getCurrentRecord($userId, false, false)?->startTime;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	public static function isRunningRecord(?Record $record): bool
+	{
+		if ($record === null || $record->state->status !== RecordStatus::Opened)
+		{
+			return false;
+		}
+
+		$actions = $record->state->actions;
+
+		return $actions->canPause || $actions->canContinue || $actions->canStart;
 	}
 
 	public static function isNotWorkingDay(int $userId): bool
@@ -247,7 +299,12 @@ class WorkDayService extends BaseService
 		OptionProvider::getInstance()->invalidateCache($userId);
 	}
 
-	public static function startWorkDay(): void
+	/**
+	 * Starts the work day from the phone. The point of the check-in that starts it is the place of the start, and
+	 * work time tracking asks its subscribers about the place before the day is written: a cancelled start leaves
+	 * the day closed and the check-in as it is.
+	 */
+	public static function startWorkDay(?float $latitude = null, ?float $longitude = null): void
 	{
 		if (!self::shouldStartWorkDay())
 		{
@@ -257,10 +314,46 @@ class WorkDayService extends BaseService
 		$timeMan = self::getTimeManUser();
 		if (!$timeMan?->isDayOpen())
 		{
-			$timeMan?->openDay(false, '', [
+			$extraInformation = [
 				'DEVICE' => ScheduleTable::ALLOWED_DEVICES_MOBILE,
-			]);
+			];
+
+			$startContext = static::createStartContext($latitude, $longitude);
+			if ($startContext !== null)
+			{
+				$extraInformation['START_CONTEXT'] = $startContext;
+			}
+
+			$timeMan?->openDay(false, '', $extraInformation);
 		}
+	}
+
+	/**
+	 * The phone sends its point without an accuracy. A point work time tracking does not take for a place leaves
+	 * the start without one.
+	 */
+	protected static function createStartContext(?float $latitude, ?float $longitude): ?StartContext
+	{
+		if ($latitude === null || $longitude === null || !static::isStartContextAvailable())
+		{
+			return null;
+		}
+
+		$location = StartLocation::fromRequest([
+			'status' => StartLocationStatus::Located->value,
+			'latitude' => $latitude,
+			'longitude' => $longitude,
+		]);
+
+		return $location === null ? null : new StartContext(location: $location);
+	}
+
+	/**
+	 * Work time tracking is updated apart from the module: the one before the context of the start knows no place.
+	 */
+	protected static function isStartContextAvailable(): bool
+	{
+		return class_exists(StartContext::class);
 	}
 
 	public static function enableWorkShiftOption(): void

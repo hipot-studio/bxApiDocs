@@ -3,6 +3,8 @@
 namespace Bitrix\HumanResources\Service\HcmLink;
 
 use Bitrix\HumanResources\Item\HcmLink\Employee;
+use Bitrix\HumanResources\Item\HcmLink\FieldValue;
+use Bitrix\HumanResources\Item\HcmLink\Job;
 use Bitrix\HumanResources\Service\Container;
 use Closure;
 
@@ -24,6 +26,22 @@ class PinService
 	/** Pull command emitted when the document is ready. */
 	public const PUSH_COMMAND_DOCUMENT_READY = 'salaryVacationDocumentReady';
 
+	public const LIFETIME_SECONDS = 600;
+
+	/** Request creation is a conservative bound: 1C does not return its PIN generation time. */
+	public static function getExpiresAt(FieldValue $value, ?Job $job = null): int
+	{
+		$createdAt = $job?->createdAt?->getTimestamp();
+		if ($value->createdAt !== null)
+		{
+			$receivedAt = $value->createdAt->getTimestamp();
+			$createdAt = $createdAt === null ? $receivedAt : min($createdAt, $receivedAt);
+		}
+
+		return $createdAt === null || $value->expiredAt === null
+			? 0 : min($value->expiredAt->getTimestamp(), $createdAt + self::LIFETIME_SECONDS);
+	}
+
 	private readonly Closure $send;
 
 	public function __construct(?Closure $send = null)
@@ -35,6 +53,16 @@ class PinService
 	{
 		$userId = $this->resolveUserId($employee);
 		if ($userId === null)
+		{
+			return;
+		}
+
+		$this->deliverToUser($userId, $pin, $taskId);
+	}
+
+	public function deliverToUser(int $userId, string $pin, ?int $taskId = null): void
+	{
+		if ($userId <= 0)
 		{
 			return;
 		}

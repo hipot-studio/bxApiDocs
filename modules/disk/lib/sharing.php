@@ -7,6 +7,9 @@ use Bitrix\Disk\Controller\DocumentService;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Integration\Collab\CollabService;
 use Bitrix\Disk\Internal\Service\Document\OfficeEngineRecognizer;
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictNotifyTags;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictRestoreHandler;
 use Bitrix\Disk\Internal\Service\UploadCleanup\MarkerService;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
@@ -25,6 +28,7 @@ final class Sharing extends Internals\Model
 	const ERROR_COULD_NOT_FIND_USER_STORAGE = 'DISK_SHARING_22004';
 	const ERROR_COULD_NOT_FIND_STORAGE      = 'DISK_SHARING_22005';
 	const ERROR_COULD_NOT_CREATE_LINK       = 'DISK_SHARING_22006';
+	const ERROR_ALREADY_AVAILABLE_INSIDE    = 'DISK_SHARING_22007';
 
 	/** @deprecated Instead use: {@see \Bitrix\Disk\Access\AccessCodeEnum::USER}  */
 	const CODE_USER         = 'U';
@@ -88,6 +92,10 @@ final class Sharing extends Internals\Model
 	protected $status;
 	/** @var string */
 	protected $taskName;
+	/** The connected folder of the drive that already shows the object; set by approve() in this hit. */
+	private ?FolderLink $coveringLink = null;
+	/** The check of the cover shared by the shares of one object given to many users at once. */
+	private ?FolderLinkCoverage $coverage = null;
 
 	/**
 	 * Gets the fully qualified name of table class which belongs to current model.
@@ -513,11 +521,54 @@ final class Sharing extends Internals\Model
 	 */
 	public static function connectObjectToSelfUserStorage($userId, BaseObject $object, ErrorCollection $errorCollection)
 	{
+		$coveringLink = self::findCoveringLinkForUser((int)$userId, $object);
+		if ($coveringLink)
+		{
+			$errorCollection->addOne(self::makeAlreadyAvailableInsideError($coveringLink));
+
+			return null;
+		}
+
 		return self::connectToUserStorage($userId, array(
 			'AUTO_CONNECT' => true,
 			'CREATED_BY' => $userId,
 			'REAL_OBJECT' => $object,
 		), $errorCollection);
+	}
+
+	/**
+	 * Finds the connected folder of the drive of the user that already shows the folder inside it.
+	 * A second link to such a folder gives it a second path in the drive.
+	 */
+	public static function findCoveringLinkForUser(int $userId, BaseObject $object): ?FolderLink
+	{
+		$realObject = $object->getRealObject();
+		if (!$realObject instanceof Folder || $userId <= 0)
+		{
+			return null;
+		}
+
+		$userStorage = Driver::getInstance()->getStorageByUserId($userId);
+		if (!$userStorage)
+		{
+			return null;
+		}
+
+		return (new FolderLinkCoverage())->findCoveringLink(
+			$userStorage,
+			(int)$realObject->getId(),
+			$userStorage->getSecurityContext($userId),
+		);
+	}
+
+	public static function makeAlreadyAvailableInsideError(FolderLink $coveringLink): Error
+	{
+		return new Error(
+			Loc::getMessage('DISK_SHARING_MODEL_ERROR_ALREADY_AVAILABLE_INSIDE', [
+				'#NAME#' => $coveringLink->getName(),
+			]),
+			self::ERROR_ALREADY_AVAILABLE_INSIDE,
+		);
 	}
 
 	/**
@@ -735,9 +786,12 @@ final class Sharing extends Internals\Model
 		$isBoard = !$isFolder && $objectToSharing->getRealObject()->getTypeFile() == TypeFile::FLIPCHART;
 		if(Configuration::canAutoconnectSharedObjects())
 		{
+			self::shareCoverageCheck($successSharingByEntity, $objectToSharing);
 			foreach($successSharingByEntity as $entity => $sharingModel)
 			{
 				/** @var \Bitrix\Disk\Sharing $sharingModel */
+				// accepted without a link already: the user knows the folder is inside a connected one
+				$wasApprovedWithoutLink = $sharingModel->isApproved() && !$sharingModel->getLinkObjectId();
 				if(!$sharingModel->approve())
 				{
 					unset($successSharingByEntity[$entity]);
@@ -745,6 +799,10 @@ final class Sharing extends Internals\Model
 				else
 				{
 					if(!$sharingModel->isToUser())
+					{
+						continue;
+					}
+					if ($wasApprovedWithoutLink && !$sharingModel->getLinkObjectId())
 					{
 						continue;
 					}
@@ -799,7 +857,7 @@ final class Sharing extends Internals\Model
 			foreach($successSharingByEntity as $entity => $sharingModel)
 			{
 				// a detached department child may be connected already, it must not be invited again
-				if(!$sharingModel->isToUser() || ($sharingModel->isApproved() && $sharingModel->getLinkObjectId()))
+				if(!$sharingModel->isToUser() || $sharingModel->isApprovedAndSeenByUser())
 				{
 					continue;
 				}
@@ -1184,7 +1242,8 @@ final class Sharing extends Internals\Model
 	{
 		$this->errorCollection->clear();
 
-		if($this->isApproved())
+		// a share accepted without a link, as its folder was seen inside a connected one, gets the link on request
+		if($this->isApproved() && ($this->linkObjectId || !$this->isToUser()))
 		{
 			return true;
 		}
@@ -1217,6 +1276,24 @@ final class Sharing extends Internals\Model
 			$this->errorCollection[] = new Error('Could not find real object');
 
 			return false;
+		}
+
+		if ($this->isToUser() && $realObject instanceof Folder)
+		{
+			$this->coveringLink = ($this->coverage ?? new FolderLinkCoverage())->findCoveringLink(
+				$targetStorage,
+				(int)$realObject->getId(),
+				$targetStorage->getSecurityContext((int)mb_substr($this->toEntity, 1)),
+			);
+			if ($this->coveringLink && $this->isApproved())
+			{
+				// accepted without a link before and still covered: the notification sent then stays
+				return true;
+			}
+			if ($this->coveringLink)
+			{
+				return $this->approveWithoutLink();
+			}
 		}
 
 		$linkModel = null;
@@ -1279,6 +1356,98 @@ final class Sharing extends Internals\Model
 
 
 		return true;
+	}
+
+	/**
+	 * The shares of a folder given to many users (a department) read the links that may cover it at once.
+	 *
+	 * @param Sharing[] $sharings
+	 */
+	private static function shareCoverageCheck(array $sharings, BaseObject $objectToSharing): void
+	{
+		$realObject = $objectToSharing->getRealObject();
+		if (!$realObject instanceof Folder)
+		{
+			return;
+		}
+
+		$userIds = [];
+		foreach ($sharings as $sharing)
+		{
+			if ($sharing->isToUser() && !($sharing->isApproved() && $sharing->getLinkObjectId()))
+			{
+				$userIds[] = (int)mb_substr((string)$sharing->getToEntity(), 1);
+			}
+		}
+		if (count($userIds) < 2)
+		{
+			return;
+		}
+
+		$coverage = new FolderLinkCoverage();
+		$coverage->preloadCoveringCandidatesForUsers((int)$realObject->getId(), $userIds);
+		foreach ($sharings as $sharing)
+		{
+			if ($sharing->isToUser())
+			{
+				$sharing->coverage = $coverage;
+			}
+		}
+	}
+
+	/**
+	 * The folder is seen in the drive inside a connected folder already: the share keeps its rights and is
+	 * accepted, and no second link gives the folder a second path in the drive.
+	 */
+	private function approveWithoutLink(): bool
+	{
+		$success = $this->update([
+			'LINK_OBJECT_ID' => null,
+			'LINK_STORAGE_ID' => null,
+			'STATUS' => SharingTable::STATUS_IS_APPROVED,
+		]);
+		if (!$success)
+		{
+			return false;
+		}
+		$this->linkObject = null;
+
+		[, $tag] = $this->getNotifyTags();
+		if (Loader::includeModule('im'))
+		{
+			\CIMNotify::deleteByTag($tag);
+		}
+
+		return true;
+	}
+
+	/**
+	 * The share is accepted, and the user sees its object: by the link of the share or inside a connected folder.
+	 */
+	private function isApprovedAndSeenByUser(): bool
+	{
+		if (!$this->isApproved())
+		{
+			return false;
+		}
+		if ($this->linkObjectId)
+		{
+			return true;
+		}
+		$realObject = $this->getRealObject();
+
+		return $realObject !== null
+			&& self::findCoveringLinkForUser((int)mb_substr((string)$this->toEntity, 1), $realObject) !== null
+		;
+	}
+
+	/**
+	 * The connected folder of the drive that already shows the object, when approve() accepted the share
+	 * without a link of its own.
+	 */
+	public function getCoveringLink(): ?FolderLink
+	{
+		return $this->coveringLink;
 	}
 
 	/**
@@ -1606,6 +1775,18 @@ final class Sharing extends Internals\Model
 	 */
 	public static function onBeforeConfirmNotify($module, $tag, $value, $notify)
 	{
+		if ($module === Driver::INTERNAL_MODULE_ID && SyncConflictNotifyTags::isOverwritten((string)$tag))
+		{
+			$notify = is_array($notify) ? $notify : [];
+
+			return (new SyncConflictRestoreHandler())->handle(
+				(string)$tag,
+				(string)$value,
+				$notify,
+				(int)($notify['RELATION_USER_ID'] ?? 0),
+			);
+		}
+
 		global $USER;
 		if (!$USER instanceof \CUser)
 		{
@@ -1654,7 +1835,10 @@ final class Sharing extends Internals\Model
 					'NOTIFY_TAG' => $tag,
 					'NOTIFY_SUB_TAG' => $subTag,
 				]
-				+ self::buildConnectNotifyMessages($sharingModel, $sharingModel->getLinkObject()),
+				+ self::buildConnectNotifyMessages(
+					$sharingModel,
+					$sharingModel->getLinkObject() ?? $sharingModel->getRealObject(),
+				),
 			);
 		}
 	}
@@ -1714,16 +1898,20 @@ final class Sharing extends Internals\Model
 	{
 		$isFolder = $object instanceof Folder;
 		$isBoard = !$isFolder && (int)$object->getRealObject()->getTypeFile() === TypeFile::FLIPCHART;
+		$coveringLink = $sharingModel->getCoveringLink();
 
 		$focusParams = [
 			'objectId' => $sharingModel->getLinkObjectId(),
 			'type' => $isFolder ? 'folder' : 'file',
 		];
 
-		$linkToView = $isBoard
-			? self::getBoardLink($sharingModel->getLinkObject())
-			: self::generateLinkToViewDocument($sharingModel, $object)
-		;
+		$linkToView = match (true) {
+			// a share accepted without a link is opened inside the connected folder: the path is the one the user
+			// sees in the drive, the folders of the original storage above the connected one are not named
+			$coveringLink !== null => self::getPathInsideCoveringLink($coveringLink, $object, $sharingModel->coverage),
+			$isBoard => self::getBoardLink($sharingModel->getLinkObject()),
+			default => self::generateLinkToViewDocument($sharingModel, $object),
+		};
 		if (!$linkToView)
 		{
 			// "show" is handled only for files, for a folder it would turn into a click on the folder link
@@ -1734,13 +1922,14 @@ final class Sharing extends Internals\Model
 		}
 
 		$disconnectLink = '';
-		if ($withDisconnectLink)
+		if ($withDisconnectLink && !$coveringLink)
 		{
 			$uriToDisconnect = UrlManager::getUrlFocusController('showObjectInGrid', $focusParams + ['cmd' => 'detach']);
 			$disconnectLink = '<a href="' . $uriToDisconnect . '">' . Loc::getMessage('DISK_SHARING_MODEL_TEXT_DISCONNECT_LINK') . '</a>';
 		}
 
 		$messageCode = match (true) {
+			$coveringLink !== null => 'DISK_SHARING_MODEL_AUTOCONNECT_NOTIFY_COVERED',
 			$isFolder => 'DISK_SHARING_MODEL_AUTOCONNECT_NOTIFY',
 			$isBoard => 'DISK_SHARING_MODEL_AUTOCONNECT_NOTIFY_BOARD',
 			default => 'DISK_SHARING_MODEL_AUTOCONNECT_NOTIFY_FILE',
@@ -1756,15 +1945,39 @@ final class Sharing extends Internals\Model
 		return [
 			'NOTIFY_MESSAGE' => Loc::getMessage($messageCode, [
 				'#NAME#' => '<a href="' . $linkToView . '">' . $name . '</a>',
+				'#LINK_NAME#' => $coveringLink?->getName() ?? '',
 				'#DESCRIPTION#' => $description,
 				'#DISCONNECT_LINK#' => $disconnectLink,
 			]),
 			'NOTIFY_MESSAGE_OUT' => strip_tags(Loc::getMessage($messageCode, [
 				'#NAME#' => $name,
+				'#LINK_NAME#' => $coveringLink?->getName() ?? '',
 				'#DESCRIPTION#' => $description,
 				'#DISCONNECT_LINK#' => '',
 			])) . "\n" . $absoluteLinkToView,
 		];
+	}
+
+	/**
+	 * The listing of the folder inside the connected folder of the drive of the user.
+	 */
+	private static function getPathInsideCoveringLink(
+		FolderLink $coveringLink,
+		BaseObject $object,
+		?FolderLinkCoverage $coverage,
+	): string
+	{
+		$names = array_values(CrumbStorage::getInstance()->getByObject($coveringLink, true));
+		$namesInside = ($coverage ?? new FolderLinkCoverage())->getNamesInsideLink(
+			$coveringLink,
+			(int)$object->getRealObjectId(),
+		);
+		$path = $coveringLink->getStorage()->getProxyType()->getBaseUrlFolderList()
+			. implode('/', array_merge($names, $namesInside ?? []))
+			. '/'
+		;
+
+		return Driver::getInstance()->getUrlManager()->encodeUrn($path);
 	}
 
 	/**

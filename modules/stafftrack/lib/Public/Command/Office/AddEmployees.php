@@ -2,14 +2,21 @@
 
 namespace Bitrix\StaffTrack\Public\Command\Office;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Access\OfficeAction;
 use Bitrix\StaffTrack\Dictionary\OfficeEmployeeErrorCode;
+use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\SelectorEntityNormalizer;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\ProfileVisibility;
 use Bitrix\StaffTrack\Internal\Service\Office\EmployeeSetResolver;
+use Bitrix\StaffTrack\Internal\Service\Office\StaffPlanService;
+use Bitrix\StaffTrack\Internal\Service\Office\StaffWriter;
 use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
+use Bitrix\StaffTrack\Item\OfficeStaffPlan;
+use Bitrix\StaffTrack\Item\OfficeStaffSelection;
+use Bitrix\StaffTrack\Public\Provider\OfficeStaffPreviewProvider;
 
 /**
  * Puts a set of people, named by the codes of the entity selector, on the staff of an office. An
@@ -36,6 +43,8 @@ class AddEmployees extends AbstractStaffAssignment
 
 	protected EmployeeSetResolver $employeeSetResolver;
 	protected ProfileVisibility $profileVisibility;
+	protected StaffPlanService $staffPlanService;
+	protected OfficeStaffPreviewProvider $staffPreviewProvider;
 
 	protected function init(): void
 	{
@@ -43,6 +52,11 @@ class AddEmployees extends AbstractStaffAssignment
 
 		$this->employeeSetResolver = new EmployeeSetResolver();
 		$this->profileVisibility = new ProfileVisibility();
+		$this->staffPlanService = new StaffPlanService(officeEmployeeRepository: $this->officeEmployeeRepository);
+		$this->staffPreviewProvider = new OfficeStaffPreviewProvider(
+			staffPlanService: $this->staffPlanService,
+			officeRepository: $this->officeRepository,
+		);
 	}
 
 	/**
@@ -53,7 +67,11 @@ class AddEmployees extends AbstractStaffAssignment
 	 *     rejected: array<int, array{userId: int, code: string}>,
 	 * }
 	 */
-	public function execute(OfficeDto $officeDto, array $entities = []): Result
+	public function execute(
+		OfficeDto $officeDto,
+		array $entities = [],
+		?string $expectedMovesFingerprint = null,
+	): Result
 	{
 		$result = new Result();
 
@@ -78,6 +96,24 @@ class AddEmployees extends AbstractStaffAssignment
 			return $result->addError($this->getTooManyCodesError());
 		}
 
+		$viewerId = $this->isCustodyMember($this->userId) ? 0 : $this->userId;
+
+		if ($expectedMovesFingerprint !== null)
+		{
+			$selectionResult = $this->staffPreviewProvider->parseSelection($entities);
+			if (!$selectionResult->isSuccess())
+			{
+				return $result->addErrors($selectionResult->getErrors());
+			}
+
+			return $this->assignByPlan(
+				$officeDto->id,
+				$selectionResult->getData()['selection'],
+				$expectedMovesFingerprint,
+				$viewerId,
+			);
+		}
+
 		$setResult = $this->employeeSetResolver->resolve($entities);
 		if (!$setResult->isSuccess())
 		{
@@ -85,7 +121,6 @@ class AddEmployees extends AbstractStaffAssignment
 		}
 
 		$set = $setResult->getData();
-		$viewerId = $this->isCustodyMember($this->userId) ? 0 : $this->userId;
 
 		return $this->assign($officeDto->id, $set['employees'], $set['rejected'], $viewerId);
 	}
@@ -128,7 +163,25 @@ class AddEmployees extends AbstractStaffAssignment
 			$this->officeRepository->unlock($officeId);
 		}
 
-		$this->notifyStaffAssigned($officeId, (string)$office->getTitle(), $report['assignedUserIds']);
+		return $result->setData($this->finishAssignment($officeId, (string)$office->getTitle(), $report));
+	}
+
+	/**
+	 * @param array{
+	 *     assigned: int,
+	 *     moved: array<int, array{fromOfficeId: int, count: int}>,
+	 *     rejected: array<int, array{userId: int, code: string}>,
+	 *     assignedUserIds: int[],
+	 * } $report
+	 * @return array{
+	 *     assigned: int,
+	 *     moved: array<int, array{fromOfficeId: int, count: int}>,
+	 *     rejected: array<int, array{userId: int, code: string}>,
+	 * }
+	 */
+	private function finishAssignment(int $officeId, string $officeTitle, array $report): array
+	{
+		$this->notifyStaffAssigned($officeId, $officeTitle, $report['assignedUserIds']);
 		unset($report['assignedUserIds']);
 
 		if ($report['assigned'] > 0)
@@ -136,7 +189,163 @@ class AddEmployees extends AbstractStaffAssignment
 			$this->addBackgroundJob(fn () => $this->settleAccessRequests($officeId));
 		}
 
-		return $result->setData($report);
+		return $report;
+	}
+
+	private function assignByPlan(
+		int $officeId,
+		OfficeStaffSelection $selection,
+		string $expectedMovesFingerprint,
+		int $viewerId,
+	): Result
+	{
+		$result = new Result();
+
+		if (!$this->officeRepository->lock($officeId))
+		{
+			$this->logFailureQuietly(__FUNCTION__, 'office ' . $officeId . ' is held by another operation');
+
+			return $result->addError($this->getBusyError());
+		}
+
+		try
+		{
+			$office = $this->officeRepository->getById($officeId);
+			if ($office === null)
+			{
+				return $result->addError($this->getNotFoundError());
+			}
+
+			$writeResult = $this->writePlan($officeId, $selection, $expectedMovesFingerprint, $viewerId);
+			if (!$writeResult->isSuccess())
+			{
+				return $result->addErrors($writeResult->getErrors());
+			}
+		}
+		finally
+		{
+			$this->officeRepository->unlock($officeId);
+		}
+
+		$written = $writeResult->getData();
+		$report = $this->buildPlanReport($selection->userIds, $written['expandedUserIds'], $written['plan']);
+
+		return $result->setData($this->finishAssignment($officeId, (string)$office->getTitle(), $report));
+	}
+
+	private function writePlan(
+		int $officeId,
+		OfficeStaffSelection $selection,
+		string $expectedMovesFingerprint,
+		int $viewerId,
+	): Result
+	{
+		$expandResult = $this->staffPlanService->expandForOffice($selection);
+		if (!$expandResult->isSuccess())
+		{
+			return $expandResult;
+		}
+
+		$expandedUserIds = $expandResult->getData()['userIds'];
+
+		$planResult = $this->planMoves($officeId, $expandedUserIds, $expectedMovesFingerprint, $viewerId);
+		if (!$planResult->isSuccess())
+		{
+			return $planResult;
+		}
+
+		/** @var OfficeStaffPlan $plan */
+		$plan = $planResult->getData()['plan'];
+
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
+		$writeResult = (new StaffWriter($this->officeEmployeeRepository))
+			->write($officeId, $this->userId, [], $plan->moves, $plan->addedUserIds)
+		;
+		if (!$writeResult->isSuccess())
+		{
+			$connection->rollbackTransaction();
+			$this->logFailureQuietly(__FUNCTION__, implode('; ', $writeResult->getErrorMessages()));
+
+			if ($writeResult->getErrorCollection()->getErrorByCode(StaffWriter::CONFLICT) === null)
+			{
+				return (new Result())->addError($this->getSaveFailedError());
+			}
+
+			$freshResult = $this->planMoves($officeId, $expandedUserIds, $plan->fingerprint, $viewerId);
+
+			return $freshResult->isSuccess()
+				? (new Result())->addError($this->getSaveFailedError())
+				: $freshResult
+			;
+		}
+
+		$connection->commitTransaction();
+
+		return (new Result())->setData(['plan' => $plan, 'expandedUserIds' => $expandedUserIds]);
+	}
+
+	/**
+	 * @param int[] $namedUserIds
+	 * @param int[] $expandedUserIds
+	 * @return array{
+	 *     assigned: int,
+	 *     moved: array<int, array{fromOfficeId: int, count: int}>,
+	 *     rejected: array<int, array{userId: int, code: string}>,
+	 *     assignedUserIds: int[],
+	 * }
+	 */
+	private function buildPlanReport(array $namedUserIds, array $expandedUserIds, OfficeStaffPlan $plan): array
+	{
+		return [
+			'assigned' => count($plan->addedUserIds),
+			'moved' => $this->buildMoved(array_count_values($plan->moves)),
+			'rejected' => $this->rejectOutsiders($namedUserIds, $expandedUserIds),
+			'assignedUserIds' => $plan->addedUserIds,
+		];
+	}
+
+	/**
+	 * @param int[] $expandedUserIds
+	 */
+	private function planMoves(
+		int $officeId,
+		array $expandedUserIds,
+		string $expectedMovesFingerprint,
+		int $viewerId,
+	): Result
+	{
+		$planResult = $this->staffPlanService->planFor($expandedUserIds, $officeId, [], $viewerId);
+		if (!$planResult->isSuccess())
+		{
+			return $planResult;
+		}
+
+		/** @var OfficeStaffPlan $plan */
+		$plan = $planResult->getData()['plan'];
+
+		if ($plan->fingerprint !== $expectedMovesFingerprint)
+		{
+			return (new Result())->addError($this->getMovesChangedError($plan));
+		}
+
+		return $planResult;
+	}
+
+	/**
+	 * @param int[] $namedUserIds
+	 * @param int[] $expandedUserIds
+	 * @return array<int, array{userId: int, code: string}>
+	 */
+	private function rejectOutsiders(array $namedUserIds, array $expandedUserIds): array
+	{
+		$outsiders = array_diff(IdNormalizer::normalize($namedUserIds), $expandedUserIds);
+
+		return array_map(
+			static fn (int $userId): array => ['userId' => $userId, 'code' => OfficeEmployeeErrorCode::NOT_FOUND],
+			array_values($outsiders),
+		);
 	}
 
 	/**
@@ -213,6 +422,15 @@ class AddEmployees extends AbstractStaffAssignment
 		$visibleUserIds = $this->profileVisibility->filterVisible($viewerId, array_keys($movers));
 
 		return array_intersect_key($movers, array_flip($visibleUserIds));
+	}
+
+	private function getMovesChangedError(OfficeStaffPlan $plan): Error
+	{
+		return new Error(
+			'The moves of the staff changed since they were shown',
+			OfficeEmployeeErrorCode::MOVES_CHANGED,
+			$this->staffPreviewProvider->buildPreview($plan),
+		);
 	}
 
 	private function getTooManyCodesError(): Error

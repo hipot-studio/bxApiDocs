@@ -15,14 +15,19 @@ final class ExternalSql implements Provider
 	private int $sourceId;
 	private ?array $settings = null;
 
-	public function __construct(private readonly ExternalSource\Type $type)
+	public function __construct(
+		private readonly ExternalSource\Type $type,
+		private readonly ?\Closure $sourceFactory = null,
+	)
 	{
 	}
 
 	public function getData(): ProviderDataDto
 	{
 		/* @var ExternalSource\Source\ExternalSql $source */
-		$source = Source\Factory::getSource($this->type, $this->sourceId);
+		$source = $this->sourceFactory
+			? ($this->sourceFactory)($this->type, $this->sourceId)
+			: Source\Factory::getSource($this->type, $this->sourceId);
 		$datasetId = (int)($this->settings['dataset']['ID'] ?? null);
 		$tableName = $this->settings['dataset']['EXTERNAL_CODE'] ?? '';
 		if ($datasetId)

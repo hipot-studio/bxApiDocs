@@ -8,12 +8,15 @@ use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridButtonCounterRefreshService;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridCounterAggregator;
 use Bitrix\Mail\Helper\MailboxDirectoryHelper;
+use Bitrix\Mail\Internal\Service\Folder\NamespaceFolderView;
 use Bitrix\Mail\Internal\Service\FolderRoleMap;
 use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
 use Bitrix\Mail\Internal\Service\MailboxCountersService;
 use Bitrix\Mail\Internal\Repository\DraftRepository;
 use Bitrix\Mail\Internal\Service\Draft\DraftService;
+use Bitrix\Mail\Internal\Service\MessageList\FilterStateReader;
 use Bitrix\Mail\Internal\Service\MessageList\FilterPresetsDeclaration;
+use Bitrix\Mail\Internal\Service\MessageList\FilterSnapshot;
 use Bitrix\Mail\Internal\Service\MessageList\GridActionsCatalog;
 use Bitrix\Mail\Internal\Service\MessageList\MessageHrefTemplate;
 use Bitrix\Mail\Internal\Service\MessageList\MessageListService;
@@ -36,7 +39,10 @@ use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
 use Bitrix\Mail\MessageView\AvatarManager;
 use Bitrix\Mail\Internals\MessageAccessTable;
+use Bitrix\Mail\Public\Service\Message\Conversation\ConversationSettingsService;
+use Bitrix\Mail\Public\Service\Message\Conversation\Dto\ConversationSettings;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Mail\Address;
 use Bitrix\Main\Context;
@@ -45,6 +51,7 @@ use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Grid\Options;
 use Bitrix\Main\Grid\MessageType;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Security\Sign\Signer;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Mail\Helper\LicenseManager;
 use Bitrix\Main\Engine\Contract\Controllerable;
@@ -99,6 +106,10 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	/** @var Main\ErrorCollection */
 	private $errorCollection;
 	private ?bool $listImprovementsEnabled = null;
+	private ?ConversationSettings $conversationSettings = null;
+	// Read before the current mailbox overwrites the previous visit.
+	private bool $conversationOnboardingCandidate = false;
+	private bool $conversationOnboardingCaptured = false;
 	private ?bool $hasAccessToMessageDelete = null;
 
 	private bool $isAllMailMode = false;
@@ -113,6 +124,11 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	public function syncMailCountersAction($mailboxId): void
 	{
 		$mailboxHelper = Mailbox::createInstance($mailboxId);
+		if ($mailboxHelper === false)
+		{
+			return;
+		}
+
 		$mailboxHelper->syncCounters();
 		$mailboxHelper->sendCountersEvent();
 	}
@@ -337,6 +353,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		}
 
 		$this->setMigrationNoticeResult((int)$USER->getId());
+		$this->setOAuthRecoveryResult((int)$USER->getId());
 
 		if ($this->isScheduledMode)
 		{
@@ -379,8 +396,14 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			$this->mailboxHelper->cacheDirs();
 		}
 
+		$this->readConversationOnboardingCandidate();
 		$this->rememberCurrentMailboxId($this->mailbox['ID']);
 		$this->rememberLastViewState();
+		Mail\Public\Service\AddressBook\ContactShareCopy::scheduleOnOpen(
+			(int)$USER->getId(),
+			(int)$this->mailbox['ID'],
+			(int)$this->mailbox['USER_ID'],
+		);
 
 		$this->arResult['CONFIG_SYNC_DIRS'] = $this->mailboxHelper->getDirsHelper()->getSyncDirs();
 
@@ -413,12 +436,22 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 				: 'mail-message-list-' . $this->mailbox['ID']);
 
 		$this->arResult['LABELS_ENABLED'] = LabelsFeature::isEnabled();
+		$this->arResult['LABEL_MAILBOXES'] = $this->arResult['LABELS_ENABLED']
+			? array_values(array_map(
+				static fn (array $mailbox): array => [
+					'id' => (int)$mailbox['ID'],
+					'name' => (string)$mailbox['NAME'],
+				],
+				$this->arResult['MAILBOXES'],
+			))
+			: [];
 		$this->arResult['LABELS'] = $this->arResult['LABELS_ENABLED']
 			? $this->getUserLabels($userId, $this->isAllMailMode ? null : (int)$this->mailbox['ID'])
 			: [];
 
 		$this->arResult['VACATION_AUTO_REPLY_ENABLED'] = Mail\Helper\Config\Feature::isVacationAutoReplyAvailable();
 
+		$presetsWithDroppedLabel = [];
 		if ($this->isDraftMode)
 		{
 			$this->setDraftFilterSettings();
@@ -426,7 +459,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		else
 		{
 			$this->setFilterSettings($this->getDirsForFilter());
-			$this->setFilterPresets();
+			$presetsWithDroppedLabel = $this->setFilterPresets();
 		}
 
 		$gridOptions = new Options($this->arResult['GRID_ID'], $this->arResult['FILTER_PRESETS']);
@@ -455,21 +488,34 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			$filterOption->save();
 		}
 
-		$savedFilter = $filterOption->getFilter($this->arResult['FILTER']);
+		$requestedFilter = $filterOption->getFilter($this->arResult['FILTER']);
+		$savedFilter = $this->sanitizeLabelFilter(
+			$requestedFilter,
+			// the section spans every folder, so the folder by default may not take the place of a dropped label
+			!$this->isFavoritesSectionActive(),
+		);
+		$currentPresetId = $filterOption->getCurrentFilterId();
+		$isTemporaryPresetFromRequest = $currentPresetId === Main\UI\Filter\Options::TMP_FILTER
+			&& Main\UI\Filter\Options::isSetFromRequest($request);
+		$this->arResult['LABEL_FILTER_DROPPED'] = !$this->isDraftMode && !$this->isFavoritesSectionActive() && (
+			FilterStateReader::isLabelFilterDropped($requestedFilter, $savedFilter)
+			|| (
+				isset($presetsWithDroppedLabel[$currentPresetId])
+				&& !array_key_exists('LABEL_ID', $requestedFilter)
+				&& !$isTemporaryPresetFromRequest
+			)
+		);
 		$filterData = $this->applyFavoritesSection($savedFilter);
+		if (!$this->isDraftMode)
+		{
+			$this->arResult['APPLIED_FILTER_FIELDS'] = FilterSnapshot::fromOptions($filterOption, $filterData);
+		}
 
 		$this->arResult['currentDir'] = '';
 
 		if (isset($filterData['DIR']) && is_scalar($filterData['DIR']))
 		{
 			$this->arResult['currentDir'] = $filterData['DIR'];
-		}
-
-		// Options::getFilter() returns stored fields as is, so a value saved while its feature was
-		// on would still reach MessageFilter.
-		if (empty($this->arResult['LABELS_ENABLED']))
-		{
-			unset($filterData['LABEL_ID']);
 		}
 
 		$this->arResult['currentLabelId'] = isset($filterData['LABEL_ID']) && is_numeric($filterData['LABEL_ID'])
@@ -545,6 +591,10 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 				$this->applyFavoritesFolderScopes($filter);
 				$items = MessageLoader::getMessageList($filter, $pageNavigation);
 				$this->arResult['ROWS'] = $this->getRows($items, $pageNavigation);
+				if ($this->arResult['LABELS_ENABLED'])
+				{
+					$this->setLegacyGridFilterKey($filter, $pageNavigation, $userId);
+				}
 				if ($this->shouldShowUndoSendProjections($filterData, $pageNavigation))
 				{
 					$projectionResult = (new ScheduledMessageService())->getUndoProjections(
@@ -577,6 +627,24 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 				$this->arResult['ENABLE_NEXT_PAGE'] = $page['enableNextPage'];
 			}
 		}
+
+		if (!$this->isDraftMode && Mail\Helper\Config\Feature::isMessageGridVueAvailable())
+		{
+			$conversations = $this->getConversationSettings();
+			$this->arResult['CONVERSATION_GRID'] = [
+				'featureAvailable' => $conversations->featureAvailable,
+				'enabled' => $conversations->enabled,
+				'onboardingSeen' => $conversations->onboardingSeen,
+				// Only this page can confirm eligibility: rendering overwrites the previous mailbox.
+				'onboardingCandidate' => $this->conversationOnboardingCandidate,
+			];
+		}
+
+		// Legacy screens must also confirm eligibility before a later visit loses the original candidate.
+		$this->arResult['CONVERSATION_ONBOARDING'] = [
+			'candidate' => $this->conversationOnboardingCandidate,
+			'captured' => $this->conversationOnboardingCaptured,
+		];
 
 		$this->arResult['NAV_OBJECT'] = $pageNavigation;
 		if (
@@ -847,6 +915,9 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 		$isFolderManualSortingAvailable = Mail\Helper\Config\Feature::isFolderManualSortingAvailable();
 		$this->arResult['FOLDER_MANUAL_SORTING_AVAILABLE'] = $isFolderManualSortingAvailable;
+		// The "All inbox" view is not a mailbox: neither its folders nor creating one there make sense
+		$this->arResult['FOLDER_MANAGEMENT_ENABLED'] = !$this->isAllMailMode
+			&& Mail\Helper\Config\Feature::isMail24FolderManagementAvailable();
 
 		$folderSortMode = $folderOptions[EntityDataHelper::FOLDER_SORT_MODE] ?? 'default';
 		$this->arResult['folderSortMode']
@@ -1082,7 +1153,17 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			return false;
 		}
 
-		foreach (['FIND', 'DATE_from', 'DATE_to', 'IS_SEEN', 'BIND', 'ATTACHMENTS', 'LABEL_ID'] as $field)
+		$narrowingFields = [
+			'FIND',
+			'DATE_from',
+			'DATE_to',
+			'IS_SEEN',
+			'BIND',
+			'ATTACHMENTS',
+			'LABEL_ID',
+			'IS_FAVORITE',
+		];
+		foreach ($narrowingFields as $field)
 		{
 			if (($filterData[$field] ?? '') !== '' && ($filterData[$field] ?? null) !== null)
 			{
@@ -1443,6 +1524,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	private function buildScreenContext(int $userId, int $page, array $savedFilter): ScreenContext
 	{
 		$listSection = $this->request->getQuery(self::LIST_SECTION_PARAM);
+		$conversations = $this->getConversationSettings();
 
 		return new ScreenContext(
 			userId: $userId,
@@ -1458,6 +1540,12 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			labelsEnabled: !empty($this->arResult['LABELS_ENABLED']),
 			crmActivityPermission: (bool)$this->arResult['userHasCrmActivityPermission'],
 			savedFilter: $savedFilter,
+			conversationsAvailable: $conversations->featureAvailable,
+			conversationsEnabled: $conversations->enabled,
+			mailboxEmails: array_map(
+				static fn(array $mailbox): string => (string)($mailbox['EMAIL'] ?? ''),
+				$this->arResult['MAILBOXES'],
+			),
 			messageDeleteAllowed: Mail\Helper\MailAccess::hasUserAccessToMessageDeletion($userId),
 		);
 	}
@@ -1492,6 +1580,8 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			// nothing narrows a list nobody was allowed to select, so the empty table says the word of
 			// an empty folder rather than the word of a search
 			'filterApplied' => false,
+			'labelFilterDropped' => false,
+			'nextCursor' => null,
 		];
 	}
 
@@ -1883,6 +1973,34 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		return $this->listImprovementsEnabled;
 	}
 
+	// Use one settings snapshot for both the page and its client payload.
+	private function getConversationSettings(): ConversationSettings
+	{
+		$this->conversationSettings ??= ServiceLocator::getInstance()
+			->get(ConversationSettingsService::class)
+			->readSettings(
+				(int)Main\Engine\CurrentUser::get()->getId(),
+				ConversationSettingsService::PLATFORM_WEB,
+			)
+		;
+
+		return $this->conversationSettings;
+	}
+
+	// Read before rememberCurrentMailboxId(), including visits that keep the same mailbox.
+	private function readConversationOnboardingCandidate(): void
+	{
+		$this->conversationOnboardingCandidate = (int)CUserOptions::GetOption(
+			'mail',
+			'previous_seen_mailbox_id',
+			0,
+		) > 0;
+		$this->conversationOnboardingCaptured = ServiceLocator::getInstance()
+			->get(ConversationSettingsService::class)
+			->isOnboardingEligibilityCaptured((int)Main\Engine\CurrentUser::get()->getId())
+		;
+	}
+
 	private function isFavoritesSectionActive(): bool
 	{
 		return $this->isListImprovementsEnabled()
@@ -1900,7 +2018,8 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	}
 
 	/**
-	 * The section spans the whole mailbox, so the screen opens with nothing narrowing the selection. The
+	 * The section is entered with no folder, so the screen opens with nothing narrowing the selection; a
+	 * folder the reader picks in the filter afterwards narrows it to the starred letters of that folder. The
 	 * reset above drops the applied filter, after which the preset pinned by the user comes back as the
 	 * current one - and the filter would keep claiming a scope the section does not have. The empty
 	 * folder is the same value the left menu writes when a folder is picked, so both ways into the
@@ -1937,8 +2056,15 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			return $filterData;
 		}
 
-		// the section spans the whole mailbox, so the folder and the label give way to it
-		unset($filterData['DIR'], $filterData['LABEL_ID']);
+		// a label is a section of its own, so it gives way to this one
+		unset($filterData['LABEL_ID']);
+
+		// the folder picked in the filter narrows the section; the all mail screen has no such field, so a
+		// folder there is a leftover of the saved settings
+		if ($this->isAllMailMode)
+		{
+			unset($filterData['DIR']);
+		}
 
 		$filterData['IS_FAVORITE'] = 'Y';
 		// no preset carries the section, so MessageFilter has to be told the filter is applied
@@ -1960,6 +2086,52 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		}
 
 		$filter->addDirectoryScopes(...$this->getFolderRoles()->favoritesScopes($this->isAllMailMode));
+	}
+
+	private function setLegacyGridFilterKey(MessageFilter $filter, PageNavigation $navigation, int $userId): void
+	{
+		$key = (new Signer())->getSignature(serialize([
+			$userId,
+			$this->arResult['FILTER_ID'],
+			$navigation->getLimit(),
+			self::normalizeLegacyGridFilter($filter->getArray()),
+		]), 'mail.legacy-grid-filter');
+		$this->arResult['LEGACY_GRID_FILTER_KEY'] = $key;
+
+		if (
+			$this->request->getQuery('grid_id') === $this->arResult['GRID_ID']
+			&& $this->request->getHeader('X-Ajax-Grid-Req') !== null
+		)
+		{
+			$response = Context::getCurrent()->getResponse();
+			$response->addHeader('X-Mail-Grid-Filter', $key . ':' . $navigation->getCurrentPage());
+			if (!empty($this->arResult['LABEL_FILTER_DROPPED']))
+			{
+				$response->addHeader('X-Mail-Label-Filter-Dropped', '1');
+			}
+		}
+	}
+
+	private static function normalizeLegacyGridFilter(array $filter): array
+	{
+		// The order of conditions in a group and the values of an IN condition does not affect the query.
+		$conditions = [];
+		foreach ($filter as $name => $value)
+		{
+			if (is_array($value))
+			{
+				$value = self::normalizeLegacyGridFilter($value);
+			}
+			elseif ($value instanceof Main\Type\DateTime)
+			{
+				$value = $value->getTimestamp();
+			}
+
+			$conditions[] = serialize([is_int($name) ? null : $name, $value]);
+		}
+		sort($conditions, SORT_STRING);
+
+		return $conditions;
 	}
 
 	/**
@@ -2195,7 +2367,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		return '';
 	}
 
-	private function buildLabelsBlock(array $labels, string $messageId): string
+	private function buildLabelsBlock(array $labels): string
 	{
 		if ($labels === [])
 		{
@@ -2203,7 +2375,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		}
 
 		$visibleChips = '';
-		$hiddenChips = '';
+		$hiddenLabels = [];
 		$hiddenNames = [];
 		$visibleCount = 0;
 		foreach ($labels as $label)
@@ -2247,25 +2419,28 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			}
 			else
 			{
-				$hiddenChips .= $chip;
+				$hiddenLabels[] = [
+					'id' => $labelId,
+					'name' => $name,
+					'color' => $colorClass,
+					'hint' => $hint,
+					'ariaLabel' => $filterAria,
+				];
 				$hiddenNames[] = $name;
 			}
 		}
 
+		// The rest of the labels drop down from the «+N», where a grid cell does not clip them, and a pick
+		// there filters the list the way a chip does.
 		if ($hiddenNames !== [])
 		{
-			$hiddenPanelId = htmlspecialcharsbx('mail-list-label-hidden-' . $messageId, ENT_QUOTES);
-			$visibleChips .= '<span class="mail-msg-list-label-overflow">'
-				. '<button type="button" class="mail-msg-list-label-more" data-testid="mail-list-label-more"'
+			$visibleChips .= '<button type="button" class="mail-msg-list-label-more" data-testid="mail-list-label-more"'
 				. ' aria-label="' . htmlspecialcharsbx(implode(', ', $hiddenNames), ENT_QUOTES) . '"'
-				. ' aria-controls="' . $hiddenPanelId . '"'
-				. ' aria-expanded="false"'
-				. ' onclick="event.stopPropagation(); const panel = this.nextElementSibling;'
-				. ' panel.hidden = !panel.hidden; this.setAttribute(\'aria-expanded\', String(!panel.hidden));">'
-				. '+' . count($hiddenNames) . '</button>'
-				. '<span id="' . $hiddenPanelId . '" class="mail-msg-list-label-hidden"'
-				. ' data-testid="mail-list-label-hidden" hidden>'
-				. $hiddenChips . '</span></span>';
+				. ' aria-haspopup="dialog" aria-expanded="false"'
+				. ' data-labels="' . htmlspecialcharsbx(Json::encode($hiddenLabels), ENT_QUOTES) . '"'
+				. ' onclick="event.stopPropagation(); BX.Mail.Label.Core.LabelOverflowPopup.toggle('
+				. 'this, JSON.parse(this.dataset.labels), (id) => BX.Mail.Home.LeftMenuNode?.selectLabel(id));">'
+				. '+' . count($hiddenNames) . '</button>';
 		}
 
 		return $visibleChips === ''
@@ -2307,7 +2482,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 		// the labels and the paperclip share the line with the subject, the row of files keeps its own
 		// line below
-		$labelsBlock = $this->buildLabelsBlock($labels, (string)$item['ID']);
+		$labelsBlock = $this->buildLabelsBlock($labels);
 		$subjectLine = ($icon === '' && $labelsBlock === '')
 			? $subjectLink
 			: '<span class="mail-msg-list-subject-line mail-msg-list-cell-flex">'
@@ -3132,14 +3307,18 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 				'type' => 'list',
 				'params' => ['multiple' => 'N'],
 				'items' => $labelItems,
-				'default' => false,
+				'default' => true,
 			];
 		}
 	}
 
 	private function getUserLabels(int $userId, ?int $mailboxId): array
 	{
-		$result = (new LabelService())->getList($userId, $mailboxId);
+		$service = new LabelService();
+		$result = $mailboxId === null
+			? $service->getListForAllMail($userId, array_keys($this->arResult['MAILBOXES']))
+			: $service->getList($userId, $mailboxId)
+		;
 
 		return $result->isSuccess() ? ($result->getData()['labels'] ?? []) : [];
 	}
@@ -3266,7 +3445,24 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		;
 	}
 
-	private function setFilterPresets(): void
+	private function sanitizeLabelFilter(array $filterData, bool $fallBackToDefaultFolder = true): array
+	{
+		$labelIds = empty($this->arResult['LABELS_ENABLED'])
+			? []
+			: array_map('intval', array_column($this->arResult['LABELS'] ?? [], 'id'))
+		;
+
+		return FilterStateReader::sanitizeLabelFilter(
+			$filterData,
+			$labelIds,
+			!$fallBackToDefaultFolder || $this->isAllMailMode || empty($this->arResult['LABELS_ENABLED'])
+				? null
+				: $this->mailboxHelper->getDirsHelper(),
+		);
+	}
+
+	/** @return array<string, true> Presets whose label filter was removed before the current filter was read. */
+	private function setFilterPresets(): array
 	{
 		$declaration = new FilterPresetsDeclaration();
 
@@ -3331,6 +3527,25 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			}
 		}
 
+		$presetsWithDroppedLabel = [];
+		if (!empty($this->arResult['LABELS_ENABLED']))
+		{
+			foreach ($userPresets as $presetUserKey => &$userPreset)
+			{
+				// the filter applied inside the section is saved here too, before the screen reads it
+				$fields = $userPreset['fields'] ?? [];
+				$userPreset['fields'] = $this->sanitizeLabelFilter(
+					$fields,
+					$presetUserKey !== Main\UI\Filter\Options::TMP_FILTER || !$this->isFavoritesSectionActive(),
+				);
+				if (FilterStateReader::isLabelFilterDropped($fields, $userPreset['fields']))
+				{
+					$presetsWithDroppedLabel[$presetUserKey] = true;
+				}
+			}
+			unset($userPreset);
+		}
+
 		foreach ($filterOptions->getDefaultPresets() as $key => $defaultPreset)
 		{
 			if (
@@ -3349,6 +3564,8 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			$filterOptions->setPresets($userPresets);
 			$filterOptions->save();
 		}
+
+		return $presetsWithDroppedLabel;
 	}
 
 	/**
@@ -3368,27 +3585,46 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 	public function getDirectoryHierarchyForContextMenuAction($mailboxId)
 	{
-		static $mailboxHelper;
+		$mailboxId = (int)$mailboxId;
+		$userId = (int)Main\Engine\CurrentUser::get()->getId();
 
-		if (is_null($mailboxHelper))
+		if (
+			$mailboxId <= 0
+			|| $userId <= 0
+			|| !MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true)
+		)
 		{
-			$mailboxHelper = Mailbox::createInstance($mailboxId);
+			return [];
 		}
 
+		$mailboxHelper = Mailbox::createInstance($mailboxId);
 		$directoriesWithNumberOfUnreadMessages = $mailboxHelper->getDirsMd5WithCounter($mailboxId);
 
 		$currentUserId = Mail\Helper\Config\Feature::isFolderManualSortingAvailable()
-			? (int)Main\Engine\CurrentUser::get()->getId()
+			? $userId
 			: null;
 
-		return static::buildDirectoryTreeForContextMenu($mailboxHelper, $directoriesWithNumberOfUnreadMessages, $currentUserId);
+		return static::buildDirectoryTreeForContextMenu(
+			$mailboxHelper,
+			$directoriesWithNumberOfUnreadMessages,
+			$currentUserId,
+		);
 	}
 
-	private static function buildDirectoryTreeForContextMenu($mailboxHelper, array $directoriesWithNumberOfUnreadMessages, ?int $currentUserId = null)
+	/**
+	 * @param NamespaceFolderView|null $view where the folders are shown; the view of the mailbox when not given
+	 */
+	private static function buildDirectoryTreeForContextMenu(
+		$mailboxHelper,
+		array $directoriesWithNumberOfUnreadMessages,
+		?int $currentUserId = null,
+		?NamespaceFolderView $view = null,
+	)
 	{
 		static $directoryTreeForContextMenu;
 
-		if (!is_null($directoryTreeForContextMenu))
+		$isCached = $view === null;
+		if ($isCached && !is_null($directoryTreeForContextMenu))
 		{
 			return $directoryTreeForContextMenu;
 		}
@@ -3397,11 +3633,13 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		$list = [];
 
 		$dirs = $mailboxHelper->getDirsHelper($currentUserId)->getSyncDirsOrdered();
+		$view ??= NamespaceFolderView::forMailbox((int)($mailboxHelper->getMailbox()['ID'] ?? 0), array_values($dirs));
 
 		foreach ($dirs as $dir)
 		{
 			$path = $dir->getPath(true);
-			$hasChild = (bool)preg_match('/(HasChildren)/ix', (string)$dir->getFlags());
+			// The namespace of the personal folders shows them next to it, not inside
+			$hasChild = !$view->isNamespaceDir($dir) && (bool)preg_match('/(HasChildren)/ix', (string)$dir->getFlags());
 			$isCounted = ($dir->isTrash() || $dir->isSpam()) ? false : true;
 
 			if ($dir->isVirtualFolder())
@@ -3451,17 +3689,18 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 				continue;
 			}
 
-			if (!empty($flat[$dir->getParentId()]))
+			$parentId = $view->visibleParentId($dir);
+			if (!empty($flat[$parentId]))
 			{
-				foreach ($flat[$dir->getParentId()]['items'] as $k => $item)
+				foreach ($flat[$parentId]['items'] as $k => $item)
 				{
 					if (!empty($item['id']) && $item['id'] === 'loading')
 					{
-						array_splice($flat[$dir->getParentId()]['items'], $k, 1);
+						array_splice($flat[$parentId]['items'], $k, 1);
 					}
 				}
 
-				$flat[$dir->getParentId()]['items'][] = &$flat[$dir->getId()];
+				$flat[$parentId]['items'][] = &$flat[$dir->getId()];
 			}
 			else
 			{
@@ -3469,7 +3708,10 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			}
 		}
 
-		$directoryTreeForContextMenu = $list;
+		if ($isCached)
+		{
+			$directoryTreeForContextMenu = $list;
+		}
 
 		return $list;
 	}
@@ -3574,6 +3816,21 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			? $decision->getData()
 			: Mail\Public\Service\MigrationNotice\MigrationNoticeService::nothingToShow()
 		;
+	}
+
+	protected function setOAuthRecoveryResult(int $userId): void
+	{
+		$this->arResult['OAUTH_RECOVERY_DECISION'] = $this->createOAuthNotificationProvider()->getDecision(
+			$userId,
+			Mail\Helper\Mailbox\OAuthNotificationProvider::sessionScope(),
+			time(),
+			$this->isAllMailMode ? null : (int)$this->mailbox['ID'],
+		);
+	}
+
+	protected function createOAuthNotificationProvider(): Mail\Helper\Mailbox\OAuthNotificationProvider
+	{
+		return new Mail\Helper\Mailbox\OAuthNotificationProvider();
 	}
 
 	private function rememberLastViewState(): void

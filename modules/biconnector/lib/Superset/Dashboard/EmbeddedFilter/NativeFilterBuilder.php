@@ -86,7 +86,7 @@ class NativeFilterBuilder
 	 *
 	 * @return string
 	 */
-	public function getFormattedFilter(): string
+	public function getFormattedFilter(array $overrides = []): string
 	{
 		$formatted = [];
 
@@ -95,11 +95,14 @@ class NativeFilterBuilder
 			foreach ($filtersByType as $filter)
 			{
 				/** @var UrlFilter $filter */
-				$formatted[] = $filter->getFormatted();
+				if (!array_key_exists($filter->getCode(), $overrides))
+				{
+					$formatted[] = $filter->getFormatted();
+				}
 			}
 		}
 
-		$result = sprintf('(%s)', implode(',', array_filter($formatted)));
+		$result = sprintf('(%s)', implode(',', array_filter(array_merge($formatted, $overrides))));
 
 		// Filter templates are indented for readability; raw newlines/tabs in the iframe src
 		// stop modern Chromium from navigating the frame. Strip them (values never contain them).

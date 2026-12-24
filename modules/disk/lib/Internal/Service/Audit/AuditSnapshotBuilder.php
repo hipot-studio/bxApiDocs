@@ -10,6 +10,7 @@ use Bitrix\Disk\Internal\Dto\Audit\AuditObjectSnapshot;
 use Bitrix\Disk\Internal\Entity\Audit as Entity;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Public\Event\Audit\AbstractAuditEvent;
+use Bitrix\Disk\Storage;
 use Throwable;
 
 final class AuditSnapshotBuilder
@@ -98,6 +99,20 @@ final class AuditSnapshotBuilder
 			nameSearch: $this->normalizeNameForSearch($name),
 			path: $this->resolvePath($object),
 			parentId: $object->getParentId() !== null ? (string)$object->getParentId() : null,
+		);
+	}
+
+	public function buildStorageSnapshot(Storage $storage): AuditObjectSnapshot
+	{
+		$name = $storage->getName();
+
+		return new AuditObjectSnapshot(
+			storageId: (int)$storage->getId(),
+			storageName: $name,
+			name: $name,
+			nameSearch: $this->normalizeNameForSearch($name),
+			path: null,
+			parentId: null,
 		);
 	}
 

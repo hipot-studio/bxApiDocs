@@ -2,12 +2,14 @@
 
 namespace Bitrix\TimemanMobile\Internal\Integration\Timeman;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 use Bitrix\Main\UserTable;
 use Bitrix\Timeman\V2\Public\Command\FullReport\AddCommand;
 use Bitrix\Timeman\V2\Public\Provider\SettingsProvider;
+use Bitrix\Timeman\V2\Public\Service\ReportTextMarkupService;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -25,7 +27,16 @@ final class FullReportSend
 	private const LOGGER_ID = 'timemanmobile.full-report-send';
 	private const LOGGER_AUDIT_TYPE = 'TIMEMANMOBILE_FULL_REPORT_SEND';
 
-	public static function send(int $reportId, string $reportText): Result
+	/**
+	 * @param string|null $baseReportText the marked up text the phone made the sent plain text of
+	 * @param array{dateFrom: int, dateTo: int}|null $expectedPeriod
+	 */
+	public static function send(
+		int $reportId,
+		string $reportText,
+		?string $baseReportText = null,
+		?array $expectedPeriod = null,
+	): Result
 	{
 		$result = new Result();
 
@@ -43,6 +54,11 @@ final class FullReportSend
 
 		if ($reportId <= 0)
 		{
+			if ($expectedPeriod !== null)
+			{
+				return $result->addError(self::unavailablePeriodError());
+			}
+
 			$startResult = self::startReportOfTheSender();
 			if (!$startResult->isSuccess())
 			{
@@ -52,7 +68,16 @@ final class FullReportSend
 			$reportId = (int)$startResult->getData()['id'];
 		}
 
-		$report = \CTimeManReportFull::GetByID($reportId)->Fetch();
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$report = \CTimeManReportFull::GetByID($reportId)->Fetch();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 		if (!is_array($report))
 		{
 			return $result->addError(new Error('Report not found.', 'REPORT_NOT_FOUND'));
@@ -68,20 +93,33 @@ final class FullReportSend
 		// the entry must not be published nor the manager notified twice. The V2 path returns early too.
 		if ($report['ACTIVE'] === 'Y')
 		{
-			return $result;
+			if ($expectedPeriod !== null)
+			{
+				return $result->addError(self::unavailablePeriodError());
+			}
+
+			return $result->setData(['id' => $reportId]);
 		}
 
 		$externalApproverIds = self::externalApproverIdsOf($ownerId);
 		$fields = self::buildFields(
-			$reportText,
+			self::restoreMarkup($reportText, $baseReportText),
 			$ownerId,
 			hasExternalApprover: !empty($externalApproverIds),
 			isSentByOwner: FullReportAccess::currentUserId() === $ownerId,
 		);
 
-		if (!\CTimeManReportFull::Update($reportId, $fields) && !self::isSendStored($reportId, $fields))
+		if (!\CTimeManReportFull::Update($reportId, $fields, $expectedPeriod))
 		{
-			return $result->addError(new Error('Report is not sent.', 'REPORT_NOT_SENT'));
+			if ($expectedPeriod !== null)
+			{
+				return $result->addError(self::unavailablePeriodError());
+			}
+
+			if (!self::isSendStored($reportId, $fields))
+			{
+				return $result->addError(new Error('Report is not sent.', 'REPORT_NOT_SENT'));
+			}
 		}
 
 		self::cancelDelayOf($ownerId);
@@ -92,7 +130,12 @@ final class FullReportSend
 			self::publish($reportId, $ownerId);
 		}
 
-		return $result;
+		return $result->setData(['id' => $reportId]);
+	}
+
+	private static function unavailablePeriodError(): Error
+	{
+		return new Error('This report period is no longer available.', 'REPORT_PERIOD_CHANGED');
 	}
 
 	/**
@@ -221,6 +264,20 @@ final class FullReportSend
 		$fields['APPROVE_DATE'] = ConvertTimeStamp(time(), 'FULL');
 
 		return $fields;
+	}
+
+	/**
+	 * The phone edits the report as plain text, so the lines left untouched get their markup back from the base.
+	 * A timeman without the public service of the markup keeps the text as sent.
+	 */
+	private static function restoreMarkup(string $reportText, ?string $baseReportText): string
+	{
+		if ($baseReportText === null || !class_exists(ReportTextMarkupService::class))
+		{
+			return $reportText;
+		}
+
+		return (new ReportTextMarkupService())->restoreMarkup($baseReportText, $reportText);
 	}
 
 	/**

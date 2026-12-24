@@ -18,6 +18,7 @@ class AuditTransaction
 	private static ?AuditCommitBoundary $externalCommitOwner = null;
 
 	private bool $acceptingCallbacks = false;
+	private bool $ownsRootTransaction = false;
 	private ?AuditTransactionOutcome $rollbackOutcome = null;
 
 	private array $callbackExceptions = [];
@@ -48,6 +49,11 @@ class AuditTransaction
 		return self::$activeOwner === null && !$this->hasOpenDatabaseTransaction();
 	}
 
+	public function ownsRootTransaction(): bool
+	{
+		return $this->ownsRootTransaction;
+	}
+
 	/** @internal Commands with non-transactional side effects must own the real database transaction. */
 	public function executeRoot(callable $callback): AuditTransactionResult
 	{
@@ -75,6 +81,7 @@ class AuditTransaction
 		}
 
 		$this->acceptingCallbacks = true;
+		$this->ownsRootTransaction = true;
 		self::$activeOwner = $this;
 
 		try
@@ -596,6 +603,7 @@ class AuditTransaction
 	private function deactivate(): void
 	{
 		$this->acceptingCallbacks = false;
+		$this->ownsRootTransaction = false;
 		if (self::$activeOwner === $this)
 		{
 			self::$activeOwner = null;

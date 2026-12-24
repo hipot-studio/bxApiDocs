@@ -265,7 +265,10 @@ trait OpenRecoveryRegistry
 		return (new Result())->setData(['recovery' => $recovery]);
 	}
 
-	/** Pins the source and admits its body under one document lock; the caller sends it after commit. */
+	/**
+	 * Pins the source and admits its body under one document lock; the caller sends it after commit.
+	 * $legacyFingerprint gives the digest a build before main-state-open-v1 bound the prepared body to.
+	 */
 	public function admitOpenSendWithRecovery(
 		string $token,
 		array $binding,
@@ -273,10 +276,11 @@ trait OpenRecoveryRegistry
 		callable $fingerprint,
 		?array $replayBody = null,
 		?callable $sourceless = null,
+		?callable $legacyFingerprint = null,
 	): Result
 	{
 		return $this->withOpenToken($token, function (array $row) use (
-			$token, $binding, $body, $fingerprint, $replayBody, $sourceless,
+			$token, $binding, $body, $fingerprint, $replayBody, $sourceless, $legacyFingerprint,
 		): Result {
 			$prepared = $this->prepareLockedOpenRecovery($row, $token, $binding, $body);
 			if (!$prepared->isSuccess())
@@ -314,6 +318,10 @@ trait OpenRecoveryRegistry
 			}
 			$sourcelessBody = $sourceless === null ? null : $sourceless($body);
 			$sourcelessDigest = $sourcelessBody === null ? null : $fingerprint($sourcelessBody, $recovery);
+			$legacyDigest = $legacyFingerprint === null ? null : $legacyFingerprint($body);
+			$legacySourcelessDigest = $legacyFingerprint === null || $sourcelessBody === null
+				? null
+				: $legacyFingerprint($sourcelessBody);
 			if ($replayBody !== null)
 			{
 				$replayBody = $body;
@@ -327,6 +335,8 @@ trait OpenRecoveryRegistry
 				$digest,
 				$replayBody,
 				is_string($sourcelessDigest) ? $sourcelessDigest : null,
+				is_string($legacyDigest) ? $legacyDigest : null,
+				is_string($legacySourcelessDigest) ? $legacySourcelessDigest : null,
 			);
 			if ($admitted->isSuccess() && ($admitted->getData()['sourceVersionDropped'] ?? false) === true)
 			{
@@ -335,117 +345,6 @@ trait OpenRecoveryRegistry
 
 			return $admitted->isSuccess() ? $admitted->setData($admitted->getData() + ['body' => $body]) : $admitted;
 		});
-	}
-
-	public function claimOpenRecovery(
-		DocumentSession $session, array $binding, array $body,
-		?string $token, ?string $participant = null, ?int $shortLinkId = null,
-		?string $retryNonce = null,
-	): Result
-	{
-		$key = HostDocumentKey::resolve($session);
-		$result = $this->stateRepository->withLockedDocument($key, function () use (
-			$session, $binding, $body, $token, $participant, $shortLinkId, $retryNonce, $key,
-		): Result {
-			$fresh = $this->fetchLockedSession((int)$session->getId());
-			if (!$fresh || !$fresh->isActive() || HostDocumentKey::resolve($fresh) !== $key)
-			{
-				return $this->unresolved('The recovery carrier changed.');
-			}
-			$vo = DocumentSessionManager::extractVoMetadata($fresh);
-			$latest = $this->resolveLatestAttempt($vo, $participant);
-			$token ??= is_array($latest) ? ($latest['token'] ?? null) : null;
-			if (!is_string($token) || $token === '' || ($latest['token'] ?? null) !== $token)
-			{
-				return $this->unresolved('The recovery attempt does not belong to this participant.');
-			}
-			$row = $this->fetchLocked(PlatformSessionTable::query()->setSelect(['*'])
-				->where('OPEN_TOKEN', $token)->where('DOCUMENT_SESSION_ID', $fresh->getId()));
-			if (!$row || $row['HOST_DOC_KEY'] !== $key)
-			{
-				return $this->unresolved('The recovery reservation is unavailable.');
-			}
-			$rowShortLinkId = isset($row['SHORT_LINK_ID']) ? (int)$row['SHORT_LINK_ID'] : null;
-			if ($rowShortLinkId !== $shortLinkId)
-			{
-				return $this->unresolved('The recovery attempt source does not match.');
-			}
-			$blocked = $this->unsupportedRecoveryFailure($vo, $token);
-			if ($blocked !== null)
-			{
-				return $blocked;
-			}
-			$prepared = $this->prepareOpenRecovery($token, $binding, $body);
-			if (!$prepared->isSuccess())
-			{
-				return $prepared;
-			}
-			$recovery = $prepared->getData()['recovery'] ?? null;
-			if ($recovery === null)
-			{
-				return $this->sealedOpenRefusal($vo, $token)
-					?? $this->unresolved('A stateless historical open cannot be recovered automatically.');
-			}
-			if ($recovery['originProtocol'] === 0
-				&& ($binding['legacyConfirmedRevision'] ?? 0) !== $recovery['connectionRevision'])
-			{
-				return $this->failure('The historical open binding requires confirmation.', 'connection_binding_pending');
-			}
-			$now = time();
-			$nonceAccepted = $this->normalizeUuid($retryNonce)
-				&& ($recovery['retryNonce'] ?? null) === $retryNonce
-				&& ($recovery['leaseUntil'] ?? 0) <= $now;
-			if ($nonceAccepted)
-			{
-				$recovery['retryNonce'] = null;
-				$recovery['budgetStartedAt'] = $now;
-				$recovery['resolveCalls'] = 0;
-			}
-			$recovery['budgetStartedAt'] ??= $now;
-			if ($now - $recovery['budgetStartedAt'] >= 30 || $recovery['resolveCalls'] >= 6)
-			{
-				$recovery['retryNonce'] ??= UuidGenerator::generateV4();
-				if (!$this->persistRecoverySnapshot($fresh, $token, $recovery))
-				{
-					return $this->unresolved('The recovery retry could not be saved.');
-				}
-				return (new Result())->setData(['budgetExhausted' => true,
-					'recoveryId' => $recovery['recoveryId'], 'retryNonce' => $recovery['retryNonce']]);
-			}
-			if (($recovery['leaseUntil'] ?? 0) > $now)
-			{
-				return (new Result())->setData(['pending' => true] + $this->recoveryWaitData($recovery));
-			}
-			$recovery['status'] = 'resolving';
-			$recovery['recoveryId'] ??= UuidGenerator::generateV4();
-			$recovery['leaseOwner'] = UuidGenerator::generateV4();
-			$recovery['leaseGeneration']++;
-			$recovery['leaseUntil'] = $now + 15;
-			$recovery['resolveCalls']++;
-			$recovery['updatedAt'] = $now;
-			$saved = (new DocumentSessionManager())->persistOpenAttemptTransition($fresh,
-				static function (array $vo) use ($token, $recovery): ?array {
-					$state = $vo['openAttempts'][$token] ?? null;
-					if (!OpenAttemptState::isValid($state))
-					{
-						return null;
-					}
-					$state['stop'] = true;
-					$vo['openAttempts'][$token] = $state;
-					$vo['openRecovery'][$token] = $recovery;
-					return $vo;
-				});
-			return $saved ? (new Result())->setData([
-				'openToken' => $token, 'recovery' => $recovery, 'participant' => $participant,
-			]) : $this->unresolved('The recovery lease could not be saved.');
-		});
-		if ($result->isSuccess() && ($result->getData()['budgetExhausted'] ?? false))
-		{
-			return (new Result())->addError(new \Bitrix\Main\Error(
-				'The open recovery waiting budget is exhausted.', 'open_recovery_budget_exhausted', $result->getData(),
-			));
-		}
-		return $result;
 	}
 
 	public function resetOpenRecoveryBudget(DocumentSession $session, string $nonce, ?string $participant): Result

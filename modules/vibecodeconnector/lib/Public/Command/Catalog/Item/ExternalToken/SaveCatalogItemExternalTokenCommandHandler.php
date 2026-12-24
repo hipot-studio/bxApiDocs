@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\ExternalToken;
 
-use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Fields\CryptoField;
 use Bitrix\Main\Repository\Exception\PersistenceException;
@@ -12,24 +11,17 @@ use Bitrix\Main\Result;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\ExternalToken;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ExternalTokenRepository;
-use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApi\OpenApiMethodExtractor;
-use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemApiClient;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApi\OpenApiMethodLoader;
 use Bitrix\Vibecodeconnector\Internal\Service\App\AppApiKeyVersion;
 
 final class SaveCatalogItemExternalTokenCommandHandler
 {
-	private readonly CatalogItemApiClient $appApi;
-
 	public function __construct(
-		?CatalogItemApiClient $appApi = null,
+		private readonly OpenApiMethodLoader $methodLoader = new OpenApiMethodLoader(),
 		private readonly CatalogItemRepository $itemRepository = new CatalogItemRepository(),
-		private readonly OpenApiMethodExtractor $methodExtractor = new OpenApiMethodExtractor(),
 		private readonly ExternalTokenRepository $tokenRepository = new ExternalTokenRepository(),
 		private readonly AppApiKeyVersion $keyVersion = new AppApiKeyVersion(),
-	)
-	{
-		$this->appApi = $appApi ?? ServiceLocator::getInstance()->get(CatalogItemApiClient::class);
-	}
+	) {}
 
 	public function __invoke(SaveCatalogItemExternalTokenCommand $command): Result
 	{
@@ -51,16 +43,10 @@ final class SaveCatalogItemExternalTokenCommandHandler
 			));
 		}
 
-		$fetched = $this->appApi->fetchOpenApi($item, $command->token);
-		if (!$fetched->isSuccess())
+		$loaded = $this->methodLoader->load($item, $command->token);
+		if (!$loaded->isSuccess())
 		{
-			return $result->addErrors($fetched->getErrors());
-		}
-
-		$extracted = $this->methodExtractor->extract($fetched->getData()['document']);
-		if (!$extracted->isSuccess())
-		{
-			return $result->addErrors($extracted->getErrors());
+			return $result->addErrors($loaded->getErrors());
 		}
 
 		if (!CryptoField::cryptoAvailable())
@@ -91,7 +77,7 @@ final class SaveCatalogItemExternalTokenCommandHandler
 			'lastChars' => $token->getLastChars(),
 			'savedBy' => $token->getSavedBy(),
 			'savedAt' => $token->getSavedAt(),
-			'methods' => $extracted->getData()['methods'],
+			'methods' => $loaded->getData()['methods'],
 		]);
 	}
 }

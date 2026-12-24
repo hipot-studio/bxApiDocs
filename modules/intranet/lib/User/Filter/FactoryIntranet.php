@@ -30,6 +30,7 @@ class FactoryIntranet
 								new \Bitrix\Intranet\User\Filter\Provider\StringUserDataProvider($settings),
 								new \Bitrix\Intranet\User\Filter\Provider\DateUserDataProvider($settings),
 								new \Bitrix\Intranet\User\Filter\Provider\PhoneUserDataProvider($settings),
+								new \Bitrix\Intranet\User\Filter\Provider\StaffTrackOfficeDataProvider($settings),
 							];
 
 							if (ModuleManager::isModuleInstalled('extranet'))
@@ -39,7 +40,7 @@ class FactoryIntranet
 
 							return new \Bitrix\Main\Filter\Filter(
 								$filterID,
-								new \Bitrix\Main\Filter\UserDataProvider($settings),
+								new \Bitrix\Intranet\User\Filter\Provider\UserDataProvider($settings),
 								$extraProviders,
 							);
 						}

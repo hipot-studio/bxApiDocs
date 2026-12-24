@@ -28,7 +28,7 @@ class ShiftAccessController extends BaseAccessController
 		$key = self::ITEM_TYPE . '_' . $itemId;
 		if (!isset(static::$cache[$key]))
 		{
-			$shift = ShiftRegistry::getInstance()->get($itemId);
+			$shift = $itemId !== null ? ShiftRegistry::getInstance()->get($itemId) : null;
 
 			if ($shift !== null)
 			{

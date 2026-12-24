@@ -21,6 +21,11 @@ final class AuditNormalizer
 			return true;
 		}
 
+		if ($context->skipAudit || $context->suppressObjectEvents)
+		{
+			return false;
+		}
+
 		return match ($context->actionKind)
 		{
 			AuditOperationContext::ACTION_CROSS_STORAGE_MOVE => $this->shouldEmitCrossStorageMove($eventCode),

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Helper\Message;
 
 use Bitrix\Mail\Helper;
+use Bitrix\Mail\Internals\MailContactTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactTouchService;
 use Bitrix\Mail\Internal\Service\Signature\Image\SignatureImageSendPreparation;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationActionGuard;
@@ -234,6 +236,40 @@ final class MessageSender
 	/**
 	 * @throws SystemException
 	 */
+	/**
+	 * A letter sent without a mailbox has left by now: its recipients become visible in the book of the author.
+	 * The letter is already sent, so a failure of the touch is only logged.
+	 */
+	private function touchSentRecipients(int $userId, array $recipients, array $cc, array $bcc): void
+	{
+		if ($userId <= 0 || !class_exists(ContactTouchService::class))
+		{
+			return;
+		}
+
+		try
+		{
+			$result = (new ContactTouchService())->touchSent($userId, [
+				MailContactTable::ADDED_TYPE_TO => $recipients,
+				MailContactTable::ADDED_TYPE_CC => $cc,
+				MailContactTable::ADDED_TYPE_BCC => $bcc,
+			]);
+			$error = $result->isSuccess() ? null : $result->getErrors()[0]->getMessage();
+		}
+		catch (\Throwable $exception)
+		{
+			$error = $exception->getMessage();
+		}
+
+		if ($error !== null)
+		{
+			(new \Bitrix\Main\Diag\LoggerFactory())->createById('mail.AddressBook')?->error(
+				'Could not touch the recipients of a letter sent without a mailbox: {error}',
+				['error' => $error],
+			);
+		}
+	}
+
 	public function resolveSender(string $from, int $userId): string
 	{
 		return $this->formatSender($this->findAvailableSender($from, $userId), $userId);
@@ -564,6 +600,7 @@ final class MessageSender
 
 			// A mailbox prints the headers itself instead of leaving the envelope to the core, so the two
 			// fields become header lines here - already carrying the values the assembly above cleared
+			// The author makes the outgoing agent touch the recipients once the letter leaves.
 			$mailboxHelper->mail(array_merge(
 				$outgoingParams,
 				[
@@ -575,7 +612,7 @@ final class MessageSender
 						],
 					),
 				],
-			));
+			), null, $userId);
 
 			return [
 				'success' => true,
@@ -610,6 +647,8 @@ final class MessageSender
 				$sendResult?->getError()?->getMessage() ?? 'Failed to send email.',
 			);
 		}
+
+		$this->touchSentRecipients($userId, $recipients, $cc, $bcc);
 
 		return [
 			'success' => true,

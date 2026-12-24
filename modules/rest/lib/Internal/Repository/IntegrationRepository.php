@@ -142,6 +142,8 @@ class IntegrationRepository implements RepositoryInterface
 	 */
 	public function save(Integration $entity): void
 	{
+		$isNew = !$entity->getId();
+
 		try
 		{
 			$result = $this->mapper->convertToOrm($entity)->save();
@@ -151,7 +153,7 @@ class IntegrationRepository implements RepositoryInterface
 			throw new PersistenceException($e->getMessage(), previous: $e);
 		}
 
-		if ($result->isSuccess() && !$entity->getId())
+		if ($result->isSuccess() && $isNew)
 		{
 			$entity->setId($result->getId());
 		}

@@ -7,6 +7,7 @@ namespace Bitrix\Disk\Destination;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\FolderLink;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internals\FileTable;
 use Bitrix\Disk\Internals\ObjectNameKey;
@@ -29,10 +30,13 @@ use Bitrix\Main\ORM\Fields\ExpressionField;
  * before the rights, because a common storage closed by the tariff stays writable on the rights level.
  *
  * Not everything the resolver knows becomes a verdict: a refusal that belongs to the object rather than to the
- * chosen folder is asked for apart (@see isOutOfReachAsLink) and answered by the action, not by the verdict.
+ * chosen folder is asked for apart (@see resolveSingleLinkRefusal) and answered by the action, not by the verdict.
  */
 class VerdictResolver
 {
+	public const ERROR_OBJECT_GONE = 'object_gone';
+	public const ERROR_FOLDER_LINK_COPY_UNSUPPORTED = 'folder_link_copy_unsupported';
+
 	private const LEVEL_BATCH_SIZE = 300;
 
 	private readonly StorageTariffRestriction $tariffRestriction;
@@ -198,13 +202,39 @@ class VerdictResolver
 		return $resolver;
 	}
 
-	public function resolveVerdict(
-		BaseObject $object,
-		Folder $targetFolder,
-		DestinationOperation $operation,
-	): DestinationVerdict
+	/**
+	 * @param Folder[] $targetFolders
+	 */
+	public function forPick(array $targetFolders): static
 	{
-		$realTargetFolder = $this->resolveRealFolder($targetFolder);
+		$pickResolver = clone $this;
+		if (empty($targetFolders))
+		{
+			return $pickResolver;
+		}
+
+		$pickResolver->levelRealObjects = $this->loadLevelRealObjects($targetFolders);
+		$this->preloadLevelStorages($pickResolver->levelRealObjects);
+
+		return $pickResolver;
+	}
+
+	/**
+	 * The right to add is not weighed: it belongs to whatever the caller does with the folder later.
+	 */
+	public function resolvePickVerdict(Folder $targetFolder): DestinationVerdict
+	{
+		return $this->resolveTargetDenial($targetFolder, $this->resolveRealFolder($targetFolder))
+			?? DestinationVerdict::allow(false)
+		;
+	}
+
+	/**
+	 * The tariff goes before the rights to add: a common storage closed by the tariff stays writable on the
+	 * rights level.
+	 */
+	private function resolveTargetDenial(Folder $targetFolder, ?Folder $realTargetFolder): ?DestinationVerdict
+	{
 		$targetStorage = $realTargetFolder?->getStorage();
 		if (
 			$targetFolder->isDeleted()
@@ -216,8 +246,7 @@ class VerdictResolver
 			return DestinationVerdict::deny(DestinationVerdict::REASON_FOLDER_GONE);
 		}
 
-		$targetContext = $this->getSecurityContext($targetStorage);
-		if (!$realTargetFolder->canRead($targetContext))
+		if (!$realTargetFolder->canRead($this->getSecurityContext($targetStorage)))
 		{
 			return DestinationVerdict::deny(DestinationVerdict::REASON_FOLDER_GONE);
 		}
@@ -226,6 +255,25 @@ class VerdictResolver
 		{
 			return DestinationVerdict::deny(DestinationVerdict::REASON_STORAGE_RESTRICTED);
 		}
+
+		return null;
+	}
+
+	public function resolveVerdict(
+		BaseObject $object,
+		Folder $targetFolder,
+		DestinationOperation $operation,
+	): DestinationVerdict
+	{
+		$realTargetFolder = $this->resolveRealFolder($targetFolder);
+		$targetDenial = $this->resolveTargetDenial($targetFolder, $realTargetFolder);
+		if ($targetDenial !== null)
+		{
+			return $targetDenial;
+		}
+
+		$targetStorage = $realTargetFolder->getStorage();
+		$targetContext = $this->getSecurityContext($targetStorage);
 
 		$targetRealId = (int)$realTargetFolder->getId();
 		if (
@@ -295,27 +343,14 @@ class VerdictResolver
 	): DestinationVerdict
 	{
 		$realTargetFolder = $this->resolveRealFolder($targetFolder);
-		$targetStorage = $realTargetFolder?->getStorage();
-		if (
-			$targetFolder->isDeleted()
-			|| $realTargetFolder === null
-			|| $realTargetFolder->isDeleted()
-			|| !$targetStorage instanceof Storage
-		)
+		$targetDenial = $this->resolveTargetDenial($targetFolder, $realTargetFolder);
+		if ($targetDenial !== null)
 		{
-			return DestinationVerdict::deny(DestinationVerdict::REASON_FOLDER_GONE);
+			return $targetDenial;
 		}
 
+		$targetStorage = $realTargetFolder->getStorage();
 		$targetContext = $this->getSecurityContext($targetStorage);
-		if (!$realTargetFolder->canRead($targetContext))
-		{
-			return DestinationVerdict::deny(DestinationVerdict::REASON_FOLDER_GONE);
-		}
-
-		if ($this->tariffRestriction->isRestricted($targetStorage))
-		{
-			return DestinationVerdict::deny(DestinationVerdict::REASON_STORAGE_RESTRICTED);
-		}
 
 		$targetRealId = (int)$realTargetFolder->getId();
 		$targetAncestorIds = null;
@@ -416,6 +451,28 @@ class VerdictResolver
 	}
 
 	/**
+	 * Classifies a refusal after the source has been checked and the destination verdict allows the operation.
+	 */
+	public function resolveSingleLinkRefusal(
+		BaseObject $object,
+		Folder $targetFolder,
+		DestinationOperation $operation,
+	): ?string
+	{
+		if ($object instanceof FolderLink && $operation === DestinationOperation::Copy)
+		{
+			$realFolder = $this->loadRealObject($object);
+
+			return $realFolder instanceof Folder && !$realFolder->isDeleted()
+				? self::ERROR_FOLDER_LINK_COPY_UNSUPPORTED
+				: self::ERROR_OBJECT_GONE
+			;
+		}
+
+		return $this->isOutOfReachAsLink($object, $targetFolder, $operation) ? self::ERROR_OBJECT_GONE : null;
+	}
+
+	/**
 	 * A link is a name pointing at a body kept elsewhere, and the object model refuses every operation that
 	 * would have to carry that body along: FileLink and FolderLink answer copyTo() with a refusal of their
 	 * own, and a move between storages goes through the very same copyTo(). Only a move inside one storage
@@ -425,10 +482,7 @@ class VerdictResolver
 	 * the link) is not implemented in this surface, so the answer of this method is a refusal, not a promise
 	 * of a success the execution cannot deliver.
 	 *
-	 * Deliberately kept out of the verdict. A verdict speaks about the chosen folder and its reasons are a
-	 * closed list (@see DestinationVerdict); this refusal speaks about the object, holds for every folder of
-	 * the level alike, and reaches the client as the error of the action - the transport code `object_gone`
-	 * the client already reads.
+	 * Single-object actions classify this refusal separately. Selections report it as a verdict reason.
 	 */
 	public function isOutOfReachAsLink(
 		BaseObject $object,

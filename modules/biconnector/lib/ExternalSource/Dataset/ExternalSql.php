@@ -126,7 +126,7 @@ final class ExternalSql extends Base
 		};
 
 		$field->setExpression($externalCode, isPrepared: $isExternalDatabase);
-		$field->setDescription($datasetField->getName());
+		$field->setDescription($this->getFieldDescription($datasetField));
 		$field->setDescriptionFull($datasetField->getName());
 
 		return $field;

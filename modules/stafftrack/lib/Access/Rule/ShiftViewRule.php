@@ -9,7 +9,7 @@ use Bitrix\StaffTrack\Access\Model\ShiftModel;
 
 class ShiftViewRule extends AbstractRule
 {
-	public function execute(AccessibleItem $item = null, $params = null): bool
+	public function execute(AccessibleItem $item = null, mixed $params = null): bool
 	{
 		if (!$item instanceof ShiftModel)
 		{

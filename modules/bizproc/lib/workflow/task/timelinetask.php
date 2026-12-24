@@ -11,6 +11,8 @@ class TimelineTask implements \JsonSerializable
 	private Task $task;
 	private ?int $userId = null;
 	private ?string $approveType = null;
+	/** @var array<int, 'yes'|'no'> */
+	private array $autoDecisions = [];
 
 	public function __construct(Task $task)
 	{
@@ -25,6 +27,16 @@ class TimelineTask implements \JsonSerializable
 	public function setUserId(int $userId): static
 	{
 		$this->userId = $userId;
+
+		return $this;
+	}
+
+	/**
+	 * @param array<int, 'yes'|'no'> $decisions decisions of the approval automation by performer
+	 */
+	public function setAutoDecisions(array $decisions): static
+	{
+		$this->autoDecisions = $decisions;
 
 		return $this;
 	}
@@ -60,6 +72,45 @@ class TimelineTask implements \JsonSerializable
 		return $ids;
 	}
 
+	/**
+	 * @return int[] the first performers of the rows delegated to someone else, unique
+	 */
+	public function getOriginalUserIds(): array
+	{
+		if (!$this->checkViewRights())
+		{
+			return [];
+		}
+
+		$ids = [];
+		foreach ($this->task->getTaskUsers() as $taskUser)
+		{
+			$originalUserId = $this->getDelegatedFromUserId($taskUser);
+			if ($originalUserId !== null)
+			{
+				$ids[$originalUserId] = $originalUserId;
+			}
+		}
+
+		return array_values($ids);
+	}
+
+	private function getDelegatedFromUserId(EO_TaskUser $taskUser): ?int
+	{
+		if (!$taskUser->isFilled('ORIGINAL_USER_ID'))
+		{
+			return null;
+		}
+
+		$originalUserId = (int)$taskUser->get('ORIGINAL_USER_ID');
+		if ($originalUserId <= 0 || $originalUserId === (int)$taskUser->getUserId())
+		{
+			return null;
+		}
+
+		return $originalUserId;
+	}
+
 	private function checkViewRights(): bool
 	{
 		return isset($this->userId) && $this->task->hasViewRights($this->userId);
@@ -83,18 +134,37 @@ class TimelineTask implements \JsonSerializable
 				'status' => $taskUser->getStatus(),
 			];
 
-			if ($taskUser->hasDateUpdate() && $taskUser->get('DATE_UPDATE') !== null)
-			{
-				$dateUpdate = $taskUser->get('DATE_UPDATE');
-			}
-			else
-			{
-				$dateUpdate = new DateTime();
-			}
+			$delegatedFromUserId = $this->getDelegatedFromUserId($taskUser);
+			$taskUserDateUpdate = $taskUser->hasDateUpdate() ? $taskUser->get('DATE_UPDATE') : null;
+
+			// the date of a waiting delegate is the moment of the delegation, not of an answer
+			$isWaitingDelegate =
+				$delegatedFromUserId !== null
+				&& (int)$taskUser->getStatus() === \CBPTaskUserStatus::Waiting
+			;
+			$dateUpdate =
+				($taskUserDateUpdate !== null && !$isWaitingDelegate)
+					? $taskUserDateUpdate
+					: new DateTime()
+			;
 
 			if ($this->getCreatedDate())
 			{
 				$userData['executionTime'] = $dateUpdate->getTimestamp() - $this->getCreatedDate()->getTimestamp();
+			}
+
+			if ($delegatedFromUserId !== null)
+			{
+				$userData['delegation'] = [
+					'fromUserId' => $delegatedFromUserId,
+					'date' => $taskUserDateUpdate?->getTimestamp(),
+				];
+			}
+
+			$autoDecision = $this->autoDecisions[(int)$taskUser->getUserId()] ?? null;
+			if ($autoDecision !== null)
+			{
+				$userData['autoDecision'] = $autoDecision;
 			}
 
 			$users[] = $userData;

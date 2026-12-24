@@ -54,6 +54,7 @@ class Notification
 		'mailbox_limit_reached',
 		'state_conflict',
 		'owner_locked',
+		'mailbox_org_transfer_exists',
 		'owner_mismatch',
 	];
 
@@ -312,7 +313,7 @@ class Notification
 			return fn (?string $languageId = null) => Loc::getMessage(
 				'MAIL_NOTIFY_NEW_SINGLE_MESSAGE_IN_MAIL_CLIENT_1',
 				[
-					'#SUBJECT#' => $message['SUBJECT'],
+					'#SUBJECT#' => self::getSubjectForNotifyMarkup((string)$message['SUBJECT']),
 					'#VIEW_URL#' => $url,
 				],
 				$languageId,
@@ -326,6 +327,16 @@ class Notification
 			],
 			$languageId,
 		);
+	}
+
+	/**
+	 * The subject comes from an outside sender and lands in markup that im turns into BB code.
+	 * Brackets are replaced instead of entity-encoded, because im decodes &#91; back to '['
+	 * before the text reaches clients.
+	 */
+	private static function getSubjectForNotifyMarkup(string $subject): string
+	{
+		return htmlspecialcharsbx(str_replace(['[', ']'], ['(', ')'], $subject));
 	}
 
 	private static function getNotifyMessageForTariffRestrictionsMailbox($mailboxId, $email, $forEmailNotification = false): \Closure

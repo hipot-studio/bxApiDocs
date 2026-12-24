@@ -28,69 +28,69 @@ use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
  */
 class SecurityContext extends \Bitrix\Disk\Security\SecurityContext
 {
-	final public function canRead($objectId): bool
+	final public function canRead(mixed $objectId): bool
 	{
 		$userId = $this->resolveUserId();
 
 		return $userId > 0 && $this->areOfficesAvailable() && $this->isIntranetUser($userId);
 	}
 
-	final public function canAdd($targetId): bool
+	final public function canAdd(mixed $targetId): bool
 	{
 		return $this->checkOfficeAction(OfficeAction::ADD);
 	}
 
-	final public function canUpdate($objectId): bool
+	final public function canUpdate(mixed $objectId): bool
 	{
 		return $this->checkOfficeAction(OfficeAction::UPDATE);
 	}
 
-	final public function canDelete($objectId): bool
+	final public function canDelete(mixed $objectId): bool
 	{
 		return $this->checkOfficeAction(OfficeAction::DELETE);
 	}
 
-	final public function canMarkDeleted($objectId): bool
+	final public function canMarkDeleted(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canRestore($objectId): bool
+	final public function canRestore(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canChangeRights($objectId): bool
+	final public function canChangeRights(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canChangeSettings($objectId): bool
+	final public function canChangeSettings(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canCreateWorkflow($objectId): bool
+	final public function canCreateWorkflow(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canStartBizProc($objectId): bool
+	final public function canStartBizProc(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canMove($objectId, $targetId): bool
+	final public function canMove(mixed $objectId, mixed $targetId): bool
 	{
 		return false;
 	}
 
-	final public function canRename($objectId): bool
+	final public function canRename(mixed $objectId): bool
 	{
 		return false;
 	}
 
-	final public function canShare($objectId): bool
+	final public function canShare(mixed $objectId): bool
 	{
 		return false;
 	}
@@ -99,7 +99,7 @@ class SecurityContext extends \Bitrix\Disk\Security\SecurityContext
 	 * The storage is hidden: its files are reached through the office card and never through a listing
 	 * of the disk.
 	 */
-	final public function getSqlExpressionForList($columnObjectId, $columnCreatedBy): string
+	final public function getSqlExpressionForList(mixed $columnObjectId, mixed $columnCreatedBy): string
 	{
 		return '1 = 0';
 	}

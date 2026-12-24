@@ -299,7 +299,7 @@ class EmployeeSetResolver
 			// Every employee is the root node with everything under it, and the walk is kept to the nodes
 			// of the type of the root deliberately: a member of a team who is in no department stays out,
 			// the same way a person outside the structure does (ADR, "Every employee").
-			$walks[] = [[$rootNode->id], DepthLevel::FULL, $rootNode->type];
+			$walks[] = [[(int)$rootNode->id], DepthLevel::FULL, $rootNode->type];
 		}
 
 		return $walks;

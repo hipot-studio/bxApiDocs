@@ -65,7 +65,13 @@ final class UploadedFileSet
 	 */
 	public function getAllTokens(): array
 	{
-		return array_merge($this->attachmentTokens, array_values($this->posterTokenByAttachmentToken));
+		return array_merge($this->attachmentTokens, $this->getPosterTokens());
+	}
+
+	/** @return string[] */
+	public function getPosterTokens(): array
+	{
+		return array_values($this->posterTokenByAttachmentToken);
 	}
 
 	public function getPosterTokenFor(string $attachmentToken): ?string

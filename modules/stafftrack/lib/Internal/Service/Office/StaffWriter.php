@@ -61,6 +61,15 @@ class StaffWriter
 				{
 					return $result->addError($this->getFailure(implode('; ', $deleteResult->getErrorMessages())));
 				}
+
+				$deleted = (int)($deleteResult->getData()['deleted'] ?? 0);
+				if ($deleted < count($pairs))
+				{
+					return $result->addError(new Error(
+						'Rows of movers are gone: ' . $deleted . ' of ' . count($pairs) . ' pairs removed',
+						self::CONFLICT,
+					));
+				}
 			}
 
 			foreach (array_chunk($addedUserIds, $chunkSize) as $chunk)

@@ -202,6 +202,73 @@ abstract class BaseFilter extends Base
 	}
 
 	/**
+	 * Sets the values as setFieldValues() does, except the fields hidden from the user: those
+	 * keep the saved values whatever is sent.
+	 *
+	 * @param array|null $fieldValues Sent values.
+	 * @param array $savedFieldValues Values of the same source as saved.
+	 * @return void
+	 */
+	public function setFieldValuesKeepingHidden(?array $fieldValues, array $savedFieldValues): void
+	{
+		$this->setFieldValues($fieldValues);
+
+		$values = $this->getFieldValues();
+		$keptValues = $this->keepHiddenFieldValues($values, $savedFieldValues);
+		if ($keptValues !== $values)
+		{
+			parent::setFieldValues($keptValues);
+		}
+	}
+
+	/**
+	 * A user may neither add nor change a condition on a field hidden from him, nor lose one by
+	 * saving the form that does not draw the field: the sent values of such fields are dropped
+	 * and the saved ones are put in their place.
+	 *
+	 * @param array $fieldValues Sent values.
+	 * @param array $savedFieldValues Values of the same source as saved.
+	 * @return array
+	 */
+	public function keepHiddenFieldValues(array $fieldValues, array $savedFieldValues): array
+	{
+		if (!$fieldValues && !$savedFieldValues)
+		{
+			return $fieldValues;
+		}
+
+		foreach ($this->getHiddenFieldIds() as $fieldId)
+		{
+			foreach ([$fieldId, $fieldId . '_label'] as $key)
+			{
+				unset($fieldValues[$key]);
+				if (array_key_exists($key, $savedFieldValues))
+				{
+					$fieldValues[$key] = $savedFieldValues[$key];
+				}
+			}
+		}
+
+		return $fieldValues;
+	}
+
+	/**
+	 * @return string[] Fields the user may not see; none when the access rights are not checked.
+	 */
+	private function getHiddenFieldIds(): array
+	{
+		if (!$this->isCheckAccessRights())
+		{
+			return [];
+		}
+
+		$visibleIds = array_column(static::getFilterFields(checkAccessRights: true), 'id');
+		$allIds = array_column(static::getFilterFields(checkAccessRights: false), 'id');
+
+		return array_values(array_diff($allIds, $visibleIds));
+	}
+
+	/**
 	 * Get filters.
 	 * Return array of field filters \Bitrix\Main\UI\Filter\Field
 	 *

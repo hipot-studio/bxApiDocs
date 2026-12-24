@@ -20,7 +20,7 @@ enum Location: string
 	public static function getName(string $name): string
 	{
 		return self::tryFrom($name)
-			? Loc::getMessage($name)
+			? Loc::getMessage($name) ?? ''
 			: $name
 		;
 	}
@@ -32,7 +32,7 @@ enum Location: string
 	public static function getFullName(string $name): string
 	{
 		return self::tryFrom($name)
-			? Loc::getMessage($name . '_FULL')
+			? Loc::getMessage($name . '_FULL') ?? ''
 			: $name
 		;
 	}

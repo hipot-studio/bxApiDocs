@@ -3,6 +3,7 @@
 namespace Bitrix\Disk\Internals;
 
 
+use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
@@ -369,7 +370,7 @@ final class Cleaner
 
 				if ($object instanceof File)
 				{
-					$object->delete(SystemUser::SYSTEM_USER_ID);
+					AuditOperationContextStack::runWithoutAudit(fn() => $object->delete(SystemUser::SYSTEM_USER_ID));
 				}
 			}
 		}
@@ -447,7 +448,7 @@ final class Cleaner
 
 			if ($object instanceof Folder)
 			{
-				$object->deleteTree(SystemUser::SYSTEM_USER_ID);
+				AuditOperationContextStack::runWithoutAudit(fn() => $object->deleteTree(SystemUser::SYSTEM_USER_ID));
 			}
 		}
 	}
@@ -491,7 +492,7 @@ final class Cleaner
 
 				if ($ttl->isReadyToDeath())
 				{
-					$ttl->deleteObject(SystemUser::SYSTEM_USER_ID);
+					AuditOperationContextStack::runWithoutAudit(fn() => $ttl->deleteObject(SystemUser::SYSTEM_USER_ID));
 					$ttl->delete(SystemUser::SYSTEM_USER_ID);
 				}
 			}

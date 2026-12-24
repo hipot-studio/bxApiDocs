@@ -37,6 +37,7 @@ class ChangeActivityRequest extends BaseRequest
 		$dto->promptId = $this->promptValidator->getPromptIdNotSystemByCode($dto->promptCode, 'promptCode');
 		$this->promptValidator->hasPromptIdInShare($dto->promptId, 'promptCode');
 		$this->promptValidator->accessOnPrompt($dto->promptId, 'promptCode', $dto->userId);
+		$this->promptValidator->checkPromptAuthor($dto->promptId, 'promptCode', $dto->userId);
 
 		$dto->needActivate = $this->getBool('needActivate', '1');
 

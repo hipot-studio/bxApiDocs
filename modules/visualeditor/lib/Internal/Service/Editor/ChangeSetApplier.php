@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\VisualEditor\Internal\Service\Editor;
 
-use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\VisualEditor\Public\Adapter\EditorCapabilities;
+use Bitrix\VisualEditor\Public\Adapter\EditorRefusal;
 
 final class ChangeSetApplier
 {
@@ -88,6 +88,7 @@ final class ChangeSetApplier
 					$validator->validateSlide(...),
 				);
 			},
+			sourceHtml: $html,
 		);
 		if (!$validation->isSuccess())
 		{
@@ -103,10 +104,6 @@ final class ChangeSetApplier
 		{
 			return $this->error('write-rejected');
 		}
-		$submittedCount = count($operations);
-		$edits = [];
-		$skipped = [];
-		$innerIds = [];
 		foreach ($operations as $operation)
 		{
 			$element = is_int($operation['id']) ? ($elements[$operation['id']] ?? null) : null;
@@ -121,7 +118,42 @@ final class ChangeSetApplier
 			{
 				return $this->error('write-rejected');
 			}
-			if ($operation['type'] === 'setInnerHTML' && !$element['isVoid'] && !$element['selfClosing'])
+		}
+
+		$result = $this->applyOperations($html, $elements, $operations);
+		if (array_key_exists('linkEdit', $changeSet) && $result['skipped'] !== [])
+		{
+			return $this->error('write-rejected');
+		}
+		$html = $result['html'];
+		$encoded = $html === $file['text']
+			? $baselineHtml
+			: HtmlCharset::encodeChange($html, $baselineHtml, $file, $this->parser->parse(...));
+		if ($encoded === null)
+		{
+			return $this->error('write-rejected');
+		}
+
+		return (new Result())->setData([
+			'html' => $encoded,
+			'version' => substr(sha1($encoded), 0, 12),
+			'applied' => $result['applied'],
+			'skipped' => $result['skipped'],
+		]);
+	}
+
+	/** Applies source edits after operation validation, without checking a change-set envelope. */
+	public function applyOperations(string $html, array $elements, array $operations): array
+	{
+		$submittedCount = count($operations);
+		$edits = [];
+		$skipped = [];
+		$innerIds = [];
+		foreach ($operations as $operation)
+		{
+			$element = is_int($operation['id']) ? ($elements[$operation['id']] ?? null) : null;
+			if ($element !== null && $operation['type'] === 'setInnerHTML'
+				&& !$element['isVoid'] && !$element['selfClosing'])
 			{
 				$innerIds[$operation['id']] = true;
 			}
@@ -230,20 +262,8 @@ final class ChangeSetApplier
 		}
 		$fragments[] = substr($html, $offset);
 		$html = implode('', $fragments);
-		$encoded = $html === $file['text']
-			? $baselineHtml
-			: HtmlCharset::encodeChange($html, $baselineHtml, $file, $this->parser->parse(...));
-		if ($encoded === null)
-		{
-			return $this->error('write-rejected');
-		}
 
-		return (new Result())->setData([
-			'html' => $encoded,
-			'version' => substr(sha1($encoded), 0, 12),
-			'applied' => count($applied),
-			'skipped' => $skipped,
-		]);
+		return ['html' => $html, 'applied' => count($applied), 'skipped' => $skipped, 'edits' => $accepted];
 	}
 
 	private function canSetAttribute(array $element, array $operation): bool
@@ -543,13 +563,10 @@ final class ChangeSetApplier
 	private function error(string $code, ?array $customData = null): Result
 	{
 		Loc::loadMessages(__FILE__);
+		$message = (string)Loc::getMessage(
+			$code === 'stale-version' ? 'VISUALEDITOR_STALE_VERSION' : 'VISUALEDITOR_CHANGESET_REJECTED',
+		);
 
-		return (new Result())->addError(new Error(
-			Loc::getMessage($code === 'stale-version'
-				? 'VISUALEDITOR_STALE_VERSION'
-				: 'VISUALEDITOR_CHANGESET_REJECTED'),
-			$code,
-			$customData,
-		));
+		return (new Result())->addError(new EditorRefusal($message, $code, $message, $customData));
 	}
 }

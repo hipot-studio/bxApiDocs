@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Internal\Entity\DockedUpload;
 
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
+use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 
 /**
  * In-memory view over a docked folder-item and the files uploaded inside it.
@@ -51,6 +52,8 @@ final class DockedFolderAggregate
 		$readySize = 0;
 		$rolledSize = 0;
 		$blockingError = null;
+		$formatError = null;
+		$hasTransferWork = false;
 
 		foreach ($this->childItems as $item)
 		{
@@ -67,6 +70,14 @@ final class DockedFolderAggregate
 			{
 				$skippedCount++;
 			}
+			elseif ($status === ItemStatus::Pending || $status?->isActiveTransfer())
+			{
+				$hasTransferWork = true;
+			}
+			elseif ($status === ItemStatus::Failed && $item->getErrorCode() === DisplayStatusResolver::ERROR_FORMAT_RESTRICTED)
+			{
+				$formatError ??= $item;
+			}
 			elseif ($blockingError === null && in_array($status, self::BLOCKING_STATUSES, true))
 			{
 				$blockingError = $item;
@@ -77,7 +88,9 @@ final class DockedFolderAggregate
 		$this->skippedCount = $skippedCount;
 		$this->readySize = $readySize;
 		$this->rolledSize = $rolledSize;
-		$this->blockingError = $blockingError;
+		// A refused format cannot be retried. Keep the verdict for when it no longer
+		// hides the progress or recovery of another file in the same folder.
+		$this->blockingError = $blockingError ?? ($hasTransferWork ? null : $formatError);
 	}
 
 	public function getFolderItem(): DockedUploadItem
@@ -132,7 +145,7 @@ final class DockedFolderAggregate
 	}
 
 	/**
-	 * First child item carrying a status that blocks folder completion, or null.
+	 * The blocking child to show on the folder row, if there is one.
 	 */
 	public function getBlockingError(): ?DockedUploadItem
 	{

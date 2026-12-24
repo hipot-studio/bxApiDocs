@@ -198,6 +198,16 @@ final class ConfigBuilder
 
 	public function getDocumentType(): string
 	{
+		return self::resolveDocumentType($this->fileExtension) ?? self::DOCUMENT_TYPE_WORD;
+	}
+
+	public static function supportsFileExtension(string $extension): bool
+	{
+		return self::resolveDocumentType(mb_strtolower(ltrim($extension, '.'))) !== null;
+	}
+
+	private static function resolveDocumentType(string $extension): ?string
+	{
 		//https://api.onlyoffice.com/editors/config
 
 		$text = [
@@ -218,6 +228,7 @@ final class ConfigBuilder
 			'rtf',
 			'txt',
 			'djvu',
+			'xodt',
 			'xps',
 		];
 		$spreadsheet = [
@@ -247,20 +258,20 @@ final class ConfigBuilder
 			'pptx',
 		];
 
-		if (in_array($this->fileExtension, $text, true))
+		if (in_array($extension, $text, true))
 		{
 			return self::DOCUMENT_TYPE_WORD;
 		}
-		if (in_array($this->fileExtension, $spreadsheet, true))
+		if (in_array($extension, $spreadsheet, true))
 		{
 			return self::DOCUMENT_TYPE_CELL;
 		}
-		if (in_array($this->fileExtension, $presentation, true))
+		if (in_array($extension, $presentation, true))
 		{
 			return self::DOCUMENT_TYPE_SLIDE;
 		}
 
-		return self::DOCUMENT_TYPE_WORD;
+		return null;
 	}
 
 	private function supportPrint(): bool

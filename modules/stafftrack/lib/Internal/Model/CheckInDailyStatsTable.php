@@ -29,7 +29,7 @@ class CheckInDailyStatsTable extends DataManager
 		return 'b_stafftrack_check_in_daily_stats';
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			new IntegerField(

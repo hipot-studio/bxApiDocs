@@ -13,11 +13,13 @@ use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Infrastructure\Stepper\TerminateWorkflowStepper;
 use Bitrix\Bizproc\Integration\Im\TemplatePublicationRequestNotification;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Version\TemplateRevisionService;
+use Bitrix\Bizproc\Public\Command\WorkflowTemplate\SetTemplateActive\SetTemplateActiveCommand;
 use Bitrix\Bizproc\Public\Command\WorkflowTemplate\SetTemplateTracking\SetTemplateTrackingCommand;
 use Bitrix\Bizproc\Public\Command\WorkflowTemplate\UpdateWorkflowTemplate\UpdateWorkflowTemplateCommand;
 use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublicationIntent;
 use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublicationMode;
 use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
+use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\TemplateActivityProvider;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\TemplateJournalProvider;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\TemplateTrackingProvider;
 use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
@@ -56,6 +58,7 @@ use Bitrix\BizprocDesigner\Internal\Service\WorkflowTemplate\EmptyTemplateCreati
 use Bitrix\BizprocDesigner\Internal\Service\WorkflowTemplate\EffectiveTemplateSnapshot;
 use Bitrix\Main\Access\AccessCode;
 use Bitrix\Main\Application;
+use Bitrix\Main\Command\Exception\CommandException;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\Diag\ExceptionHandlerLog;
@@ -71,6 +74,7 @@ use Bitrix\Main\LoaderException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\ObjectPropertyException;
+use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Request;
 use Bitrix\Main\Result;
 use Bitrix\Main\SystemException;
@@ -90,6 +94,7 @@ class Diagram extends JsonController
 		return [
 			'requestPublication' => $postOnly,
 			'checkNodeFilter' => $postOnly,
+			'unpublish' => $postOnly,
 		];
 	}
 
@@ -135,6 +140,7 @@ class Diagram extends JsonController
 
 	private const ERROR_CONFIRMATION_REQUIRED = 'CONFIRMATION_REQUIRED';
 	private const ERROR_PILOT_CONSTANTS_EMPTY = 'PILOT_CONSTANTS_EMPTY';
+	private const ERROR_TEMPLATE_UNPUBLISHED = 'TEMPLATE_UNPUBLISHED';
 
 	/** Fields of the template the pilot version is made of; the rest of the row is shared metadata. */
 	private const EXECUTABLE_FIELDS = ['TEMPLATE', 'PARAMETERS', 'VARIABLES', 'CONSTANTS'];
@@ -299,7 +305,7 @@ class Diagram extends JsonController
 	 * addressed by its position in the list getNodeFilterFoundItems handed out; no such position, no right
 	 * on the document and a document that is gone share one refusal, so the reasons stay indistinguishable.
 	 * With the source "check" the position addresses the list of the checkNodeFilter answered with $checkId,
-	 * and the request is gated by the filter check feature instead of the last run values one.
+	 * and the request needs only the right to edit the template instead of the last run values feature.
 	 *
 	 * @param list<string> $fields
 	 * @return array{values: array<string, array>|\stdClass}|null
@@ -315,7 +321,7 @@ class Diagram extends JsonController
 	{
 		$isCheck = $source === 'check';
 		$userId = $isCheck
-			? $this->authorizeNodeFilterCheck($templateId)
+			? $this->authorizeTemplateEdit($templateId)
 			: $this->authorizeLastRunValuesReading($templateId)
 		;
 		if ($userId === null)
@@ -358,7 +364,7 @@ class Diagram extends JsonController
 		?string $definitionId = null,
 	): ?array
 	{
-		$userId = $this->authorizeNodeFilterCheck($templateId);
+		$userId = $this->authorizeTemplateEdit($templateId);
 		if ($userId === null)
 		{
 			return null;
@@ -440,7 +446,7 @@ class Diagram extends JsonController
 		$snapshot = $response->getTemplateData();
 		[$blocks, $connections, $templateBlocks] = (new TemplateToNodes(
 			$snapshot['TEMPLATE'] ?? [],
-			Feature::instance()->areComplexNodeConnectionsAvailable(),
+			true,
 			purpose: 'readonlyProjection',
 			// A version is named by its own snapshot: the live row may have moved on since it was published.
 			baseContentBlockContext: $this->readableExpressionContextFactory()->createForAuthorizedSchema(
@@ -472,9 +478,12 @@ class Diagram extends JsonController
 
 	public function getVersionDifferencesAction(int $templateId, int $versionId): ?array
 	{
-		if (!method_exists(Api\Service\WorkflowTemplateHistoryService::class, 'getVersionDifferences'))
+		if (!method_exists(
+			Api\Response\WorkflowTemplateHistoryService\GetVersionDifferencesResponse::class,
+			'getTemplateDifferences',
+		))
 		{
-			return ['differences' => []];
+			return ['differences' => [], 'templateDifferences' => []];
 		}
 
 		$response = (new Api\Service\WorkflowTemplateHistoryService())->getVersionDifferences(
@@ -492,11 +501,11 @@ class Diagram extends JsonController
 			return null;
 		}
 
+		$toArray = static fn(TemplateChangeEntry $entry): array => $entry->toArray();
+
 		return [
-			'differences' => array_map(
-				static fn(TemplateChangeEntry $entry): array => $entry->toArray(),
-				$response->getDifferences(),
-			),
+			'differences' => array_map($toArray, $response->getDifferences()),
+			'templateDifferences' => array_map($toArray, $response->getTemplateDifferences()),
 		];
 	}
 
@@ -528,9 +537,7 @@ class Diagram extends JsonController
 
 		return [
 			'draftId' => $response->getDraftId(),
-			'draftRevision' => Feature::instance()->isTemplateEditLockAvailable()
-				? $response->getDraftRevision()
-				: 0,
+			'draftRevision' => $response->getDraftRevision(),
 		];
 	}
 
@@ -558,9 +565,7 @@ class Diagram extends JsonController
 
 		return [
 			'draftId' => $response->getDraftId(),
-			'draftRevision' => Feature::instance()->isTemplateEditLockAvailable()
-				? $response->getDraftRevision()
-				: 0,
+			'draftRevision' => $response->getDraftRevision(),
 		];
 	}
 
@@ -745,7 +750,13 @@ class Diagram extends JsonController
 		// version stays as it is, and the pilot version is stored beside it.
 		if ($diagramData['publishMode'] === self::PUBLISH_MODE_USER)
 		{
-			return $this->publishPilot($templateId, $diagramData, $user);
+			return $this->publishPilot(
+				$templateId,
+				$diagramData,
+				$user,
+				// ACTIVE comes with the row the publication has already read.
+				isUnpublished: $tpl !== null && $tpl->getActive() === false,
+			);
 		}
 
 		// The mode that stops the outdated processes publishes the canvas by one path, and its branch stands
@@ -787,13 +798,14 @@ class Diagram extends JsonController
 			return ['required' => [self::CONFIRMATION_PILOT_STOP]];
 		}
 
-		[$published] = $this->saveTemplate(
+		[$published, $writeResponse] = $this->saveTemplate(
 			$templateId,
 			$this->normalizeSetupConstantsInFields($diagramData['fields']),
 			$user,
 			$diagramData['draftId'],
 			$diagramData['draftRevision'],
 			publicationIntent: TemplatePublicationIntent::editor(TemplatePublicationMode::Regular),
+			activate: $templateId > 0,
 		);
 
 		if ($published === null)
@@ -801,6 +813,7 @@ class Diagram extends JsonController
 			return null;
 		}
 
+		$published = self::withActivation($published, $writeResponse);
 		$published['pilot'] = null;
 
 		return $published;
@@ -868,6 +881,87 @@ class Diagram extends JsonController
 		}
 
 		return ['templateId' => $templateId];
+	}
+
+	/**
+	 * Takes the template off publication: it stops being put to work, while its draft, its publication for chosen
+	 * employees and the lease of the editor stay as they are. A tab that takes off a template already taken off
+	 * gets the same answer: the state it asked for is the state of the template.
+	 *
+	 * @return array{templateId: int, isUnpublished: true}|null
+	 */
+	public function unpublishAction(int $templateId): ?array
+	{
+		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
+		$userId = (int)$user->getId();
+		$tpl = $templateId > 0
+			? $this->getTpl($templateId, ['ID', 'TYPE', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+			: null
+		;
+		if ($tpl === null)
+		{
+			// Same anti-oracle guard as publicateAction: a missing record is not revealed to a non-admin.
+			$this->addError($user->isAdmin()
+				? ErrorMessage::TEMPLATE_NOT_FOUND->getCodedError(['#ID#' => $templateId])
+				: ErrorMessage::ACCESS_DENIED->getCodedError());
+
+			return null;
+		}
+
+		// The right goes before the type, as on every other write of the controller: a template the user may not
+		// touch answers with a uniform ACCESS_DENIED and does not reveal its type.
+		if (!$this->accessService()->canPublish($templateId, $userId, $tpl->getDocumentComplexType()))
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+			return null;
+		}
+
+		if ($tpl->getType() !== Api\Enum\Template\WorkflowTemplateType::Nodes->value)
+		{
+			$this->addError(new Error(Loc::getMessage('BIZPROCDESIGNER_CONTROLLER_DIAGRAM_ERROR_TEMPLATE_TYPE')));
+
+			return null;
+		}
+
+		if (!$this->acquireTemplateLease($templateId, $userId))
+		{
+			return null;
+		}
+
+		try
+		{
+			$result = (new SetTemplateActiveCommand($templateId, false, $userId))->run();
+		}
+		catch (CommandException $exception)
+		{
+			// Only a row deleted between the checks above and the write locks the editor as a deleted template;
+			// any other failure (a lock wait, a deadlock, a sync of the triggers) is written down and answered
+			// with an error the editor leaves to the person.
+			if ($exception->getPrevious() instanceof PersistenceException)
+			{
+				$this->addError(ErrorMessage::TEMPLATE_NOT_FOUND->getCodedError(['#ID#' => $templateId]));
+
+				return null;
+			}
+
+			Application::getInstance()->getExceptionHandler()->writeToLog(
+				$exception,
+				ExceptionHandlerLog::CAUGHT_EXCEPTION,
+			);
+			$this->addError(ErrorMessage::UNKNOWN_ERROR->getCodedError());
+
+			return null;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return ['templateId' => $templateId, 'isUnpublished' => true];
 	}
 
 	public function requestPublicationAction(int $templateId, int $recipientId, string $comment = ''): ?array
@@ -1041,6 +1135,11 @@ class Diagram extends JsonController
 			return null;
 		}
 
+		if ($writeResponse !== null)
+		{
+			$published = self::withActivation($published, $writeResponse);
+		}
+
 		if ($publishedTemplateId <= 0 || $terminationBoundary === null)
 		{
 			return $published;
@@ -1161,6 +1260,7 @@ class Diagram extends JsonController
 			draftRevision: isset($diagramData['draftRevision']) ? (int)$diagramData['draftRevision'] : null,
 			inOuterTransaction: true,
 			publicationIntent: TemplatePublicationIntent::editor(TemplatePublicationMode::WithStop),
+			activate: $templateId > 0,
 		);
 	}
 
@@ -1433,6 +1533,8 @@ class Diagram extends JsonController
 		}
 
 		$answer = [];
+		$prevState = [];
+		$nextState = [];
 		if ($data)
 		{
 			$prevState = array_intersect_key($currentValues, $data);
@@ -1457,6 +1559,18 @@ class Diagram extends JsonController
 				return null;
 			}
 
+			$answer = $result->getData();
+		}
+
+		$trackingResult = $isTrackingChanged ? (new SetTemplateTrackingCommand($templateId, $trackOn))->run() : null;
+		if ($trackingResult?->isSuccess())
+		{
+			$prevState['TRACK_ON'] = $trackOn ? 'N' : 'Y';
+			$nextState['TRACK_ON'] = $trackOn ? 'Y' : 'N';
+		}
+
+		if ($prevState)
+		{
 			(new Api\Service\WorkflowTemplateHistoryService())->recordChange(
 				new Api\Request\WorkflowTemplateHistoryService\RecordChangeRequest(
 					templateId: $templateId,
@@ -1469,19 +1583,13 @@ class Diagram extends JsonController
 					isTemplateJournaled: $isNodesTemplate,
 				),
 			);
-
-			$answer = $result->getData();
 		}
 
-		if ($isTrackingChanged)
+		if ($trackingResult !== null && !$trackingResult->isSuccess())
 		{
-			$trackingResult = (new SetTemplateTrackingCommand($templateId, $trackOn))->run();
-			if (!$trackingResult->isSuccess())
-			{
-				$this->addErrors($trackingResult->getErrors());
+			$this->addErrors($trackingResult->getErrors());
 
-				return null;
-			}
+			return null;
 		}
 
 		if (!$data)
@@ -1547,16 +1655,6 @@ class Diagram extends JsonController
 			return null;
 		}
 
-		if (!Feature::instance()->isTemplateEditLockAvailable())
-		{
-			// An empty lease would be taken for its own by the session that asked. The feature can only be
-			// switched off between the load of the page and the first write, and the refusal keeps that write
-			// going: the client closes nothing on a code that names no owner.
-			$this->addError(ErrorMessage::FEATURE_DISABLED->getCodedError());
-
-			return null;
-		}
-
 		$userId = (int)$authorized['user']->getId();
 
 		if (!$this->acquireTemplateLease($templateId, $userId))
@@ -1577,11 +1675,6 @@ class Diagram extends JsonController
 		if ($authorized === null)
 		{
 			return null;
-		}
-
-		if (!Feature::instance()->isTemplateEditLockAvailable())
-		{
-			return ['released' => false];
 		}
 
 		$user = $authorized['user'];
@@ -1757,11 +1850,30 @@ class Diagram extends JsonController
 	 *
 	 * @param array{fields: array, audience: string[], confirmations: string[]} $diagramData
 	 */
-	private function publishPilot(int $templateId, array $diagramData, \CBPWorkflowTemplateUser $user): ?array
+	private function publishPilot(
+		int $templateId,
+		array $diagramData,
+		\CBPWorkflowTemplateUser $user,
+		bool $isUnpublished,
+	): ?array
 	{
 		if (!Feature::instance()->isPilotPublicationAvailable())
 		{
 			$this->addError(ErrorMessage::FEATURE_DISABLED->getCodedError());
+
+			return null;
+		}
+
+		// A template taken off publication goes back to work by the publication for everyone only: a publication
+		// for chosen employees would put a scheme to work for them while the template itself stays off.
+		if ($isUnpublished)
+		{
+			$this->addError(
+				new Error(
+					Loc::getMessage('BIZPROCDESIGNER_CONTROLLER_DIAGRAM_TEMPLATE_UNPUBLISHED'),
+					self::ERROR_TEMPLATE_UNPUBLISHED,
+				),
+			);
 
 			return null;
 		}
@@ -2479,10 +2591,7 @@ class Diagram extends JsonController
 		if ($draftRow)
 		{
 			$draftId = (int)$draftRow['ID'];
-			if (Feature::instance()->isTemplateEditLockAvailable())
-			{
-				$draftRevision = (int)$draftRow['REVISION'];
-			}
+			$draftRevision = (int)$draftRow['REVISION'];
 			// CREATED is rewritten on every draft update, so it is the last draft save time.
 			$draftSavedAt = $draftRow['CREATED']?->getTimestamp();
 		}
@@ -2498,10 +2607,9 @@ class Diagram extends JsonController
 		$tplData = $snapshot->getTemplate();
 		$trackOn = (int)\Bitrix\Main\Config\Option::get('bizproc', 'tpl_track_on_' . $id, 0);
 
-		$complexNodeConnectionsAvailable = Feature::instance()->areComplexNodeConnectionsAvailable();
 		[$blocks, $connections, $templateBlocks] = (new TemplateToNodes(
 			$tplData,
-			$complexNodeConnectionsAvailable,
+			true,
 			purpose: 'readonlyProjection',
 			baseContentBlockContext: $this->readableExpressionContextFactory()->createForAuthorizedSchema(
 				$snapshot->toLegacyFields(),
@@ -2510,7 +2618,7 @@ class Diagram extends JsonController
 		))->convert();
 		[$publishedBlocks, $publishedConnection] = (new TemplateToNodes(
 			$tpl->getTemplate(),
-			$complexNodeConnectionsAvailable,
+			true,
 			purpose: 'readonlyProjection',
 			// The layer of comparison is named by the published scheme, declarations included.
 			baseContentBlockContext: $this->readableExpressionContextFactory()
@@ -2529,10 +2637,20 @@ class Diagram extends JsonController
 
 		$canPublish = $this->accessService()->canPublish($tpl->getId(), $user->getId(), $documentType);
 
+		// A template created by this very request has never been published, so it is neither taken off nor can be.
+		// ACTIVE comes with the row read above.
+		$activityProvider = new TemplateActivityProvider();
+		$isUnpublished = $id > 0 && $tpl->getActive() === false;
+		// Whether the template is a managed copy of an AI agent is told to a publisher only: without the right
+		// to publish there is nothing to take off anyway.
+		$canUnpublish = $id > 0 && $canPublish && !$activityProvider->isActivityManaged($templateId);
+
 		return [
 			'template' => $templateMeta,
 			'templateId' => $tpl->getId(),
 			'canPublish' => $canPublish,
+			'isUnpublished' => $isUnpublished,
+			'canUnpublish' => $canUnpublish,
 			'templateTracking' => self::templateTrackingState($templateId),
 			'journalUrl' => (new TemplateJournalProvider())->getEntryUrl($templateId),
 			'draftId' => $draftId,
@@ -2875,16 +2993,11 @@ class Diagram extends JsonController
 	}
 
 	/**
-	 * The owner of the lease as the service knows it. A switched off feature has no owner to tell about, and
-	 * neither has an unavailable storage: the reading side of the lease never closes what it is part of.
+	 * The owner of the lease as the service knows it. An unavailable storage has no owner to tell about: the
+	 * reading side of the lease never closes what it is part of.
 	 */
 	private function readLeaseOwner(int $templateId, int $userId): ?LockOwnerDto
 	{
-		if (!Feature::instance()->isTemplateEditLockAvailable())
-		{
-			return null;
-		}
-
 		return $this->lockService()
 			->getLock(new Api\Request\WorkflowTemplateLockService\GetLockRequest($templateId, $userId))
 			->getLock()
@@ -2926,11 +3039,6 @@ class Diagram extends JsonController
 		?int $draftRevision = null,
 	): bool
 	{
-		if (!Feature::instance()->isTemplateEditLockAvailable())
-		{
-			return true;
-		}
-
 		$response = $this->lockService()->acquireOrRenew(
 			new Api\Request\WorkflowTemplateLockService\AcquireLockRequest($templateId, $userId),
 		);
@@ -3183,18 +3291,6 @@ class Diagram extends JsonController
 		return $this->authorizeTemplateEdit($templateId);
 	}
 
-	private function authorizeNodeFilterCheck(int $templateId): ?int
-	{
-		if (!Feature::instance()->isNodeFilterCheckAvailable())
-		{
-			$this->addError(ErrorMessage::FEATURE_DISABLED->getCodedError());
-
-			return null;
-		}
-
-		return $this->authorizeTemplateEdit($templateId);
-	}
-
 	/**
 	 * @return int|null Id of the user allowed to edit the template, null once the coded refusal is registered
 	 */
@@ -3250,6 +3346,7 @@ class Diagram extends JsonController
 		?int $draftRevision = null,
 		bool $inOuterTransaction = false,
 		?TemplatePublicationIntent $publicationIntent = null,
+		bool $activate = false,
 	): array
 	{
 		$templateService = new Api\Service\WorkflowTemplateService();
@@ -3261,8 +3358,10 @@ class Diagram extends JsonController
 			checkAccess: false,
 			draftId: $draftId,
 			draftRevision: $draftRevision,
-			useEditConflictGuard: Feature::instance()->isTemplateEditLockAvailable(),
+			useEditConflictGuard: true,
 			publicationIntent: $publicationIntent,
+			attribution: TemplateChangeAttribution::forUser((int)$user->getId(), TemplateChangeRequestSource::Editor),
+			activate: $activate,
 		);
 		$result = $inOuterTransaction
 			? $templateService->saveTemplateInOuterTransaction($request)
@@ -3275,6 +3374,32 @@ class Diagram extends JsonController
 		}
 
 		return [$result->getData(), $result];
+	}
+
+	/**
+	 * The answer of a publication for everyone tells whether the template is put to work after it, and why not:
+	 * a copy of an AI agent whose activity belongs to its own flow stays off. A template the write created, or
+	 * a write that went wrong, is not reported as taken off.
+	 *
+	 * It tells whether the template can be taken off as well: a template the editor opened before its first
+	 * save was answered as one that cannot, and only the publication that saves it changes that. The publisher
+	 * has just passed the check of the right to publish, so the managed copy of an AI agent is the only refusal.
+	 */
+	private static function withActivation(
+		array $published,
+		Api\Response\WorkflowTemplateService\SaveTemplateResponse $writeResponse,
+	): array
+	{
+		$isSaved = $writeResponse->isSuccess();
+		$published['isUnpublished'] = $isSaved && $writeResponse->isActive() === false;
+		$published['activationBlock'] = $isSaved ? $writeResponse->getActivationBlock()?->value : null;
+		$templateId = (int)($published['templateId'] ?? 0);
+		$published['canUnpublish'] = $isSaved
+			&& $templateId > 0
+			&& !(new TemplateActivityProvider())->isActivityManaged($templateId)
+		;
+
+		return $published;
 	}
 
 	protected function isPortalAdmin(int $userId): bool
@@ -3301,7 +3426,7 @@ class Diagram extends JsonController
 			draftId: $draftId,
 			revision: $draftRevision,
 			attribution: $attribution,
-			useEditConflictGuard: Feature::instance()->isTemplateEditLockAvailable(),
+			useEditConflictGuard: true,
 		);
 
 		$templateService = new Api\Service\WorkflowTemplateService();

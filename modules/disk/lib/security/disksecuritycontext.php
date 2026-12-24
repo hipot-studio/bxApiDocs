@@ -935,6 +935,17 @@ class DiskSecurityContext extends SecurityContext
 	}
 
 	/**
+	 * Managing the history of a file goes beyond editing its content: the level of the unified link by default
+	 * does not allow it, as it does not allow a structural change.
+	 * @param $objectId
+	 * @return bool
+	 */
+	public function canManageVersions($objectId)
+	{
+		return $this->canDoOperation($objectId, RightsManager::OP_EDIT, isStructural: true);
+	}
+
+	/**
 	 * @param $objectId
 	 * @return bool
 	 */

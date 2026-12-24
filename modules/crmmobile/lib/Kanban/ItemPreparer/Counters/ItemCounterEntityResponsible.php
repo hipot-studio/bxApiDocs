@@ -60,7 +60,7 @@ class ItemCounterEntityResponsible implements ItemCounters
 	/**
 	 * @return string[]|null
 	 */
-	public function getIndicator($activityCounterTotal, array $item, int $userId): ?array
+	public function getIndicator(mixed $activityCounterTotal, array $item, int $userId): ?array
 	{
 		$indicator = null;
 		if (!$activityCounterTotal && !empty($item['activityProgress']))

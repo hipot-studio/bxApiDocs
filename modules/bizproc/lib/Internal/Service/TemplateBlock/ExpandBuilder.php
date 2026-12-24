@@ -8,7 +8,9 @@ use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
 use Bitrix\Bizproc\Public\Service\Template\ExpressionReferenceScanner;
 use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockInputService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockOutputService;
 use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockValueService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockUsageValueService;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Fragment\ReferenceRewriter;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
@@ -57,25 +59,34 @@ final class ExpandBuilder
 			|| count(array_unique($names)) !== count($names));
 
 		$contract = $definition['contract'];
-		$values = $usage['activity']['Properties']['InputValues'] ?? [];
-		if (!is_array($values))
+		$properties = $usage['activity']['Properties'];
+		$shape = TemplateBlockUsageValueService::validate($properties, $contract);
+		if (!$shape->isSuccess())
 		{
-			throw new ArgumentException('Template block input values must be an array', 'InputValues');
+			$error = $shape->getErrors()[0];
+			throw $this->inputIssue(['code' => $error->getCode(), 'message' => $error->getMessage(),
+				'definitionId' => $definition['id'], 'usageId' => $usageId] + $error->getCustomData());
 		}
+		$values = $properties['InputValues'] ?? [];
 		$links = array_map(static fn(array $connection): array => [
 			$connection['sourceBlockId'] . ':' . $connection['sourcePortId'],
 			$connection['targetBlockId'] . ':' . $connection['targetPortId'],
 		], $connections);
 		$connected = TemplateBlockInputService::connectedPorts($links, $usageId);
 		$reachability = [];
-		if ($contract['ControlInputs'] !== [])
+		$outputEntries = [];
+		$explicitOutputs = array_filter($contract['ControlOutputs'],
+			static fn(array $port): bool => array_key_exists('Outputs', $port)) !== [];
+		if ($contract['ControlInputs'] !== [] || $explicitOutputs)
 		{
 			$native = (new NodesToTemplate($inner, $definition['connections']))->convert()[0];
-			$analysis = (new InputAvailabilityAnalyzer())->analyze([
+			$nativeDefinition = [
 				'Id' => $definition['id'], 'Title' => $definition['title'] ?? '',
 				'Children' => $native['Children'], 'Links' => $native['Properties']['Links'], 'Contract' => $contract,
-			]);
+			];
+			$analysis = (new InputAvailabilityAnalyzer())->analyze($nativeDefinition);
 			$reachability = $analysis->getData()['reachability'];
+			$outputEntries = $analysis->getData()['outputEntries'];
 			if (!$analysis->isSuccess())
 			{
 				throw $this->inputIssue($analysis->getData()['issues'][0] + ['usageId' => $usageId]);
@@ -94,13 +105,20 @@ final class ExpandBuilder
 		$valueService ??= new TemplateBlockValueService();
 		foreach ($connected as $portId)
 		{
+			$portInputs = TemplateBlockUsageValueService::forPort($properties, $portId);
 			$portDescriptors[$portId] = TemplateBlockInputService::forPort($contract, $portId);
 			foreach ($portDescriptors[$portId] as $id => $descriptor)
 			{
-				$resolved = $valueService->resolve($descriptor, $values, $id);
+				$resolved = $valueService->resolve($descriptor, $portInputs, $id);
 				if (!$resolved->isSuccess())
 				{
-					throw new ArgumentException(implode('; ', $resolved->getErrorMessages()), 'InputValues');
+					$error = $resolved->getErrors()[0];
+					throw $this->inputIssue([
+						'code' => $error->getCode(), 'message' => $error->getMessage(),
+						'definitionId' => $definition['id'], 'usageId' => $usageId,
+						'parameter' => TemplateBlockUsageValueService::parameter($properties, $portId, $id),
+						'portId' => $portId, 'fieldId' => $id,
+					] + (array)$error->getCustomData());
 				}
 				$portValues[$portId][$id] = $resolved->getData()['value'];
 			}
@@ -135,31 +153,53 @@ final class ExpandBuilder
 		}
 		unset($block);
 
-		$outputs = [];
-		foreach ($contract['Outputs'] as $id => $descriptor)
+		if ($explicitOutputs)
 		{
-			$references = (new DependencyCollector())->collectInputReferences([
-				['Name' => '', 'Properties' => ['Source' => $descriptor['Source']]],
-			]);
-			foreach ($references as &$reference)
+			$template = [['Name' => 'Template', 'Type' => 'NodeWorkflowActivity', 'Properties' => [
+				'TemplateBlocks' => [$definition['id'] => $nativeDefinition], 'Links' => $links,
+			], 'Children' => array_column($blocks, 'activity')]];
+			$availability = TemplateBlockOutputService::validateAvailability($template);
+			foreach ($availability->getData()['issues'] as $issue)
 			{
-				$reference['parameter'] = 'Outputs.' . $id . '.Source';
+				if ($issue['usageId'] === $usageId)
+				{
+					throw $this->inputIssue($issue);
+				}
 			}
-			unset($reference);
-			$inputs = $this->consumerInputs($contract, $values, $portValues, $connected, $references,
-				$definition['id'], $usageId, $declaredPorts, $valueService, $literalValueService, $portDescriptors);
-			$source = $this->rewriteValue($descriptor['Source'], TemplateBlockDefinition::INPUT_OBJECT, $inputs);
-			$source = (new ReferenceRewriter())->rewriteTemplateBlock([
-				['Name' => '', 'Properties' => ['Source' => $source]],
-			], [], $names)['nodes'][0]['Properties']['Source'];
-			$outputs[$usageId . ':' . $id] = $source;
+			$outputs = $this->consumerOutputs($blocks, $contract, $values, $portValues, $connected,
+				$outputEntries, $availability->getData()['reachability'][$usageId], $names,
+				$definition['id'], $usageId, $valueService, $literalValueService, $portDescriptors);
+		}
+		else
+		{
+			$outputs = [];
+			foreach ($contract['Outputs'] as $id => $descriptor)
+			{
+				$references = (new DependencyCollector())->collectInputReferences([
+					['Name' => '', 'Properties' => ['Source' => $descriptor['Source']]],
+				]);
+				foreach ($references as &$reference)
+				{
+					$reference['parameter'] = 'Outputs.' . $id . '.Source';
+				}
+				unset($reference);
+				$inputs = $this->consumerInputs($contract, $values, $portValues, $connected, $references,
+					$definition['id'], $usageId, $declaredPorts, $valueService, $literalValueService, $portDescriptors);
+				$source = $this->rewriteValue($descriptor['Source'], TemplateBlockDefinition::INPUT_OBJECT, $inputs);
+				$source = (new ReferenceRewriter())->rewriteTemplateBlock([
+					['Name' => '', 'Properties' => ['Source' => $source]],
+				], [], $names)['nodes'][0]['Properties']['Source'];
+				$outputs[$usageId . ':' . $id] = $source;
+			}
 		}
 		$remaining = [];
 		foreach ($blocks as $block)
 		{
 			if ($block['id'] !== $usageId)
 			{
-				$block['activity'] = $this->rewriteActivity($block['activity'], $usageId, $outputs);
+				$block['activity'] = $explicitOutputs
+					? $this->rewriteOutputActivities($block['activity'], $usageId, $outputs)
+					: $this->rewriteActivity($block['activity'], $usageId, $outputs);
 				$remaining[] = $block;
 			}
 		}
@@ -210,6 +250,88 @@ final class ExpandBuilder
 		}
 
 		return ['blocks' => array_merge($remaining, $inner), 'connections' => $expandedConnections];
+	}
+
+	private function consumerOutputs(
+		array $blocks,
+		array $contract,
+		array $values,
+		array $portValues,
+		array $connected,
+		array $outputEntries,
+		array $reachability,
+		array $names,
+		string $definitionId,
+		string $usageId,
+		TemplateBlockValueService $valueService,
+		TemplateBlockValueService $literalValueService,
+		array &$portDescriptors,
+	): array
+	{
+		$outputs = [];
+		$descriptors = [];
+		$sources = [];
+		$collector = new DependencyCollector();
+		$ports = array_column($contract['ControlOutputs'], null, 'Id');
+		foreach ($collector->collectObjectReferences(array_column($blocks, 'activity'), $usageId) as $reference)
+		{
+			$field = SourceType::getObjectSourceType($usageId, $reference['fieldId'])[2];
+			$id = explode('.', $field, 2)[0];
+			$consumer = $reference['activityName'];
+			$key = $usageId . ':' . $id;
+			$first = true;
+			foreach ($reachability[$consumer] ?? [] as $portId)
+			{
+				$descriptors[$portId] ??= TemplateBlockOutputService::forPort($contract, $portId);
+				if (!array_key_exists($id, $sources[$portId] ?? []))
+				{
+					$source = $descriptors[$portId][$id]['Source'];
+					$references = $collector->collectInputReferences([['Name' => $consumer,
+						'Properties' => ['Source' => $source]]]);
+					foreach ($references as &$inputReference)
+					{
+						$inputReference['parameter'] = (array_key_exists('Outputs', $ports[$portId])
+							? 'ControlOutputs.' . $portId . '.' : '') . 'Outputs.' . $id . '.Source';
+					}
+					unset($inputReference);
+					$entries = array_key_exists('Outputs', $ports[$portId])
+						? $outputEntries[$portId] : array_column($contract['ControlInputs'], 'Id');
+					$inputs = $this->consumerInputs($contract, $values, $portValues,
+						array_values(array_intersect($connected, $entries)), $references, $definitionId, $usageId,
+						$entries, $valueService, $literalValueService, $portDescriptors);
+					$source = $this->rewriteValue($source, TemplateBlockDefinition::INPUT_OBJECT, $inputs);
+					$sources[$portId][$id] = (new ReferenceRewriter())->rewriteTemplateBlock([
+						['Name' => '', 'Properties' => ['Source' => $source]],
+					], [], $names)['nodes'][0]['Properties']['Source'];
+				}
+				$source = $sources[$portId][$id];
+				if (!$first && $outputs[$consumer][$key] !== $source)
+				{
+					throw $this->inputIssue(['code' => 'TemplateBlockOutputAmbiguous',
+						'message' => 'Template block output has different sources at this consumer',
+						'definitionId' => $definitionId, 'usageId' => $usageId, 'activityName' => $consumer,
+						'fieldId' => $id, 'portId' => $portId, 'parameter' => $reference['parameter']]);
+				}
+				$outputs[$consumer][$key] = $source;
+				$first = false;
+			}
+		}
+
+		return $outputs;
+	}
+
+	private function rewriteOutputActivities(array $activity, string $usageId, array $outputs): array
+	{
+		$children = $activity['Children'] ?? null;
+		unset($activity['Children']);
+		$activity = $this->rewriteActivity($activity, $usageId, $outputs[$activity['Name']] ?? []);
+		if ($children !== null)
+		{
+			$activity['Children'] = array_map(fn(array $child): array =>
+				$this->rewriteOutputActivities($child, $usageId, $outputs), $children);
+		}
+
+		return $activity;
 	}
 
 	private function consumerInputs(

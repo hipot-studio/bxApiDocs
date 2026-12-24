@@ -12,7 +12,7 @@ final class BatchRightsEventPolicy
 {
 	public static function supportsBatch(): bool
 	{
-		$counts = [];
+		$installed = [];
 		foreach (['OnRetrievingUserRights', 'OnPreloadUserRights'] as $event)
 		{
 			$handlers = EventManager::getInstance()->findEventHandlers('disk', $event);
@@ -27,10 +27,12 @@ final class BatchRightsEventPolicy
 					return false;
 				}
 			}
-			$counts[] = count($handlers);
+			// A repeated registration of the same handler (e.g. with and without a leading backslash)
+			// computes the same rights from the same event parameters, so only its presence matters.
+			$installed[] = $handlers !== [];
 		}
 
 		// This built-in pair applies the same collaber policy to single and batch rights.
-		return $counts[0] === $counts[1] && $counts[0] <= 1;
+		return $installed[0] === $installed[1];
 	}
 }

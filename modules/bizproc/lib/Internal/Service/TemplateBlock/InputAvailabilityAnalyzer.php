@@ -8,9 +8,13 @@ use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Service\Activity\ActivityLinkService;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockOutputService;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
+
+Loc::loadMessages(__FILE__);
 
 final class InputAvailabilityAnalyzer
 {
@@ -49,12 +53,19 @@ final class InputAvailabilityAnalyzer
 				$definition, $reference, $reachability[$reference['activityName']] ?? [], $inputs,
 			));
 		}
-		foreach ($contract['Outputs'] as $outputId => $descriptor)
+		$outputEntries = $this->outputEntries($contract, $reachability, array_keys($inputs));
+		foreach ($contract['ControlOutputs'] as $port)
 		{
-			foreach ($this->valueReferences($collector, $descriptor['Source'] ?? null, 'Outputs.' . $outputId . '.Source')
-				as $reference)
+			$explicit = array_key_exists('Outputs', $port);
+			$ports = $explicit ? $outputEntries[$port['Id']] : array_keys($inputs);
+			$prefix = $explicit ? 'ControlOutputs.' . $port['Id'] . '.' : '';
+			foreach (TemplateBlockOutputService::forPort($contract, $port['Id']) as $outputId => $descriptor)
 			{
-				array_push($issues, ...$this->referenceIssues($definition, $reference, array_keys($inputs), $inputs));
+				foreach ($this->valueReferences($collector, $descriptor['Source'] ?? null,
+					$prefix . 'Outputs.' . $outputId . '.Source') as $reference)
+				{
+					array_push($issues, ...$this->referenceIssues($definition, $reference, $ports, $inputs));
+				}
 			}
 		}
 		foreach ($this->defaults($contract) as $default)
@@ -76,7 +87,28 @@ final class InputAvailabilityAnalyzer
 			$result->addError(new Error($issue['message'], $issue['code'], $issue));
 		}
 
-		return $result->setData(['reachability' => $reachability, 'issues' => $issues]);
+		return $result->setData(['reachability' => $reachability, 'outputEntries' => $outputEntries, 'issues' => $issues]);
+	}
+
+	private function outputEntries(array $contract, array $reachability, array $inputPorts): array
+	{
+		$entries = [];
+		foreach ($contract['ControlOutputs'] as $port)
+		{
+			$leading = [];
+			foreach ($port['Sources'] as $endpoint)
+			{
+				[$name] = ActivityLinkService::parseLink($endpoint);
+				foreach ($reachability[$name] ?? [] as $inputPort)
+				{
+					$leading[$inputPort] = true;
+				}
+			}
+			$entries[$port['Id']] = array_values(array_filter($inputPorts,
+				static fn(string $inputPort): bool => isset($leading[$inputPort])));
+		}
+
+		return $entries;
 	}
 
 	private function referenceIssues(array $definition, array $reference, array $ports, array $inputs): array
@@ -186,7 +218,7 @@ final class InputAvailabilityAnalyzer
 	{
 		return [
 			'code' => 'TemplateBlockInputScope',
-			'message' => 'Template block input is not available in this entry scope',
+			'message' => Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_INPUT_SCOPE'),
 			'definitionId' => $definitionId,
 			'activityName' => $activityName,
 			'parameter' => $parameter,

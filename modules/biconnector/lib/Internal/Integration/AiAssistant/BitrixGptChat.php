@@ -2,9 +2,12 @@
 
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant;
 
+use Bitrix\AiAssistant\Service\GuardService;
 use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\Im\V2\Chat\CopilotChat;
 use Bitrix\Im\V2\Integration\AiAssistant\AiAssistantService;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Ui\Public\Services\Copilot\CopilotNameService;
 
@@ -19,12 +22,34 @@ final class BitrixGptChat
 
 	public static function isAvailableOnCurrentPage(): bool
 	{
-		return \CSite::InDir(self::DETAIL_PAGE_DIR) && self::isAvailable();
+		return \CSite::InDir(self::DETAIL_PAGE_DIR) && self::isChatAvailable();
 	}
 
 	public static function isAvailable(): bool
 	{
-		if (!Feature::isBitrixGptBiConstructorEnabled())
+		return Feature::isBitrixGptBiConstructorEnabled() && self::isAgentAvailable();
+	}
+
+	public static function isChatAvailable(): bool
+	{
+		if (!self::isAvailable() || !CopilotChat::isActive())
+		{
+			return false;
+		}
+
+		if (!method_exists(GuardService::class, 'canUseMarta'))
+		{
+			return true;
+		}
+
+		$guard = ServiceLocator::getInstance()->get(GuardService::class);
+
+		return $guard->canUseMarta((int)CurrentUser::get()->getId());
+	}
+
+	public static function isAgentAvailable(): bool
+	{
+		if (!Feature::isAiAvailable())
 		{
 			return false;
 		}

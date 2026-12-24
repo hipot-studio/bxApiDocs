@@ -11,6 +11,7 @@ use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstanceState;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentInstanceRepositoryInterface;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Security\Sign\Signer;
@@ -28,8 +29,10 @@ use Psr\Log\LoggerInterface;
  * without waiting, rereads the row and only then takes the record over. A busy record therefore costs the
  * pass nothing and is left to the operation that holds the lock.
  *
- * One instance of the agent runs under a stable name every {@see self::PERIOD_SECONDS} seconds, so neither
- * the installation nor an update creates a second schedule and no name of an agent is built at runtime.
+ * One instance of the agent runs under a stable name, so neither the installation nor an update creates a second
+ * schedule. It runs every {@see self::PERIOD_SECONDS} seconds while some record is due within the next hour and
+ * every {@see self::IDLE_PERIOD_SECONDS} seconds otherwise; {@see self::wakeUp()} brings a distant run closer
+ * when a record enters one of the states the agent takes over.
  *
  * The pass is an internal system context: it depends neither on the existence nor on the activity of the
  * stored USER_ID, and it reads neither $USER nor CurrentUser.
@@ -44,6 +47,13 @@ final class ManagedSystemAiAgentCleanupAgent
 	 * Interval of the schedule, mirrored by install/migrations/agents.php and by the updater.
 	 */
 	public const PERIOD_SECONDS = 300;
+
+	/**
+	 * Interval after a run that found no record due within it.
+	 */
+	public const IDLE_PERIOD_SECONDS = 3600;
+
+	private const MODULE_ID = 'bizproc';
 
 	/**
 	 * Records one run reads at most; the pass deadline may leave a part of them for the next run.
@@ -104,6 +114,8 @@ final class ManagedSystemAiAgentCleanupAgent
 
 	private bool $loggerResolved = false;
 
+	private ?int $nextPeriodSeconds = null;
+
 	/**
 	 * The agent is an entry point of the platform and is constructed without arguments there, so every
 	 * dependency has a default that resolves itself lazily. The removal is taken as a callable and not as the
@@ -156,7 +168,21 @@ final class ManagedSystemAiAgentCleanupAgent
 	{
 		try
 		{
-			(new self())->run();
+			$agent = new self();
+			$agent->run();
+
+			$period = $agent->getNextPeriodSeconds();
+			if ($period !== null)
+			{
+				global $pPERIOD;
+				$pPERIOD = $period;
+			}
+
+			if ($period === self::IDLE_PERIOD_SECONDS)
+			{
+				// The platform writes the next run after this method returns and runs a job added here after it.
+				Application::getInstance()->addBackgroundJob([$agent, 'wakeUpIfDue']);
+			}
 		}
 		catch (\Throwable)
 		{
@@ -173,6 +199,8 @@ final class ManagedSystemAiAgentCleanupAgent
 	 */
 	public function run(): int
 	{
+		$this->nextPeriodSeconds = null;
+
 		if ($this->instanceRepository === null)
 		{
 			return 0;
@@ -193,6 +221,8 @@ final class ManagedSystemAiAgentCleanupAgent
 			return 0;
 		}
 
+		$this->nextPeriodSeconds = $instances === [] ? $this->resolveIdlePeriod() : self::PERIOD_SECONDS;
+
 		$processed = 0;
 		foreach ($instances as $instance)
 		{
@@ -206,6 +236,79 @@ final class ManagedSystemAiAgentCleanupAgent
 		}
 
 		return $processed;
+	}
+
+	/**
+	 * Interval the last run of {@see self::run()} decided on, or null when it decided nothing and the schedule
+	 * keeps its own interval.
+	 */
+	public function getNextPeriodSeconds(): ?int
+	{
+		return $this->nextPeriodSeconds;
+	}
+
+	/**
+	 * Repeats the look ahead of an idle run once the platform has written the next run, and brings that run closer
+	 * when a record became due in between: the wake-up of such a record found the run due and moved nothing.
+	 */
+	public function wakeUpIfDue(): void
+	{
+		if ($this->resolveIdlePeriod() === self::PERIOD_SECONDS)
+		{
+			self::wakeUp();
+		}
+	}
+
+	/**
+	 * Brings the next run of the agent within {@see self::PERIOD_SECONDS} seconds; an earlier run is kept and a
+	 * missing agent is not created. A failure is swallowed, so the calling operation is never broken.
+	 */
+	public static function wakeUp(): void
+	{
+		try
+		{
+			$row = \CAgent::GetList(
+				[],
+				['=NAME' => self::class . '::runAgent();', 'MODULE_ID' => self::MODULE_ID],
+			)->Fetch();
+			if (!is_array($row))
+			{
+				return;
+			}
+
+			// NEXT_EXEC is read and written in the site time, the same frame AddAgent of the migration uses
+			$soon = time() + \CTimeZone::GetOffset() + self::PERIOD_SECONDS;
+			if (\MakeTimeStamp($row['NEXT_EXEC']) > $soon)
+			{
+				\CAgent::Update((int)$row['ID'], ['NEXT_EXEC' => \ConvertTimeStamp($soon, 'FULL')]);
+			}
+		}
+		catch (\Throwable)
+		{
+			// The agent still runs by its own schedule.
+		}
+	}
+
+	/**
+	 * A record due within the idle interval - a retry of a cleanup or the watchdog of an enabling - keeps the
+	 * short interval, so it is not picked up up to an hour late.
+	 */
+	private function resolveIdlePeriod(): int
+	{
+		try
+		{
+			$soon = $this->instanceRepository->findDueByStates(
+				self::DUE_STATES,
+				DateTime::createFromTimestamp(time() + self::IDLE_PERIOD_SECONDS),
+				1,
+			);
+		}
+		catch (\Throwable)
+		{
+			return self::PERIOD_SECONDS;
+		}
+
+		return $soon === [] ? self::IDLE_PERIOD_SECONDS : self::PERIOD_SECONDS;
 	}
 
 	/**

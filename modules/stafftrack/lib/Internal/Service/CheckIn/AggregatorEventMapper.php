@@ -3,6 +3,7 @@
 namespace Bitrix\StaffTrack\Internal\Service\CheckIn;
 
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 
 /**
  * Rows of a day in the shape CheckInMarkerAggregator::buildMarkers() reads them by. Every reader of the
@@ -13,7 +14,7 @@ class AggregatorEventMapper
 {
 	/**
 	 * @param array<int, array> $rows raw and expanded aggregated rows of the day, in the order they are read
-	 * @return array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int}>
+	 * @return array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int, source: int, divergent: bool}>
 	 */
 	public static function fromRows(array $rows): array
 	{
@@ -30,6 +31,8 @@ class AggregatorEventMapper
 				'address' => (string)($row['ADDRESS'] ?? ''),
 				'timestamp' => $dateCreate instanceof DateTime ? $dateCreate->getTimestamp() : (int)$dateCreate,
 				'userTimezone' => (int)($row['USER_TIMEZONE'] ?? 0),
+				'source' => (int)($row['SOURCE'] ?? CheckInSource::MOBILE->value),
+				'divergent' => (int)($row['DIVERGENT'] ?? 0) === 1,
 			];
 		}
 

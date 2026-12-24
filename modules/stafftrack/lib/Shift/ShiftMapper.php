@@ -10,7 +10,9 @@ class ShiftMapper
 	{
 		$shift = (new Shift(false))
 			->setUserId($shiftDto->userId)
+			// @phpstan-ignore argument.type (the ORM takes null)
 			->setStatus($shiftDto->status)
+			// @phpstan-ignore argument.type (the ORM takes null)
 			->setLocation($shiftDto->location)
 		;
 

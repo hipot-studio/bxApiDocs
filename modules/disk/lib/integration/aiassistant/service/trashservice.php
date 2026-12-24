@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Integration\AiAssistant\Service;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\Disk\Internal\Service\Audit\AuditTrashcanEventProducer;
 use Bitrix\Disk\Internals\VolumeTable;
 use Bitrix\Disk\Storage;
 use Bitrix\Disk\Volume\Base;
@@ -20,7 +21,7 @@ final class TrashService
 	{
 		$this->workerStarter = $workerStarter !== null
 			? \Closure::fromCallable($workerStarter)
-			: static fn(array $params): bool => Cleaner::addWorker($params)
+			: Cleaner::addWorker(...)
 		;
 	}
 
@@ -67,7 +68,12 @@ final class TrashService
 		];
 		try
 		{
-			$scheduled = ($this->workerStarter)($params);
+			$scheduled = ($this->workerStarter)($params, static function (Task $task) use ($storage): void {
+				(new AuditTrashcanEventProducer())->publishEmptied(
+					$storage,
+					$task->getOwnerId(),
+				);
+			});
 		}
 		catch (\Throwable)
 		{

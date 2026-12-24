@@ -70,4 +70,10 @@ class TemplateDto extends Dto
 		. ' Comes only in the answer of adding a draft.'
 	)]
 	public DtoCollection $warnings;
+
+	#[Description(
+		'Why the publication did not put the template to work: launchPending | managedSystemAgent.'
+		. ' Comes only from template.publish.'
+	)]
+	public ?string $activationBlock;
 }

@@ -2,33 +2,21 @@
 
 namespace Bitrix\BizprocDesigner\Internal\Config;
 
-use Bitrix\Bizproc\Public\Feature\Node\PoolNodeFlag;
 use Bitrix\Bizproc\Public\Feature\Node\ProcessControlNodesFlag;
 use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
 use Bitrix\Bizproc\Internal\Service\ProcessData\ProcessDataFeature;
 use Bitrix\Bizproc\Public\Feature\DataView\DataViewFlag;
 use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
+use Bitrix\Bizproc\Public\Feature\Debugger\TestRunNodeModesFlag;
 use Bitrix\Bizproc\Public\Feature\Debugger\TestRunSideEffectsFlag;
-use Bitrix\Bizproc\Public\Feature\Workflow\RunDiagnosticsFlag;
 use Bitrix\Bizproc\Public\Provider\RunDiagnostics\RunDiagnosticsProvider;
 use Bitrix\Bizproc\Public\Service\AiAgent\RegionAvailabilityService;
 use Bitrix\Bizproc\Public\Service\LastValues\LastValuesService;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\PilotEditorStateService;
-use Bitrix\BizprocDesigner\Public\Feature\Ai\ExternalAiAgentFlag;
 use Bitrix\BizprocDesigner\Public\Feature\Editor\DebugBarFlag;
 use Bitrix\BizprocDesigner\Public\Feature\Editor\FieldsFrameworkFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Editor\FrameCollapseFlag;
 use Bitrix\BizprocDesigner\Public\Feature\Editor\RulesSummaryFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Editor\TemplateNotesFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Expression\ExpressionBuilderFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Node\ComplexNodeConnectionsFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Node\NodeFilterCheckFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Node\NodeFilterExternalSourcesFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Node\NodeFilterFlag;
 use Bitrix\BizprocDesigner\Public\Feature\Node\NodeLoopFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Node\StructurePositionTriggerFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Template\TemplateEditLockFlag;
-use Bitrix\BizprocDesigner\Public\Feature\Template\VersionHistoryUiFlag;
 use Bitrix\BizprocDesigner\Public\Features\ComponentLibrary;
 use Bitrix\Main;
 use Bitrix\Main\DI\Exception\CircularDependencyException;
@@ -48,7 +36,6 @@ class Feature
 	 * already carry such a node still load and run: only offering the node for a new placement is closed.
 	 */
 	private const ACTIVITY_CLASS_FLAGS = [
-		'StructurePositionChangedTrigger' => StructurePositionTriggerFlag::class,
 		'ProcessCompletedTrigger' => ProcessControlNodesFlag::class,
 		'ProcessErrorTrigger' => ProcessControlNodesFlag::class,
 		'ProcessStoppedTrigger' => ProcessControlNodesFlag::class,
@@ -58,16 +45,6 @@ class Feature
 		'ProcessRunTooLongTrigger' => ProcessControlNodesFlag::class,
 		'ProcessTaskUnansweredTrigger' => ProcessControlNodesFlag::class,
 	];
-
-	public function isExternalAiAgentAvailable(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(ExternalAiAgentFlag::class);
-	}
-
-	public function areComplexNodeConnectionsAvailable(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(ComplexNodeConnectionsFlag::class);
-	}
 
 	public function isDebugBarAvailable(): bool
 	{
@@ -88,49 +65,33 @@ class Feature
 		return $this->isTestRunAvailable() && Main\Config\Feature::isEnabled(TestRunSideEffectsFlag::class);
 	}
 
-	/**
-	 * The diagnostics of a production run has no flag of the editor: the journal it reads is written by bizproc
-	 * under the same flag, so both sides follow it.
-	 */
-	public function isRunDiagnosticsAvailable(): bool
+	public function isTestRunNodeModesAvailable(): bool
 	{
-		return $this->hasRunDiagnosticsProvider() && Main\Config\Feature::isEnabled(RunDiagnosticsFlag::class);
+		return $this->isTestRunSideEffectsAvailable() && Main\Config\Feature::isEnabled(TestRunNodeModesFlag::class);
 	}
 
 	/**
-	 * The two modules ship in separate updates. On a bizproc without the diagnostics the class of its flag is missing
-	 * too, and the feature manager reads a missing flag as enabled, so the presence of the provider is asked first.
+	 * The states of the nodes of the run of a debug session live in the debug bar and are read from the journal
+	 * of the debugger of bizproc, so they follow both switches of the debugger.
 	 */
-	protected function hasRunDiagnosticsProvider(): bool
+	public function isRunDiagnosticsAvailable(): bool
 	{
-		return Main\Loader::includeModule('bizproc')
-			&& class_exists(RunDiagnosticsFlag::class)
-			&& class_exists(RunDiagnosticsProvider::class)
+		return
+			$this->isDebugBarAvailable()
+			&& Main\Config\Feature::isEnabled(ProcessDebuggerFlag::class)
+			&& $this->hasRunDiagnosticsProvider()
 		;
 	}
 
 	/**
-	 * Closes only the history interface: capturing the versions themselves is governed by the bizproc feature
-	 * flag \Bitrix\Bizproc\Public\Feature\Template\TemplateVersionHistoryFlag and is switched on earlier.
+	 * The two modules ship in separate updates: a bizproc of an earlier update has no states of the nodes by
+	 * a debug session.
 	 */
-	public function isVersionHistoryAvailable(): bool
+	protected function hasRunDiagnosticsProvider(): bool
 	{
-		return \Bitrix\Main\Config\Feature::isEnabled(VersionHistoryUiFlag::class);
-	}
-
-	/**
-	 * Covers the editing lease and the draft conflict guard. The editor passes the state to bizproc in each
-	 * write request, so bizproc keeps no dependency on this module or its feature flag
-	 * \Bitrix\BizprocDesigner\Public\Feature\Template\TemplateEditLockFlag.
-	 */
-	public function isTemplateEditLockAvailable(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(TemplateEditLockFlag::class);
-	}
-
-	public function isNodeFilterAvailable(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(NodeFilterFlag::class);
+		return Main\Loader::includeModule('bizproc')
+			&& method_exists(RunDiagnosticsProvider::class, 'getSessionNodes')
+		;
 	}
 
 	public function isNodeLoopAvailable(): bool
@@ -138,24 +99,15 @@ class Feature
 		return \Bitrix\Main\Config\Feature::isEnabled(NodeLoopFlag::class);
 	}
 
-	public function isNodeFilterCheckAvailable(): bool
-	{
-		return $this->isNodeFilterAvailable() && Main\Config\Feature::isEnabled(NodeFilterCheckFlag::class);
-	}
-
-	public function areNodeFilterExternalSourcesAvailable(): bool
-	{
-		return Main\Config\Feature::isEnabled(NodeFilterExternalSourcesFlag::class);
-	}
-
 	/**
-	 * Closes the whole server surface of the note discussions, not only the controller: the hint of the
-	 * mentions answers an empty result while it is off, so a disabled feature is refused on the server
-	 * and not merely hidden in the interface.
+	 * The note discussions are always available. The method is kept for bizproc up to its current version,
+	 * which still asks it before answering the hint of the mentions.
+	 *
+	 * @deprecated Always true; kept for bizproc up to its current version.
 	 */
 	public function areTemplateNotesAvailable(): bool
 	{
-		return \Bitrix\Main\Config\Feature::isEnabled(TemplateNotesFlag::class);
+		return true;
 	}
 
 	/**
@@ -189,30 +141,11 @@ class Feature
 		return ProcessDataFeature::isEnabled();
 	}
 
-	/**
-	 * The node of the pool belongs to bizproc together with its activity, so the flag of that module is
-	 * asked instead of being repeated by an option of the editor.
-	 */
-	public function isPoolNodeAvailable(): bool
-	{
-		return Main\Config\Feature::isEnabled(PoolNodeFlag::class);
-	}
-
-	public function isStructurePositionTriggerAvailable(): bool
-	{
-		return Main\Config\Feature::isEnabled(StructurePositionTriggerFlag::class);
-	}
-
 	public function isActivityClassOffered(?string $activityClass): bool
 	{
 		$flag = self::ACTIVITY_CLASS_FLAGS[(string)$activityClass] ?? null;
 
 		return $flag === null || Main\Config\Feature::isEnabled($flag);
-	}
-
-	public function isExpressionBuilderAvailable(): bool
-	{
-		return \Bitrix\Main\Config\Feature::isEnabled(ExpressionBuilderFlag::class);
 	}
 
 	/**
@@ -229,29 +162,32 @@ class Feature
 		return \Bitrix\Main\Config\Feature::isEnabled(FieldsFrameworkFlag::class);
 	}
 
-	public function isFrameCollapseAvailable(): bool
-	{
-		return Main\Config\Feature::isEnabled(FrameCollapseFlag::class);
-	}
-
 	/**
-	 * The editor has no flag of its own here: showing the values of the last run makes sense only while
-	 * bizproc really captures them, so both sides follow the single feature flag of that module:
-	 * \Bitrix\Bizproc\Public\Feature\Template\LastValuesCaptureFlag.
+	 * Showing the values of the last run makes sense only while bizproc really captures them, so the editor
+	 * asks that module: a bizproc of an earlier update may still answer that it does not.
 	 */
 	public function isLastRunValuesAvailable(): bool
 	{
-		return Main\Loader::includeModule('bizproc') && (new LastValuesService())->isAvailable();
+		return Main\Loader::includeModule('bizproc') && $this->isLastRunValuesOfferedByBizproc();
+	}
+
+	protected function isLastRunValuesOfferedByBizproc(): bool
+	{
+		return (new LastValuesService())->isAvailable();
 	}
 
 	/**
-	 * The editor has no flag of its own here either: the choice of the audience may only be offered while
-	 * the module of the processes really accepts a pilot publication, so both sides follow the single
-	 * source of that feature flag instead of duplicating the state here.
+	 * The choice of the audience may only be offered while the module of the processes really accepts
+	 * a pilot publication, so the editor asks that module: a bizproc of an earlier update may still refuse it.
 	 */
 	public function isPilotPublicationAvailable(): bool
 	{
-		return Main\Loader::includeModule('bizproc') && (new PilotEditorStateService())->isFeatureEnabled();
+		return Main\Loader::includeModule('bizproc') && $this->isPilotPublicationAcceptedByBizproc();
+	}
+
+	protected function isPilotPublicationAcceptedByBizproc(): bool
+	{
+		return (new PilotEditorStateService())->isFeatureEnabled();
 	}
 
 	public function getAgentTokenTtl(): int
@@ -284,11 +220,6 @@ class Feature
 			$featureCodes[] = 'templateBlocks';
 		}
 
-		if ($this->areComplexNodeConnectionsAvailable())
-		{
-			$featureCodes[] = 'complexNodeConnections';
-		}
-
 		if ($this->isDebugBarAvailable())
 		{
 			$featureCodes[] = 'debugBar';
@@ -304,19 +235,14 @@ class Feature
 			$featureCodes[] = 'testRunSideEffects';
 		}
 
+		if ($this->isTestRunNodeModesAvailable())
+		{
+			$featureCodes[] = 'testRunNodeModes';
+		}
+
 		if ($this->areDataTablesAvailable())
 		{
 			$featureCodes[] = 'dataTables';
-		}
-
-		if ($this->isExternalAiAgentAvailable())
-		{
-			$featureCodes[] = 'externalAiAgent';
-		}
-
-		if ($this->isExpressionBuilderAvailable())
-		{
-			$featureCodes[] = 'expressionBuilder';
 		}
 
 		if ($this->isLastRunValuesAvailable())
@@ -324,39 +250,14 @@ class Feature
 			$featureCodes[] = 'lastRunValues';
 		}
 
-		if ($this->isVersionHistoryAvailable())
-		{
-			$featureCodes[] = 'versionHistory';
-		}
-
-		if ($this->isTemplateEditLockAvailable())
-		{
-			$featureCodes[] = 'templateEditLock';
-		}
-
 		if ($this->isPilotPublicationAvailable())
 		{
 			$featureCodes[] = 'pilotPublication';
 		}
 
-		if ($this->areTemplateNotesAvailable())
-		{
-			$featureCodes[] = 'templateNotes';
-		}
-
 		if ($this->isRulesSummaryAvailable())
 		{
 			$featureCodes[] = 'rulesSummary';
-		}
-
-		if ($this->isNodeFilterAvailable())
-		{
-			$featureCodes[] = 'nodeFilter';
-		}
-
-		if ($this->isNodeFilterCheckAvailable())
-		{
-			$featureCodes[] = 'nodeFilterCheck';
 		}
 
 		if ($this->isProcessDataAvailable())
@@ -369,22 +270,9 @@ class Feature
 			$featureCodes[] = 'componentLibrary';
 		}
 
-		// The editor gates nothing by this code: the pool leaves the palette on the server, through
-		// EXCLUDED of its activity. It is published as the one client-readable sign of the rollout,
-		// which is how the e2e of the catalog tells the state of the stand before it asserts anything.
-		if ($this->isPoolNodeAvailable())
-		{
-			$featureCodes[] = 'poolNode';
-		}
-
 		if ($this->isFieldsFrameworkAvailable())
 		{
 			$featureCodes[] = 'fieldsFramework';
-		}
-
-		if ($this->isFrameCollapseAvailable())
-		{
-			$featureCodes[] = 'frameCollapse';
 		}
 
 		if ($this->isRunDiagnosticsAvailable())
@@ -402,7 +290,7 @@ class Feature
 	{
 		$lockedCodes = [];
 
-		if ($this->isExternalAiAgentAvailable() && !$this->isExternalAiAgentUnlocked())
+		if (!$this->isExternalAiAgentUnlocked())
 		{
 			$lockedCodes[] = 'externalAiAgent';
 		}
@@ -411,17 +299,16 @@ class Feature
 	}
 
 	/**
-	 * The single server-side gate of the external AI agent feature: its feature flag is enabled AND
-	 * the feature is unlocked for the portal (AI tariff + region). The REST availability filter and the
-	 * agent-token issuance controller call it so a disabled feature is refused on the server, not merely
-	 * hidden in the UI.
+	 * The single server-side gate of the external AI agent feature: the feature is unlocked for the portal
+	 * (AI tariff + region). The REST availability filter and the agent-token issuance controller call it so
+	 * a locked feature is refused on the server, not merely hidden in the UI.
 	 *
 	 * @throws CircularDependencyException
 	 * @throws ObjectNotFoundException
 	 */
 	public function isExternalAiAgentAccessible(): bool
 	{
-		return $this->isExternalAiAgentAvailable() && $this->isExternalAiAgentUnlocked();
+		return $this->isExternalAiAgentUnlocked();
 	}
 
 	/**

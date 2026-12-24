@@ -119,6 +119,8 @@ enum GraphErrorCode: string
 	/** The outputs of an addressed block cannot be listed before the graph is saved, so nothing is claimed. */
 	case ExpressionOutputsUnknown = 'ExpressionOutputsUnknown';
 
+	case ExpressionOutputStale = 'ExpressionOutputStale';
+
 	/** An entry of a settings list is not the {name, value} pair it is read as - not an object, or a nameless one. */
 	case SettingEntryInvalid = 'SettingEntryInvalid';
 
@@ -164,6 +166,10 @@ enum GraphErrorCode: string
 
 	/** The activity a sub-action or a node filter names is not one the complex node admits in that place. */
 	case SubActionUnknown = 'SubActionUnknown';
+
+	case SubActionAreaInvalid = 'SubActionAreaInvalid';
+
+	case SubActionObjectInvalid = 'SubActionObjectInvalid';
 
 	/**
 	 * An element of the graph - a block, a connection, a rule, a construction of one - is not what the contract

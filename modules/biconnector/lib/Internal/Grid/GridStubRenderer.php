@@ -3,6 +3,7 @@
 namespace Bitrix\Biconnector\Internal\Grid;
 
 use Bitrix\UI\Buttons\BaseButton;
+use Bitrix\UI\Buttons\Tag;
 use Bitrix\UI\Typography\Headline;
 use Bitrix\UI\Typography\Text;
 
@@ -34,6 +35,12 @@ final class GridStubRenderer
 			)
 			: ''
 		;
+
+		// The stub is shown within the form of main.ui.grid, where a button with no type submits the form.
+		if ($button !== null && $button->getTag() === Tag::BUTTON && !isset($button->getAttributeCollection()['type']))
+		{
+			$button->getAttributeCollection()['type'] = Tag::BUTTON;
+		}
 
 		$buttonHtml = $button !== null
 			? '<div class="biconnector-grid-stub__button">' . $button->render(false) . '</div>'

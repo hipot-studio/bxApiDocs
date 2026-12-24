@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\DataSourceConnector\Rls;
 
 use Bitrix\BIConnector\Access\Rls\RlsCondition;
 use Bitrix\BIConnector\Access\Rls\RlsConditionCollection;
+use Bitrix\BIConnector\Access\Rls\RlsLinkCondition;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Web\Json;
 
@@ -22,6 +23,7 @@ final class RlsLogFilter
 	/**
 	 * Filter for the SQL and Rest connectors: one OR group of cells, each cell joins its atoms by AND.
 	 * A cell with an atom without values passes no row and is left out, as the connectors leave it out of the query.
+	 * A link condition is an item {link, field, parent} whose parent is the condition of the parent in this shape.
 	 *
 	 * @return list<array>
 	 */
@@ -38,6 +40,17 @@ final class RlsLogFilter
 			$cell = [];
 			foreach ($conjunction as $atom)
 			{
+				if ($atom instanceof RlsLinkCondition)
+				{
+					$cell[] = [
+						'link' => $atom->parentTableCode,
+						'field' => $atom->fieldCode,
+						'parent' => self::forBitrixFilter($atom->parent)[0],
+					];
+
+					continue;
+				}
+
 				$values = self::cutValues($atom->values);
 				$isSingle = count($values) === 1;
 				$key = ($isSingle ? '=' : '@') . $atom->getApplyFieldCode();
@@ -69,6 +82,8 @@ final class RlsLogFilter
 
 	/**
 	 * Filter for the 1C connector: a plain list of entries joined by AND, or an empty OR group when no row passes.
+	 * A link condition is an item {link, field, parent}, as in forBitrixFilter(): the keys of the parent rows are
+	 * what the viewer may see, and the journal is read by others.
 	 *
 	 * @return list<array>
 	 *
@@ -88,20 +103,28 @@ final class RlsLogFilter
 			return [['LOGIC' => 'OR']];
 		}
 
-		$entries = array_map(
-			static function (RlsCondition $atom): array
+		$entries = [];
+		foreach ($conjunctions[0] ?? [] as $atom)
+		{
+			if ($atom instanceof RlsLinkCondition)
 			{
-				$values = self::cutValues($atom->values);
-				$isSingle = count($values) === 1;
-
-				return [
-					'COLUMN' => $atom->getApplyFieldCode(),
-					'OPERATOR' => $isSingle ? self::ONE_C_EQUALS : self::ONE_C_IN_LIST,
-					'VALUE' => $isSingle ? $values[0] : $values,
+				$entries[] = [
+					'link' => $atom->parentTableCode,
+					'field' => $atom->fieldCode,
+					'parent' => self::forBitrixFilter($atom->parent)[0],
 				];
-			},
-			$conjunctions[0] ?? [],
-		);
+
+				continue;
+			}
+
+			$values = self::cutValues($atom->values);
+			$isSingle = count($values) === 1;
+			$entries[] = [
+				'COLUMN' => $atom->getApplyFieldCode(),
+				'OPERATOR' => $isSingle ? self::ONE_C_EQUALS : self::ONE_C_IN_LIST,
+				'VALUE' => $isSingle ? $values[0] : $values,
+			];
+		}
 
 		$fittingCount = self::countFitting($entries, static fn(array $items): array => $items);
 
@@ -109,7 +132,7 @@ final class RlsLogFilter
 	}
 
 	/**
-	 * @param list<list<RlsCondition>> $conjunctions
+	 * @param list<list<RlsCondition|RlsLinkCondition>> $conjunctions
 	 */
 	private static function isOneCFalse(array $conjunctions): bool
 	{
@@ -117,13 +140,13 @@ final class RlsLogFilter
 	}
 
 	/**
-	 * @param list<RlsCondition> $conjunction
+	 * @param list<RlsCondition|RlsLinkCondition> $conjunction
 	 */
 	private static function hasFalseAtom(array $conjunction): bool
 	{
 		foreach ($conjunction as $atom)
 		{
-			if ($atom->isFalse())
+			if ($atom instanceof RlsLinkCondition ? $atom->parent->isFalse() : $atom->isFalse())
 			{
 				return true;
 			}

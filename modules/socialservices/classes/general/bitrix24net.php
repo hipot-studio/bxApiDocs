@@ -122,7 +122,7 @@ class CSocServBitrix24Net extends CSocServAuth
 
 	public function getFormHtml($arParams)
 	{
-		$url = $this->getUrl("popup");
+		$url = $this->getUrl(['mode' => 'popup']);
 
 		$phrase = ($arParams["FOR_INTRANET"]) ? Loc::getMessage("socserv_b24net_note_intranet") : Loc::getMessage("socserv_b24net_note");
 
@@ -133,7 +133,7 @@ class CSocServBitrix24Net extends CSocServAuth
 
 	public function GetOnClickJs()
 	{
-		$url = $this->getUrl("popup");
+		$url = $this->getUrl(['mode' => 'popup']);
 		return "BX.util.popup('".CUtil::JSEscape($url)."', 800, 600)";
 	}
 
@@ -154,8 +154,28 @@ class CSocServBitrix24Net extends CSocServAuth
 		return $this->entityOAuth;
 	}
 
-	public function getUrl($mode = "page")
+	/**
+	 * @param array|string $arParams Authentication parameters. Passing a string mode is deprecated.
+	 *
+	 * @return string
+	 */
+	public function getUrl($arParams = [])
 	{
+		if (is_string($arParams))
+		{
+			$arParams = ['mode' => $arParams];
+		}
+		elseif (!is_array($arParams))
+		{
+			$arParams = [];
+		}
+
+		if (!isset($arParams['mode']))
+		{
+			$arParams['mode'] = 'page';
+		}
+
+		$mode = $arParams['mode'];
 		$redirectUri = CSocServUtil::GetCurUrl(
 			'auth_service_id='.self::ID,
 			[

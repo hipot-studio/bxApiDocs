@@ -49,6 +49,23 @@ final class OpenAttemptState
 		];
 	}
 
+	public static function isUnsent(mixed $state): bool
+	{
+		$initial = self::create();
+		if (!is_array($state) || count($state) !== count($initial))
+		{
+			return false;
+		}
+		foreach ($initial as $field => $value)
+		{
+			if (!array_key_exists($field, $state) || $state[$field] !== $value)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	public static function isValid(mixed $state): bool
 	{
 		if (!is_array($state) || count($state) !== 8)
@@ -116,6 +133,28 @@ final class OpenAttemptState
 		$token = $vo[DocumentSessionManager::CONTEXT_VO_LAST_OPEN_TOKEN_KEY] ?? null;
 
 		return is_string($token) && $token !== '' ? $token : null;
+	}
+
+	/** The caller must also establish that this reservation's binding is gone. */
+	public static function canReplayClearedTerminal(array $vo, string $token): bool
+	{
+		$state = self::readMap($vo)[$token] ?? null;
+		if (self::readLastToken($vo) !== $token || !self::isValid($state) || !$state['finalized']
+			|| $state['consumed'] || $state['fingerprint'] === null || !empty($vo['legacyTerminalTokens'][$token])
+			|| !empty($vo['openRecovery'][$token]['legacyTerminal']))
+		{
+			return false;
+		}
+		$confirmed = match ($state['candidate'])
+		{
+			self::CANDIDATE_CLOSED => is_string($state['owner']) && preg_match('/^[a-f0-9]{32}$/D', $state['owner']) === 1,
+			self::CANDIDATE_EXPIRED => $state['owner'] === null,
+			default => false,
+		};
+		// The current owner may be consumed with the replacement. All other debt is still a blocker.
+		$vo[DocumentSessionManager::CONTEXT_VO_OPEN_ATTEMPTS_KEY][$token]['consumed'] = true;
+
+		return $confirmed && !self::protectsCarrier($vo);
 	}
 
 	/**

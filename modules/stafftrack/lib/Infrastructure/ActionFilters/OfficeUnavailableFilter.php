@@ -8,6 +8,7 @@ use Bitrix\Main\Engine\ActionFilter\Base;
 use Bitrix\Main\Error;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventResult;
+use Bitrix\StaffTrack\Dictionary\OfficesAccess;
 use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 
 /**
@@ -17,15 +18,30 @@ use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 final class OfficeUnavailableFilter extends Base
 {
 	public const ERROR_CODE = 'STAFFTRACK_OFFICES_UNAVAILABLE';
+	public const TARIFF_LOCKED_ERROR_CODE = 'STAFFTRACK_OFFICES_TARIFF_LOCKED';
 
-	public function onBeforeAction(Event $event)
+	private readonly OfficesAvailabilityProvider $availability;
+
+	public function __construct(?OfficesAvailabilityProvider $availability = null)
 	{
-		if ((new OfficesAvailabilityProvider())->isAvailable())
+		parent::__construct();
+
+		$this->availability = $availability ?? new OfficesAvailabilityProvider();
+	}
+
+	public function onBeforeAction(Event $event): ?EventResult
+	{
+		$access = $this->availability->getAccess();
+		if ($access === OfficesAccess::AVAILABLE)
 		{
 			return null;
 		}
 
-		$this->addError(new Error('Offices are not available', self::ERROR_CODE));
+		$this->addError(
+			$access === OfficesAccess::TARIFF_LOCKED
+				? new Error('Offices are not available on the current tariff', self::TARIFF_LOCKED_ERROR_CODE)
+				: new Error('Offices are not available', self::ERROR_CODE),
+		);
 
 		return new EventResult(EventResult::ERROR, null, null, $this);
 	}

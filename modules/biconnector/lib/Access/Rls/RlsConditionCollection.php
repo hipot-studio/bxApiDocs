@@ -7,14 +7,15 @@ use Bitrix\Main\ArgumentException;
 /**
  * Conditions on the rows of a table in disjunctive normal form: a row passes when it satisfies every condition
  * of at least one conjunction. An empty collection lets no row through; it never means "no restrictions".
+ * A flat collection is a single conjunction; its link conditions, one per role, are intersected like the rest.
  */
 final class RlsConditionCollection
 {
-	/** @var list<list<RlsCondition>> */
+	/** @var list<list<RlsCondition|RlsLinkCondition>> */
 	private readonly array $conjunctions;
 
 	/**
-	 * @param list<list<RlsCondition>> $conjunctions
+	 * @param list<list<RlsCondition|RlsLinkCondition>> $conjunctions
 	 * @param bool $isFlat A single list of conditions joined by AND, for consumers that cannot express OR.
 	 *
 	 * @throws ArgumentException
@@ -27,7 +28,7 @@ final class RlsConditionCollection
 			$conditions = [];
 			foreach ($conjunction as $condition)
 			{
-				if (!$condition instanceof RlsCondition)
+				if (!$condition instanceof RlsCondition && !$condition instanceof RlsLinkCondition)
 				{
 					throw new ArgumentException('A conjunction consists of row conditions', 'conjunctions');
 				}
@@ -52,7 +53,7 @@ final class RlsConditionCollection
 	}
 
 	/**
-	 * @return list<list<RlsCondition>>
+	 * @return list<list<RlsCondition|RlsLinkCondition>>
 	 */
 	public function getConjunctions(): array
 	{

@@ -427,21 +427,22 @@ class SenderLetterEditComponent extends Bitrix\Sender\Internals\CommonSenderComp
 				$this->letter->send();
 			}
 
-			if ($this->request->get('apply'))
+			$stayInEditor = $this->request->get('apply')
+				|| ($this->arResult['SAVE_STAYS_IN_EDITOR'] && $this->request->getPost('configure_send') !== 'Y')
+			;
+			$letterId = (int)$this->letter->getId();
+			$useEditorPath = $stayInEditor && (int)$this->arParams['ID'] !== $letterId;
+			if ($stayInEditor && !$useEditorPath)
 			{
-				if ($this->arParams['ID'])
-				{
-					$url = $this->request->getRequestUri();
-				}
-				else
-				{
-					$url = str_replace('#id#', $this->letter->getId(), $this->arParams['PATH_TO_EDIT']);
-				}
+				$url = $this->request->getRequestUri();
 			}
 			else
 			{
-				$url = $this->arParams['GOTO_URI_AFTER_SAVE'] ?: $this->arParams['PATH_TO_EDIT'];
-				$url = str_replace('#id#', $this->letter->getId(), $url);
+				$url = $stayInEditor
+					? $this->arParams['PATH_TO_EDIT']
+					: ($this->arParams['GOTO_URI_AFTER_SAVE'] ?: $this->arParams['PATH_TO_EDIT'])
+				;
+				$url = str_replace('#id#', $letterId, $url);
 			}
 			$uri = new Uri($url);
 			if ($this->arParams['IFRAME'] == 'Y')
@@ -459,6 +460,11 @@ class SenderLetterEditComponent extends Bitrix\Sender\Internals\CommonSenderComp
 			if (is_array($this->request->get('DISPATCH')))
 			{
 				$uri->addParams($this->request->get('DISPATCH'));
+			}
+
+			if ($useEditorPath)
+			{
+				$uri->addParams(['code' => $this->arResult['MESSAGE_CODE']], true);
 			}
 
 			if ($this->contentValue)
@@ -551,6 +557,11 @@ class SenderLetterEditComponent extends Bitrix\Sender\Internals\CommonSenderComp
 			$this->arParams['SHOW_CAMPAIGNS'] = false;
 			$this->arParams['GOTO_URI_AFTER_SAVE'] = $isNewAds ? false : null;
 		}
+
+		$this->arResult['SAVE_STAYS_IN_EDITOR'] = ($this->arParams['SAVE_STAYS_IN_EDITOR'] ?? false) === true
+			&& !$this->arParams['IS_OUTSIDE']
+			&& !empty($this->arParams['GOTO_URI_AFTER_SAVE'])
+		;
 
 		// Process POST
 		if ($this->request->isPost() && check_bitrix_sessid() && $this->arParams['CAN_EDIT'])

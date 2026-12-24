@@ -405,6 +405,39 @@ final class SubscriberManager
 	}
 
 	/**
+	 * Preloads sharings of the objects the way preloadSharingsForSubtree() does for a whole subtree:
+	 * the cascade marking a subtree deleted in portions preloads each portion.
+	 *
+	 * @param int[] $objectIds
+	 * @return void
+	 */
+	public function preloadSharingsForObjects(array $objectIds)
+	{
+		$objectIds = array_values(array_unique(array_map('intval', $objectIds)));
+		if (!$objectIds)
+		{
+			return;
+		}
+
+		foreach ($objectIds as $objectId)
+		{
+			$this->sharingsByObject[$objectId] = [];
+		}
+
+		$rows = SharingTable::getList([
+			'filter' => [
+				'@REAL_OBJECT_ID' => $objectIds,
+				'!=STATUS' => SharingTable::STATUS_IS_DECLINED,
+				'=TYPE' => SharingTable::TYPE_TO_USER,
+			],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$this->sharingsByObject[(int)$row['REAL_OBJECT_ID']][] = Sharing::buildFromArray($row);
+		}
+	}
+
+	/**
 	 * Preloads sharings for subtree of folder.
 	 *
 	 * @param Folder $folder Folder.

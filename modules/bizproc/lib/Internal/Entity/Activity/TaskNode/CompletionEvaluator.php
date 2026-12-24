@@ -28,16 +28,17 @@ final class CompletionEvaluator
 	}
 
 	/**
-	 * @param array<int, int> $answers Slot answered, by executor id; the answer just given included.
-	 * @param int $answeredSlot Slot of the answer just given.
+	 * @param array<int, string> $answers Id of the button pressed, by executor id; the answer just given
+	 *                                    included.
+	 * @param string $answeredButtonId Id of the button of the answer just given.
 	 * @param int $activeCount Executors that can still answer plus those that already answered; asked for
 	 *                         only when {@see self::needsActiveCount()} says the rule looks at it.
 	 */
-	public function onAnswer(array $answers, int $answeredSlot, int $activeCount): CompletionOutcome
+	public function onAnswer(array $answers, string $answeredButtonId, int $activeCount): CompletionOutcome
 	{
 		if ($this->rule === CompletionRule::Any)
 		{
-			return CompletionOutcome::finish($answeredSlot);
+			return CompletionOutcome::finish($answeredButtonId);
 		}
 
 		return $this->evaluate($answers, $activeCount);
@@ -48,7 +49,7 @@ final class CompletionEvaluator
 	 * the deadline drops the executors that were still waiting, so the answers already accepted can decide
 	 * the task on their own - nobody is left to give the one the rule was waiting for.
 	 *
-	 * @param array<int, int> $answers Slot answered, by executor id.
+	 * @param array<int, string> $answers Id of the button pressed, by executor id.
 	 * @param int $activeCount Executors the task has now: the ones that can still answer plus those that did.
 	 */
 	public function onCompositionChange(array $answers, int $activeCount): CompletionOutcome
@@ -63,11 +64,11 @@ final class CompletionEvaluator
 	}
 
 	/**
-	 * @param array<int, int> $answers Non-empty: without an answer there is no outcome to speak of.
+	 * @param array<int, string> $answers Non-empty: without an answer there is no outcome to speak of.
 	 */
 	private function evaluate(array $answers, int $activeCount): CompletionOutcome
 	{
-		$tally = self::countBySlot($answers);
+		$tally = self::countByButton($answers);
 
 		if ($this->rule === CompletionRule::Vote)
 		{
@@ -92,54 +93,70 @@ final class CompletionEvaluator
 	}
 
 	/**
-	 * @param array<int, int> $answers
-	 * @return array<int, int> Number of answers, by slot.
+	 * @param array<int, string> $answers
+	 * @return array<string, int> Number of answers, by button id.
 	 */
-	private static function countBySlot(array $answers): array
+	private static function countByButton(array $answers): array
 	{
 		$tally = [];
-		foreach ($answers as $slot)
+		foreach ($answers as $buttonId)
 		{
-			$tally[$slot] = ($tally[$slot] ?? 0) + 1;
+			$buttonId = (string)$buttonId;
+			$tally[$buttonId] = ($tally[$buttonId] ?? 0) + 1;
 		}
 
 		return $tally;
 	}
 
 	/**
-	 * The most answered slot; a draw is decided by the order of the buttons - the author put them in that
-	 * order and it is what the executor sees, so it is the priority as well (Q-004 PRD).
+	 * The most answered button; a draw is decided by the order of the buttons - Sort, then the position in
+	 * the list: the author put them in that order and it is what the executor sees, so it is the priority as
+	 * well (Q-004 PRD).
 	 *
-	 * @param array<int, int> $tally
+	 * @param array<string, int> $tally
 	 */
-	private function argmaxWithTieBreak(array $tally): int
+	private function argmaxWithTieBreak(array $tally): string
 	{
 		$best = max($tally);
-		$slots = array_keys(array_filter($tally, static fn(int $count) => $count === $best));
-
-		usort(
-			$slots,
-			fn(int $left, int $right) => [$this->sortOf($left), $left] <=> [$this->sortOf($right), $right],
+		$candidates = array_map(
+			'strval',
+			array_keys(array_filter($tally, static fn(int $count) => $count === $best)),
 		);
 
-		return $slots[0];
+		$rank = $this->displayRank();
+		usort(
+			$candidates,
+			static fn(string $left, string $right) =>
+				[$rank[$left] ?? PHP_INT_MAX, $left] <=> [$rank[$right] ?? PHP_INT_MAX, $right],
+		);
+
+		return $candidates[0];
 	}
 
 	/**
-	 * A slot with no button of its own is last in a draw: the answer is kept - it was accepted against a
-	 * button that existed then - but a configuration edited since must not let it outrank a live button.
+	 * The place of each button in the display order. An id with no button of its own is last in a draw: the
+	 * answer is kept - it was accepted against a button that existed then - but a configuration edited since
+	 * must not let it outrank a live button.
+	 *
+	 * @return array<string, int>
 	 */
-	private function sortOf(int $slot): int
+	private function displayRank(): array
 	{
-		return $this->buttons->findBySlot($slot)?->sort ?? PHP_INT_MAX;
+		$rank = [];
+		foreach ($this->buttons->inDisplayOrder() as $position => $button)
+		{
+			$rank[$button->id] ??= $position;
+		}
+
+		return $rank;
 	}
 
 	/**
-	 * @param array<int, int> $tally
+	 * @param array<string, int> $tally
 	 */
-	private static function maxOther(array $tally, int $slot): int
+	private static function maxOther(array $tally, string $buttonId): int
 	{
-		unset($tally[$slot]);
+		unset($tally[$buttonId]);
 
 		return $tally ? max($tally) : 0;
 	}

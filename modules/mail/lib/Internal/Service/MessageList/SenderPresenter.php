@@ -23,13 +23,21 @@ class SenderPresenter
 
 	/**
 	 * @param array $avatarConfigs Result of AvatarManager::getAvatarParamsFromMessagesHeaders() for the page
+	 * @param string|null $rowMailboxEmail Canonical address of the mailbox of the row, when the screen knows it
+	 * @param int $avatarSize Side of the picture in pixels
 	 * @return array{addresses: array<int, array{text: string, title: string, valid: bool}>, avatar: array}
 	 */
-	public function present(array $item, string $mailboxEmail, array $avatarConfigs): array
+	public function present(
+		array $item,
+		string $mailboxEmail,
+		array $avatarConfigs,
+		?string $rowMailboxEmail = null,
+		int $avatarSize = AvatarPresenter::DEFAULT_SIZE,
+	): array
 	{
 		$from = (string)($item['FIELD_FROM'] ?? '');
 		$to = (string)($item['FIELD_TO'] ?? '');
-		$rowMailboxEmail = (string)($item['MAILBOX_EMAIL'] ?? '') ?: $mailboxEmail;
+		$rowMailboxEmail ??= (string)($item['MAILBOX_EMAIL'] ?? '') ?: $mailboxEmail;
 		$isOutgoing = $this->isOutgoing($from, $rowMailboxEmail);
 		$namesRecipients = !empty($to) && $isOutgoing;
 
@@ -58,7 +66,7 @@ class SenderPresenter
 
 		return [
 			'addresses' => $this->buildAddresses($sourceField),
-			'avatar' => $this->avatarPresenter->present($avatarParams),
+			'avatar' => $this->avatarPresenter->present($avatarParams, $avatarSize),
 		];
 	}
 

@@ -2,7 +2,9 @@
 
 namespace Bitrix\AI\SharePrompt\Components\Grid\Row\Field\Assembler;
 
+use Bitrix\AI\Facade\User;
 use Bitrix\AI\SharePrompt\Service\GridPrompt\Dto\GridPromptDto;
+use Bitrix\AI\SharePrompt\Service\PromptAuthorship;
 use Bitrix\Main\Grid\Row\FieldAssembler;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Text\HtmlFilter;
@@ -17,11 +19,16 @@ class SharePromptNameFieldAssembler extends FieldAssembler
 		$name = $value->getTitle();
 		$encodedName = htmlspecialcharsbx($name);
 		$promptCode = CUtil::JSEscape($value->getCode());
-		$title = Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_EDIT_PROMPT');
 
-		$onTitleClick = HtmlFilter::encode(
-			"BX.AI.SharePrompt.Library.Controller.handleClickOnPromptName(event, '{$promptCode}')"
-		);
+		$titleAttributes = '';
+		if (PromptAuthorship::canChange($value->getAuthorId(), $this->getCurrentUserId()))
+		{
+			$title = Loc::getMessage('PROMPT_LIBRARY_GRID_ACTION_EDIT_PROMPT');
+			$onTitleClick = HtmlFilter::encode(
+				"BX.AI.SharePrompt.Library.Controller.handleClickOnPromptName(event, '{$promptCode}')"
+			);
+			$titleAttributes = "title='{$title}' onclick=\"{$onTitleClick}\"";
+		}
 
 		$button = '';
 		if ($value->isActive())
@@ -32,13 +39,17 @@ class SharePromptNameFieldAssembler extends FieldAssembler
 		return "
 			<div class='ai__prompt-library-grid_prompt-title-cell'>
 				<div 
-					title='{$title}' 
-					onclick=\"{$onTitleClick}\" 
+					{$titleAttributes}
 					class='ai__prompt-library-grid_prompt-title'
 					>{$encodedName}</div>
 				{$button}
 			</div>
 		";
+	}
+
+	protected function getCurrentUserId(): int
+	{
+		return User::getCurrentUserId();
 	}
 
 

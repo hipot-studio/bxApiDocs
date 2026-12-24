@@ -181,6 +181,11 @@ trait EntityFilter
 				{
 					$this->ormFilterComplete = false;
 				}
+				elseif ($joiner === ConditionGroup::JOINER_OR)
+				{
+					$filter[++$i] = [];
+				}
+
 				continue;
 			}
 

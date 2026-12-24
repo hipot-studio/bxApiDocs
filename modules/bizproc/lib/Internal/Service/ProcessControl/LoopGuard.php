@@ -17,8 +17,12 @@ use Bitrix\Main\ORM\Query\Join;
  * heard by no process control node.
  *
  * A handler is told by its root: the node it was started from is a process control trigger, nothing to forge.
- * A descendant carries the id of the handler at the start of its chain in a trusted parameter of its root, put
- * there by «Запуск другого процесса»; a template declaring a parameter of that name is not trusted, the way
+ * A descendant carries the id of the handler at the start of its chain in the mark of its root, see
+ * {@see LoopGuardHolder}: neither a setting of a node nor a parameter of a template reaches it, so a template
+ * declaring a parameter {@see \CBPDocument::PARAM_PROCESS_CONTROL_GUARD} stays in the chain.
+ *
+ * The parameter of that name is the format of the runs stored before the mark and of a root that keeps no mark:
+ * it is read only while the mark holds no decision, and a template declaring it is not trusted then, the way
  * {@see \CBPDocument::PARAM_AUTOMATION_INITIATOR} is not.
  *
  * The root is the source for a loaded run. For the batch checks the marker of a stored run of the new designer
@@ -40,6 +44,12 @@ class LoopGuard
 		if ($this->isStartedByProcessControlTrigger($root))
 		{
 			return (string)$root->getWorkflowInstanceId();
+		}
+
+		$mark = $root instanceof LoopGuardHolder ? $root->getLoopGuardMark() : null;
+		if ($mark !== null)
+		{
+			return $mark !== '' ? $mark : null;
 		}
 
 		if ($root->getPropertyType(\CBPDocument::PARAM_PROCESS_CONTROL_GUARD) !== null)

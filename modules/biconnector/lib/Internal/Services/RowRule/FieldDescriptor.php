@@ -15,6 +15,7 @@ final class FieldDescriptor
 	 * @param string|null $ownerField Employee field whose department a department field holds.
 	 * @param bool $isSupported Whether a rule may be set on the field.
 	 * @param string|null $collation Collation the description declares for the column, null when none.
+	 * @param bool $isLinkKey Whether rows can be linked by the field.
 	 */
 	public function __construct(
 		public readonly string $code,
@@ -24,6 +25,7 @@ final class FieldDescriptor
 		public readonly ?string $ownerField,
 		public readonly bool $isSupported,
 		public readonly ?string $collation = null,
+		public readonly bool $isLinkKey = false,
 	)
 	{
 	}

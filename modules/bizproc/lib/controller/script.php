@@ -4,6 +4,7 @@ namespace Bitrix\Bizproc\Controller;
 
 use Bitrix\Bizproc\BaseType;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
 use Bitrix\Bizproc\Script\Entity\ScriptTable;
 use Bitrix\Bizproc\Script\Queue;
 use Bitrix\Bizproc\Script\StartScriptResult;
@@ -87,7 +88,8 @@ class Script extends Base
 		}
 
 		$templateParameters = $tpl->getParameters();
-		if ($templateParameters)
+		// the values of the system-named parameters are set by the server, never taken from the form
+		if (SystemParameters::withoutSystem((array)$templateParameters))
 		{
 			$parameters = $this->grabParameters($templateParameters, $parameters);
 
@@ -353,7 +355,7 @@ class Script extends Base
 	{
 		$parameters += $this->getFileParameters();
 
-		foreach (array_keys($templateParameters) as $paramId)
+		foreach (array_keys(SystemParameters::withoutSystem($templateParameters)) as $paramId)
 		{
 			if (!array_key_exists($paramId, $parameters) && $this->request->getPost($paramId) !== null)
 			{

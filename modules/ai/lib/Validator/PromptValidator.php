@@ -8,6 +8,7 @@ use Bitrix\AI\SharePrompt\Enums\Category;
 use Bitrix\AI\SharePrompt\Repository\ShareRepository;
 use Bitrix\AI\SharePrompt\Service\CategoryService;
 use Bitrix\AI\SharePrompt\Service\OwnerService;
+use Bitrix\AI\SharePrompt\Service\PromptAuthorship;
 use Bitrix\AI\SharePrompt\Service\PromptService;
 use Bitrix\AI\SharePrompt\Service\ShareService;
 use Bitrix\Main\Localization\Loc;
@@ -206,6 +207,41 @@ class PromptValidator
 		}
 
 		return $ownerIdsForSharingPrompts;
+	}
+
+	/**
+	 * @throws ValidateException
+	 */
+	public function checkPromptAuthor(int $promptId, string $fieldName, int $userId): void
+	{
+		$this->checkPromptsAuthor([$promptId], $fieldName, $userId);
+	}
+
+	/**
+	 * @param int[] $promptIds
+	 * @throws ValidateException
+	 */
+	public function checkPromptsAuthor(array $promptIds, string $fieldName, int $userId): void
+	{
+		if (empty($promptIds))
+		{
+			throw new ValidateException($fieldName, 'prompts not found');
+		}
+
+		$this->checkUserId($userId);
+
+		$authorIds = $this->promptService->getAuthorIdsByPromptIds($promptIds);
+
+		foreach ($promptIds as $promptId)
+		{
+			if (
+				!array_key_exists($promptId, $authorIds)
+				|| !PromptAuthorship::canChange($authorIds[$promptId], $userId)
+			)
+			{
+				throw new ValidateException($fieldName, 'user is not the author of this prompt');
+			}
+		}
 	}
 
 	protected function checkUserId(int $userId)

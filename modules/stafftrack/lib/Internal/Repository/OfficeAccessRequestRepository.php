@@ -125,6 +125,27 @@ class OfficeAccessRequestRepository
 	}
 
 	/**
+	 * @return int[]
+	 */
+	public function getGrantedOfficeIdsByUser(int $userId): array
+	{
+		if ($userId <= 0)
+		{
+			return [];
+		}
+
+		$rows = OfficeAccessRequestTable::query()
+			->setSelect(['OFFICE_ID'])
+			->where('USER_ID', $userId)
+			->where('STATUS', OfficeAccessRequestStatus::APPROVED->value)
+			->setOrder(['OFFICE_ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_map(static fn(array $row): int => (int)$row['OFFICE_ID'], $rows);
+	}
+
+	/**
 	 * Walks the people waiting for a decision on their request to an office a page at a time, so no more
 	 * than a page is read at once however many people asked. The pages follow the identifiers of the rows:
 	 * a request annulled or decided between two pages neither comes back nor hides the ones after it.
@@ -530,6 +551,16 @@ class OfficeAccessRequestRepository
 		return $this->take('USER_ID', $userId);
 	}
 
+	/**
+	 * @return array{
+	 *     id: int,
+	 *     officeId: int,
+	 *     userId: int,
+	 *     status: OfficeAccessRequestStatus,
+	 *     revision: int,
+	 *     previousStatus: null,
+	 * }|null
+	 */
 	private function insertPending(int $officeId, int $userId): ?array
 	{
 		try

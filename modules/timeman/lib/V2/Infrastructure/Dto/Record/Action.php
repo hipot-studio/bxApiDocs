@@ -21,26 +21,30 @@ final class Action
 		public readonly ?string $device = null,
 		public readonly ?string $reason = null,
 		public readonly ?int $stopTimestamp = null,
+		// The raw place of a start: status, latitude, longitude, accuracy; StartLocation checks it.
+		public readonly ?array $startLocation = null,
+		public readonly bool $supportsStartLocationRetry = false,
 	)
 	{
 	}
 
 	public static function createFromRequest(HttpRequest $request): self
 	{
-		$requestData = array_merge(
-			$request->toArray(),
-			$request->getJsonList()->toArray(),
-		);
+		$jsonData = $request->getJsonList()->toArray();
+		$requestData = array_merge($request->toArray(), $jsonData);
 
 		$device = trim((string)($requestData['device'] ?? ''));
 		$reason = trim((string)($requestData['reason'] ?? ''));
 		$stopTimestamp = $requestData['stopTimestamp'] ?? null;
 		$stopTimestamp = is_numeric($stopTimestamp) ? (int)$stopTimestamp : null;
+		$startLocation = $requestData['startLocation'] ?? null;
 
 		return new self(
 			device: ($device !== '') ? $device : null,
 			reason: ($reason !== '') ? $reason : null,
 			stopTimestamp: $stopTimestamp,
+			startLocation: is_array($startLocation) ? $startLocation : null,
+			supportsStartLocationRetry: ($jsonData['supportsStartLocationRetry'] ?? null) === true,
 		);
 	}
 }

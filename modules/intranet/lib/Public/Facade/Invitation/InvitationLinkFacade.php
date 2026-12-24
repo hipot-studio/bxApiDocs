@@ -47,9 +47,12 @@ abstract class InvitationLinkFacade
 	public function register(User $user): User
 	{
 		$connection = Application::getConnection();
+		$transactionStarted = false;
+
 		try
 		{
 			$connection->startTransaction();
+			$transactionStarted = true;
 
 			$user = $this->registrationService->register($user);
 			$user = $this->afterRegister($user);
@@ -60,12 +63,18 @@ abstract class InvitationLinkFacade
 			}
 
 			$connection->commitTransaction();
+			$transactionStarted = false;
 			$this->afterCommitTransaction($user);
 
 			return $user;
 		}
 		catch (SystemException $e)
 		{
+			if ($transactionStarted)
+			{
+				$connection->rollbackTransaction();
+			}
+
 			$message = $e->getMessage();
 			if (Loader::includeModule('socialservices'))
 			{

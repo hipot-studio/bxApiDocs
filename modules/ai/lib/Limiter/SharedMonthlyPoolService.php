@@ -3,9 +3,13 @@
 namespace Bitrix\AI\Limiter;
 
 use Bitrix\AI\Context;
+use Bitrix\AI\Limiter\Enums\SharedMonthlyPoolOutcome;
+use Bitrix\AI\Limiter\Grant\MonthlyPoolGrantRepository;
 use Bitrix\AI\Limiter\Period\Monthly;
+use Bitrix\AI\Limiter\Policy\WestEditionResolver;
 use Bitrix\AI\Limiter\Repository\MonthlyPoolRepository;
 use Bitrix\AI\Model\UsageTable;
+use Bitrix\AI\Public\Features\WestAiTariffPolicy;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\Diag\LoggerFactory;
@@ -13,6 +17,7 @@ use Bitrix\Main\ORM\Data\AddResult;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
+use Closure;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Throwable;
@@ -20,20 +25,33 @@ use Throwable;
 class SharedMonthlyPoolService
 {
 	public const LOCK_NAME = 'shared_monthly_pool';
+	/**
+	 * Account of the pool charged for requests without a user, such as agents and background business
+	 * processes. The pool limit is portal-wide, so the account holds no limit of its own.
+	 */
+	public const PORTAL_ACCOUNT_ID = 2147483647;
 
 	private const LOCK_TIMEOUT = 5;
 	private const LOGGER_ID = 'ai.limiter.shared_monthly_pool';
 
 	private readonly Connection $connection;
 	private readonly LoggerInterface $logger;
+	private readonly Closure $grantRankProvider;
 
+	/**
+	 * The grant rank provider returns the rank of the edition for the grant rule of the West AI tariff
+	 * policy, or null when the rule does not apply; by default the rank while the policy flag is on.
+	 */
 	public function __construct(
 		?Connection $connection = null,
 		?LoggerInterface $logger = null,
+		?Closure $grantRankProvider = null,
 	)
 	{
 		$this->connection = $connection ?? Application::getConnection();
 		$this->logger = $logger ?? (new LoggerFactory())->createById(self::LOGGER_ID) ?? new NullLogger();
+		$this->grantRankProvider = $grantRankProvider
+			?? static fn(): ?int => WestAiTariffPolicy::isActive() ? (new WestEditionResolver())->getRank() : null;
 	}
 
 	protected function getMode(): string
@@ -53,32 +71,96 @@ class SharedMonthlyPoolService
 		return new MonthlyPoolRepository($this->connection);
 	}
 
+	protected function getGrantRepository(): MonthlyPoolGrantRepository
+	{
+		return new MonthlyPoolGrantRepository();
+	}
+
+	/**
+	 * Returns the rank of the edition for the grant rule, or null when the rule does not apply.
+	 * It reads no pool data and takes no lock.
+	 */
+	private function getGrantRank(): ?int
+	{
+		try
+		{
+			return ($this->grantRankProvider)();
+		}
+		catch (Throwable $exception)
+		{
+			$this->logger->error('Unable to resolve the edition rank of the monthly pool grant.', [
+				'exception' => $exception,
+			]);
+
+			return null;
+		}
+	}
+
+	/**
+	 * Returns the usage of the period to compare with the limit: the grant of the period applies to the total
+	 * when the edition has a rank. A changed grant is written only with $persist, under the pool lock.
+	 */
+	private function getGrantedUsage(string $period, ?int $rank, int $total, bool $persist): int
+	{
+		return $rank === null
+			? $total
+			: $this->getGrantRepository()->effectiveUsage($period, $rank, $total, $persist)
+		;
+	}
+
 	public function reserveSharedMonthly(int $userId, int $cost, int $limit): ?SharedMonthlyReservation
+	{
+		$result = $this->reserveSharedMonthlyOutcome($userId, $cost, $limit);
+
+		return $result instanceof SharedMonthlyReservation ? $result : null;
+	}
+
+	/**
+	 * Reserves units and tells an exhausted pool apart from an accounting failure.
+	 *
+	 * @param int $userId User identifier.
+	 * @param int $cost Units to reserve.
+	 * @param int $limit Portal-wide monthly limit.
+	 * @return SharedMonthlyReservation|SharedMonthlyPoolOutcome Reservation, or Exhausted / Unavailable.
+	 */
+	public function reserveSharedMonthlyOutcome(
+		int $userId,
+		int $cost,
+		int $limit,
+	): SharedMonthlyReservation|SharedMonthlyPoolOutcome
 	{
 		if ($userId <= 0 || $cost <= 0 || $limit < 0)
 		{
-			return null;
+			return SharedMonthlyPoolOutcome::Exhausted;
 		}
 		try
 		{
 			$mode = $this->getMode();
 			if ($mode === 'legacy')
 			{
-				return $this->tryConsumeSharedMonthly($userId, $cost, $limit)
-					? SharedMonthlyReservation::legacy($userId, $cost) : null;
+				$outcome = $this->tryConsumeSharedMonthlyOutcome($userId, $cost, $limit);
+
+				return $outcome === SharedMonthlyPoolOutcome::Allowed
+					? SharedMonthlyReservation::legacy($userId, $cost)
+					: $outcome
+				;
 			}
 			if ($mode !== 'aggregate')
 			{
-				return null;
+				return SharedMonthlyPoolOutcome::Unavailable;
 			}
 
-			return $this->getRepository()->reserve($userId, $this->getCurrentPeriodCode($userId), $cost, $limit);
+			$period = $this->getCurrentPeriodCode($userId);
+
+			return $this->getRepository()->reserve($userId, $period, $cost, $limit, $this->getGrantRank())
+				?? SharedMonthlyPoolOutcome::Exhausted
+			;
 		}
 		catch (Throwable $exception)
 		{
 			$this->logger->error('Unable to reserve the shared monthly AI pool.', ['exception' => $exception]);
 
-			return null;
+			return SharedMonthlyPoolOutcome::Unavailable;
 		}
 	}
 
@@ -137,20 +219,49 @@ class SharedMonthlyPoolService
 
 	public function canConsumeSharedMonthly(int $userId, int $cost, int $limit): bool
 	{
+		return $this->checkSharedMonthly($userId, $cost, $limit) === SharedMonthlyPoolOutcome::Allowed;
+	}
+
+	/**
+	 * Checks the pool without reserving and tells an exhausted pool apart from an accounting failure.
+	 *
+	 * @param int $userId User identifier.
+	 * @param int $cost Units to check.
+	 * @param int $limit Portal-wide monthly limit.
+	 * @return SharedMonthlyPoolOutcome
+	 */
+	public function checkSharedMonthly(int $userId, int $cost, int $limit): SharedMonthlyPoolOutcome
+	{
 		if ($userId <= 0 || $cost <= 0 || $limit < 0)
 		{
-			return false;
+			return SharedMonthlyPoolOutcome::Exhausted;
 		}
 
 		$masterOnly = false;
 
 		try
 		{
+			$rank = $this->getGrantRank();
 			$this->useMasterOnly(true);
 			$masterOnly = true;
 			$period = $this->getCurrentPeriodCode($userId);
 
-			return $this->readTotal($period) + $cost <= $limit;
+			if ($rank !== null && $this->getMode() === 'aggregate')
+			{
+				return $this->getRepository()->checkWithGrant($period, $cost, $limit, $rank)
+					? SharedMonthlyPoolOutcome::Allowed
+					: SharedMonthlyPoolOutcome::Exhausted
+				;
+			}
+
+			// readTotal() throws for the closed mode, so it is reported as an accounting failure.
+			// The check reads the grant of the period without writing it.
+			$usage = $this->getGrantedUsage($period, $rank, $this->readTotal($period), false);
+
+			return $usage + $cost <= $limit
+				? SharedMonthlyPoolOutcome::Allowed
+				: SharedMonthlyPoolOutcome::Exhausted
+			;
 		}
 		catch (Throwable $exception)
 		{
@@ -159,7 +270,7 @@ class SharedMonthlyPoolService
 				'exception' => $exception,
 			]);
 
-			return false;
+			return SharedMonthlyPoolOutcome::Unavailable;
 		}
 		finally
 		{
@@ -180,19 +291,34 @@ class SharedMonthlyPoolService
 	 */
 	public function tryConsumeSharedMonthly(int $userId, int $cost, int $limit): bool
 	{
+		return $this->tryConsumeSharedMonthlyOutcome($userId, $cost, $limit) === SharedMonthlyPoolOutcome::Allowed;
+	}
+
+	/**
+	 * Reserves units in the legacy pool and tells an exhausted pool apart from an accounting failure.
+	 *
+	 * @param int $userId User identifier.
+	 * @param int $cost Units to reserve.
+	 * @param int $limit Portal-wide monthly limit.
+	 * @return SharedMonthlyPoolOutcome
+	 */
+	public function tryConsumeSharedMonthlyOutcome(int $userId, int $cost, int $limit): SharedMonthlyPoolOutcome
+	{
 		if ($userId <= 0 || $cost <= 0 || $limit < 0)
 		{
-			return false;
+			return SharedMonthlyPoolOutcome::Exhausted;
 		}
 
+		// The aggregate mode accounts only through reservations with a receipt identity.
 		if ($this->getMode() !== 'legacy')
 		{
-			return false;
+			return SharedMonthlyPoolOutcome::Unavailable;
 		}
 
 		$locked = false;
-		$consumed = false;
+		$outcome = SharedMonthlyPoolOutcome::Unavailable;
 		$masterOnly = false;
+		$rank = $this->getGrantRank();
 
 		try
 		{
@@ -203,20 +329,28 @@ class SharedMonthlyPoolService
 			{
 				$this->logger->warning('Unable to lock the shared monthly AI pool.');
 
-				return false;
+				return SharedMonthlyPoolOutcome::Unavailable;
 			}
 
 			$period = $this->getCurrentPeriodCode($userId);
-			$currentUsage = $this->getCurrentUsage($period);
-			if ($currentUsage + $cost <= $limit)
+			// The grant of the period is written under the pool lock taken above, without a lock of its own.
+			$currentUsage = $this->getGrantedUsage($period, $rank, $this->getCurrentUsage($period), true);
+			if ($currentUsage + $cost > $limit)
+			{
+				$outcome = SharedMonthlyPoolOutcome::Exhausted;
+			}
+			else
 			{
 				$row = $this->getUserUsage($userId, $period);
 				$result = $row === null
 					? $this->addUsage($userId, $period, $cost)
 					: $this->updateUsage((int)$row['ID'], (int)$row['USAGE_COUNT'] + $cost);
 
-				$consumed = $result->isSuccess();
-				if (!$consumed)
+				if ($result->isSuccess())
+				{
+					$outcome = SharedMonthlyPoolOutcome::Allowed;
+				}
+				else
 				{
 					$this->logger->error('Unable to reserve the shared monthly AI pool.', [
 						'userId' => $userId,
@@ -245,7 +379,7 @@ class SharedMonthlyPoolService
 			}
 		}
 
-		return $consumed;
+		return $outcome;
 	}
 
 	/**

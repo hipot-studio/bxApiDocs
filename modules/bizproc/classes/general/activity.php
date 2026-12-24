@@ -47,6 +47,9 @@ abstract class CBPActivity
 	public const ClosedEvent = 3;
 	public const FaultingEvent = 4;
 
+	/** The caller restores saved panel properties after extracting the form. */
+	public const NODE_PANEL_SAVED_PROPERTIES = 'NodePanelSavedProperties';
+
 	private const ValueSinglePattern = '\{=\s*(?<object>[a-z0-9_]+)\s*\:\s*(?<field>[a-z0-9_\.]+)(\s*>\s*(?<mod1>[a-z0-9_\:]+)(\s*,\s*(?<mod2>[a-z0-9_]+))?)?\s*\}';
 
 	public const ValuePattern = '#^\s*'.self::ValueSinglePattern.'\s*$#i';
@@ -56,7 +59,7 @@ abstract class CBPActivity
 	public const ValueInternalPattern = '\{=\s*([a-z0-9_]+)\s*\:\s*([a-z0-9_\.]+)(\s*>\s*([a-z0-9_\:]+)(\s*,\s*([a-z0-9_]+))?)?\s*\}';
 
 	public const CalcPattern = '#^\s*(=\s*(.*)|\{\{=\s*(.*)\s*\}\})\s*$#is';
-	public const CalcInlinePattern = '#\{\{=\s*(.*?)\s*\}\}([^\}]|$)#is';
+	public const CalcInlinePattern = '#\{\{=\s*(.*?)\s*\}\}((?=\{\{=)|[^\}]|$)#is';
 
 	/** Positions of the arguments of a settings form {@see self::savePropertiesDialogValues()} reads itself. */
 	private const DialogValuesActivityNameArgument = 1;
@@ -1386,7 +1389,7 @@ abstract class CBPActivity
 		{
 			return $this->arProperties[$name];
 		}
-		else
+		elseif (!$this->hasNoTemplateValue((string)$name))
 		{
 			$ro = $this->getRootActivity()->getReadOnlyData();
 			if (isset($ro[$this->getName()]) && isset($ro[$this->getName()][$name]))
@@ -2399,6 +2402,43 @@ abstract class CBPActivity
 		return $result;
 	}
 
+	/**
+	 * The values of a settings form the way the save of an activity reads them, for the save with the fields
+	 * framework on ({@see Bizproc\Internal\Config\FieldsFrameworkFeature}): a setting the declarations of the map
+	 * hide by these values is cleared, a value outside the active options of a setting is cleared or replaced as its
+	 * `Depends.OnInvalid` tells or, by default, added to `$errors` bound to its field.
+	 *
+	 * @param array $propertiesMap The map the save reads the form by.
+	 * @param array $errors Errors of the save in the form of {@see self::validateProperties()}.
+	 * @param array $hiddenSettingKeys Keys of the settings these values hide, for the check of the save to judge them
+	 * by the same visibility.
+	 */
+	protected static function applyDependentSettings(
+		array $propertiesMap,
+		array $currentValues,
+		array &$errors,
+		array &$hiddenSettingKeys = [],
+	): array
+	{
+		$service = new Bizproc\Public\Activity\Service\DependentSettingsService();
+		$result = $service->resolve($propertiesMap, $currentValues);
+		$hiddenSettingKeys = array_keys($result->getHiddenSettings());
+		foreach ($result->getErrors() as $error)
+		{
+			$errors[] = [
+				'code' => $error->getCode(),
+				'message' => $error->getMessage(),
+				'parameter' => $error->getCustomData()['parameter'],
+			];
+		}
+
+		return $service->withValuePolicies(
+			$propertiesMap,
+			$result,
+			$service->withoutHiddenSettings($propertiesMap, $result, $currentValues),
+		);
+	}
+
 	public static function callStaticMethod($code, $method, $arParameters = array())
 	{
 		$runtime = CBPRuntime::GetRuntime();
@@ -2453,7 +2493,13 @@ abstract class CBPActivity
 		\CBPRuntime::getRuntime()->includeActivityFile($activityType);
 		$className = 'CBP' . $activityType;
 
-		if (!class_exists($className) || !isset(class_implements($className, false)[\IBPConfigurableActivity::class]))
+		if (!class_exists($className))
+		{
+			return $configurator;
+		}
+		$usesNodePanelMap = ($context[self::NODE_PANEL_SAVED_PROPERTIES] ?? false) === true
+			&& is_callable([$className, 'getNodePanelPropertiesMap']);
+		if (!$usesNodePanelMap && !is_subclass_of($className, \IBPConfigurableActivity::class))
 		{
 			return $configurator;
 		}
@@ -2464,7 +2510,10 @@ abstract class CBPActivity
 		;
 
 		$propertiesMapContext = array_merge($context, ['Properties' => $currentValues]);
-		$propertiesMap = $className::getPropertiesMap($documentType, $propertiesMapContext);
+		$propertiesMap = $usesNodePanelMap
+			? $className::getNodePanelPropertiesMap($documentType, $propertiesMapContext)
+			: $className::getPropertiesMap($documentType, $propertiesMapContext)
+		;
 
 		$configurator
 			->setActivityType($activityType)

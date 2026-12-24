@@ -2,10 +2,12 @@
 
 namespace Bitrix\VisualEditor\Internal\UseCase;
 
+use Bitrix\Main\Context;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\VisualEditor\Public\Adapter\AdapterRegistry;
+use Bitrix\VisualEditor\Public\Adapter\EditorRefusal;
 use Bitrix\VisualEditor\Public\Adapter\EditorUploadInterface;
 use Bitrix\VisualEditor\Public\Adapter\UploadedImage;
 
@@ -23,17 +25,17 @@ final class UploadImage
 		$adapter = $this->registry->get($adapterId);
 		if (!$adapter instanceof EditorUploadInterface)
 		{
-			return $this->error('adapter-error');
+			return $this->adapterError();
 		}
 
 		if ($page === '' || str_contains($page, "\0"))
 		{
-			return $this->error('write-rejected');
+			return (new Result())->addError(self::createUploadError());
 		}
 		$image = $this->readImage($file);
-		if ($image === null)
+		if ($image instanceof Error)
 		{
-			return $this->error('write-rejected');
+			return (new Result())->addError($image);
 		}
 
 		$result = $adapter->upload($context, $page, $image);
@@ -49,48 +51,102 @@ final class UploadImage
 			|| !$this->isRelativePath($data['path'] ?? null)
 		)
 		{
-			return $this->error('adapter-error');
+			return $this->adapterError();
 		}
 
 		return (new Result())->setData(['ok' => true, 'src' => $data['src'], 'path' => $data['path']]);
 	}
 
-	private function readImage(array $file): ?UploadedImage
+	public static function createUploadError(): Error
 	{
+		return self::uploadError('VISUALEDITOR_UPLOAD_FAILED');
+	}
+
+	private function readImage(array $file): UploadedImage|Error
+	{
+		$error = $file['error'] ?? null;
+		if ($error === UPLOAD_ERR_INI_SIZE)
+		{
+			$limit = min(@ini_parse_quantity((string)ini_get('upload_max_filesize')), self::MAX_BYTES);
+			$unit = match (true)
+			{
+				$limit >= 1024 * 1024 => 1024 * 1024,
+				$limit >= 1024 => 1024,
+				default => 1,
+			};
+			if ($limit > 0)
+			{
+				$size = \CFile::FormatSize($limit);
+				// The formatter may round the limit when converting it to a larger unit.
+				if (
+					preg_match('/\A[0-9]+(?:\.[0-9]+)?(?= )/', $size, $matches) === 1
+					&& (float)$matches[0] * $unit === (float)$limit
+				)
+				{
+					$amount = $matches[0];
+					$decimalSeparator = Context::getCurrent()?->getCulture()?->getNumberDecimalSeparator() ?: '.';
+					$size = substr_replace($size, str_replace('.', $decimalSeparator, $amount), 0, strlen($amount));
+
+					return self::uploadError('VISUALEDITOR_UPLOAD_TOO_LARGE', ['#SIZE#' => $size]);
+				}
+			}
+		}
+		if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE)
+		{
+			return self::uploadError('VISUALEDITOR_UPLOAD_SIZE_LIMIT');
+		}
+
 		$temporary = $file['tmp_name'] ?? null;
 		if (
-			($file['error'] ?? null) !== UPLOAD_ERR_OK
+			$error !== UPLOAD_ERR_OK
 			|| !is_string($temporary)
 			|| !is_uploaded_file($temporary)
 			|| !is_string($file['name'] ?? null)
 		)
 		{
-			return null;
+			return self::createUploadError();
 		}
 
 		$size = @filesize($temporary);
-		if (!is_int($size) || $size < 1 || $size > self::MAX_BYTES)
+		if (!is_int($size) || $size < 1)
 		{
-			return null;
+			return self::createUploadError();
+		}
+		if ($size > self::MAX_BYTES)
+		{
+			return self::uploadError('VISUALEDITOR_UPLOAD_TOO_LARGE', ['#SIZE#' => \CFile::FormatSize(self::MAX_BYTES)]);
 		}
 		$bytes = @file_get_contents($temporary, false, null, 0, self::MAX_BYTES + 1);
 		if (!is_string($bytes) || strlen($bytes) !== $size)
 		{
-			return null;
+			return self::createUploadError();
 		}
 
 		$info = @getimagesizefromstring($bytes);
 		if (
-			!is_array($info)
-			|| ($info[0] ?? 0) < 1
-			|| ($info[1] ?? 0) < 1
-			|| !in_array($info['mime'] ?? null, self::MIME_TYPES, true)
+			($info === false && $this->hasSupportedImageSignature($bytes))
+			|| (is_array($info) && (($info[0] ?? 0) < 1 || ($info[1] ?? 0) < 1))
 		)
 		{
-			return null;
+			return self::createUploadError();
+		}
+		$mimeType = $info['mime'] ?? null;
+		if (!in_array($mimeType, self::MIME_TYPES, true))
+		{
+			return self::uploadError('VISUALEDITOR_UPLOAD_UNSUPPORTED_FORMAT');
 		}
 
-		return new UploadedImage($file['name'], $info['mime'], $bytes);
+		return new UploadedImage($file['name'], $mimeType, $bytes);
+	}
+
+	private function hasSupportedImageSignature(string $bytes): bool
+	{
+		return str_starts_with($bytes, "\x89PNG\r\n\x1a\n")
+			|| str_starts_with($bytes, "\xff\xd8\xff")
+			|| str_starts_with($bytes, 'GIF87a')
+			|| str_starts_with($bytes, 'GIF89a')
+			|| (str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WEBP')
+		;
 	}
 
 	private function isSafeSource(mixed $source): bool
@@ -136,20 +192,22 @@ final class UploadImage
 		return true;
 	}
 
-	private function error(string $code): Result
+	private function adapterError(): Result
 	{
-		$root = dirname(__DIR__, 2);
-		if ($code === 'adapter-error')
-		{
-			Loc::loadMessages($root . '/Internal/UseCase/ListFiles.php');
-			$message = Loc::getMessage('VISUALEDITOR_ADAPTER_NOT_FOUND');
-		}
-		else
-		{
-			Loc::loadMessages($root . '/Internal/Service/Editor/ChangeSetApplier.php');
-			$message = Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED');
-		}
+		Loc::loadMessages(__DIR__ . '/ListFiles.php');
 
-		return (new Result())->addError(new Error($message, $code));
+		return (new Result())->addError(new Error(Loc::getMessage('VISUALEDITOR_ADAPTER_NOT_FOUND'), 'adapter-error'));
+	}
+
+	private static function uploadError(string $phraseCode, ?array $replace = null): Error
+	{
+		Loc::loadMessages(__DIR__ . '/../Service/Editor/ChangeSetApplier.php');
+		$message = (string)Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED');
+		Loc::loadMessages(__FILE__);
+		$displayText = (string)Loc::getMessage($phraseCode, $replace);
+
+		return trim($displayText) !== ''
+			? new EditorRefusal($message, 'write-rejected', $displayText)
+			: new Error($message, 'write-rejected');
 	}
 }

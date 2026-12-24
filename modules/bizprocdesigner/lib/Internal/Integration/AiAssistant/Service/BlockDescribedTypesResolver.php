@@ -116,7 +116,13 @@ final class BlockDescribedTypesResolver
 	private function makeConditionDescription(): string
 	{
 		return 'A rule condition decides whether the rule of the node fires and which output of the node the'
-			. ' process leaves by. This is the "operator" of such a condition. '
+			. ' process leaves by. Its "field" is {"object":"Document","fieldId":"<FIELD>"} for a field of the'
+			. ' document, Variable, Parameter or Constant with the id for the data of the template, and for an'
+			. ' output of a block that runs before the node the id of that block or the name of the sub-action as'
+			. ' "object" and the id of the output, optionally followed by ".<FIELD>", as "fieldId" - never'
+			. ' "Activity" and never a {=...} expression; a WORKFLOW process has no document of its own, so there'
+			. ' "Document" carries the field "ID" alone, and a field of the document of the trigger t1 is'
+			. ' {"object":"t1","fieldId":"ReturnDocument.CATEGORY_ID"}. This is the "operator" of such a condition. '
 			. ConditionOperatorDictionary::contractText('the rule', [Operator::Modified])
 		;
 	}

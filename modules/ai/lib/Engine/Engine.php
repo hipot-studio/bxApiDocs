@@ -113,6 +113,12 @@ abstract class Engine
 			return $error;
 		}
 
+		$moduleId = $this->context->getModuleId();
+		if ($moduleId === 'im' && !CompanyQuotaModeService::canShowImQuotaDetails($this->context->getUserId()))
+		{
+			return new Error($error->getMessage(), CompanyQuotaError::CODE);
+		}
+
 		$details = null;
 		if ($detailsProvider !== null)
 		{
@@ -131,7 +137,9 @@ abstract class Engine
 			$detailsUrl,
 			$details?->type,
 			$details,
-			usePaidPromo: in_array($this->context->getModuleId(), ['crm', 'landing', 'call'], true),
+			usePaidPromo: in_array($moduleId, ['crm', 'landing', 'call', 'im', 'tasks'], true),
+			useHelpdeskPaidPromo: in_array($moduleId, ['crm', 'im', 'tasks'], true),
+			linkToHelpdeskPaidPromo: $moduleId === 'tasks',
 		);
 	}
 

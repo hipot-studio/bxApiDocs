@@ -50,7 +50,7 @@ abstract class CAllTimeManReportDaily
 			return false;
 
 		CTimeZone::Disable();
-		$ID = $DB->Add('b_timeman_report_daily', $arFields, array('REPORT', 'TASKS', 'EVENTS'));
+		$ID = $DB->Add('b_timeman_report_daily', self::encodeReport($arFields), array('REPORT', 'TASKS', 'EVENTS'));
 		CTimeZone::Enable();
 		if ($ID > 0 && $isSystem === false)
 		{
@@ -78,8 +78,9 @@ abstract class CAllTimeManReportDaily
 		if (!self::CheckFields('UPDATE', $arFields))
 			return false;
 
+		$dbFields = self::encodeReport($arFields);
 		CTimeZone::Disable();
-		$strUpdate = $DB->PrepareUpdate('b_timeman_report_daily', $arFields);
+		$strUpdate = $DB->PrepareUpdate('b_timeman_report_daily', $dbFields);
 		CTimeZone::Enable();
 
 		$query = 'UPDATE b_timeman_report_daily SET '.$strUpdate.' WHERE ID=\''.intval($ID).'\'';
@@ -88,8 +89,8 @@ abstract class CAllTimeManReportDaily
 		{
 			$arBinds = array();
 
-			if (isset($arFields['REPORT']))
-				$arBinds['REPORT'] = $arFields['REPORT'];
+			if (isset($dbFields['REPORT']))
+				$arBinds['REPORT'] = $dbFields['REPORT'];
 			if (isset($arFields['TASKS']))
 				$arBinds['TASKS'] = $arFields['TASKS'];
 			if (isset($arFields['EVENTS']))
@@ -532,6 +533,30 @@ abstract class CAllTimeManReportDaily
 	public static function Reopen($ENTRY_ID)
 	{
 		$GLOBALS['DB']->Query("DELETE FROM b_timeman_report_daily WHERE ENTRY_ID='".intval($ENTRY_ID)."'");
+	}
+
+	private static function encodeReport(array $fields): array
+	{
+		if (isset($fields['REPORT']))
+		{
+			$fields['REPORT'] = \Bitrix\Main\Text\Emoji::encode($fields['REPORT']);
+		}
+
+		return $fields;
+	}
+}
+
+class CTimeManReportDailyDBResult extends CDBResult
+{
+	public function Fetch()
+	{
+		$row = parent::Fetch();
+		if (is_array($row) && isset($row['REPORT']))
+		{
+			$row['REPORT'] = \Bitrix\Main\Text\Emoji::decode($row['REPORT']);
+		}
+
+		return $row;
 	}
 }
 ?>

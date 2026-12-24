@@ -52,7 +52,7 @@ class OfficeEmployeeTable extends DataManager
 		return OfficeEmployeeCollection::class;
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))

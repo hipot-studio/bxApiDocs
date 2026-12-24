@@ -95,7 +95,7 @@ class Delete extends AbstractCommand
 				$this->unlockInReverse($lockedIds);
 				$this->logFailure(__FUNCTION__, 'office ' . $lockId . ' is held by another operation');
 
-				return $result->addError($this->getSaveFailedError());
+				return $result->addError(new Error('The office is held by another operation', OfficeErrorCode::BUSY));
 			}
 
 			$lockedIds[] = $lockId;

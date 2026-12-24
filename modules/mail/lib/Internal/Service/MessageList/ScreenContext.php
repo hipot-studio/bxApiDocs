@@ -24,6 +24,11 @@ final class ScreenContext
 	 *                                  the tree is one per mailbox and the client hangs its own.
 	 * @param array|null $savedFilter The filter a screen has already read. Null means nobody read it
 	 *                                yet and the page reads it itself.
+	 * @param bool $conversationsAvailable Whether the portal offers grouping.
+	 * @param bool $conversationsEnabled Whether the user enables grouping.
+	 * @param string|null $conversationCursor Next grouped-page cursor; null on the first page.
+	 * @param array<int, string> $mailboxEmails Canonical mailbox addresses by mailbox ID.
+	 * @param string|null $pageCursor Cursor supplied by the client, before resolving the mode.
 	 */
 	public function __construct(
 		public readonly int $userId,
@@ -42,9 +47,24 @@ final class ScreenContext
 		public readonly array $filterPresets = [],
 		public readonly array $directoryMenuItems = [],
 		public readonly ?array $savedFilter = null,
+		public readonly bool $conversationsAvailable = false,
+		public readonly bool $conversationsEnabled = false,
+		public readonly ?string $conversationCursor = null,
+		public readonly array $mailboxEmails = [],
 		public readonly bool $messageDeleteAllowed = false,
+		public readonly ?string $pageCursor = null,
 	)
 	{
+	}
+
+	public function withConversationCursor(?string $cursor): self
+	{
+		if ($cursor === $this->conversationCursor)
+		{
+			return $this;
+		}
+
+		return new self(...[...get_object_vars($this), 'conversationCursor' => $cursor]);
 	}
 
 	/**
@@ -53,6 +73,11 @@ final class ScreenContext
 	public function getMailboxIdsForFilter(): array
 	{
 		return $this->isAllMailMode ? $this->mailboxIds : [$this->mailboxId];
+	}
+
+	public function findMailboxEmail(int $mailboxId): ?string
+	{
+		return $this->mailboxEmails[$mailboxId] ?? null;
 	}
 
 	public function isFavoritesSection(): bool

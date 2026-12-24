@@ -77,7 +77,8 @@ final class ClientCreation
 		if ($entityTypeId === \CCrmOwnerType::Deal)
 		{
 			if (
-				($categoryId > 0 && !DealCategory::exists($categoryId))
+				$categoryId === null
+				|| ($categoryId > 0 && !DealCategory::exists($categoryId))
 				|| !$permissions->canAddItemsInCategory($entityTypeId, $categoryId)
 			)
 			{
@@ -88,6 +89,11 @@ final class ClientCreation
 		}
 
 		$factory = $this->container->getFactory($entityTypeId);
+		if (!$factory)
+		{
+			return $result->addError(ErrorCode::getAccessDeniedError());
+		}
+
 		$defaultCategoryId = $this->getDefaultCategoryId($factory);
 		$canAdd = $defaultCategoryId !== null
 			? $permissions->canAddItemsInCategory($entityTypeId, $defaultCategoryId)
@@ -153,6 +159,11 @@ final class ClientCreation
 			}
 
 			$factory = $this->container->getFactory($entityTypeId);
+			if (!$factory)
+			{
+				continue;
+			}
+
 			$item = [
 				'entityTypeIds' => [$entityTypeId],
 				'title' => $factoryMetadata['title'],
@@ -170,9 +181,18 @@ final class ClientCreation
 			else
 			{
 				$permissions = $this->permissions->entityType();
-				$canAdd = $factory->isCategoriesSupported()
-					? $permissions->canAddItemsInCategory($entityTypeId, $factory->getDefaultCategory()->getId())
-					: $permissions->canAddItems($entityTypeId);
+				if ($factory->isCategoriesSupported())
+				{
+					$defaultCategoryId = $factory->getDefaultCategory()?->getId();
+					$canAdd =
+						$defaultCategoryId !== null
+						&& $permissions->canAddItemsInCategory($entityTypeId, $defaultCategoryId)
+					;
+				}
+				else
+				{
+					$canAdd = $permissions->canAddItems($entityTypeId);
+				}
 				if (!$canAdd)
 				{
 					continue;
@@ -262,9 +282,13 @@ final class ClientCreation
 		$ids = [];
 		foreach ($categories as $category)
 		{
-			if ($permissions->entityType()->canAddItemsInCategory($factory->getEntityTypeId(), $category->getId()))
+			$categoryId = $category->getId();
+			if (
+				$categoryId !== null
+				&& $permissions->entityType()->canAddItemsInCategory($factory->getEntityTypeId(), $categoryId)
+			)
 			{
-				$ids[] = $category->getId();
+				$ids[] = $categoryId;
 			}
 		}
 

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Api\Enum\Template\TemplatePublicationType;
 
 final class RecordPublicationRequest
@@ -15,6 +16,9 @@ final class RecordPublicationRequest
 		public readonly int $userId,
 		public readonly TemplatePublicationType $publicationType,
 		public readonly array $templateFields = [],
+		public readonly ?TemplateChangeAttribution $attribution = null,
+		public readonly ?array $baseState = null,
+		public readonly bool $endsPilot = false,
 	)
 	{}
 }

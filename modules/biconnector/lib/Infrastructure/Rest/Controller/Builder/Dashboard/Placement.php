@@ -8,6 +8,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Attribute\Quota;
 use Bitrix\BIConnector\Infrastructure\Rest\Controller\AbstractBuilderController;
 use Bitrix\BIConnector\Infrastructure\Rest\Dto\Builder\DashboardPlacementDto;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\GetPlacementRequest;
+use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\GetPlacementOptionsRequest;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\SetPlacementRequest;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Operation\Builder\Placement\GetPlacementOperation;
@@ -44,7 +45,7 @@ final class Placement extends AbstractBuilderController
 		FailureCode::NotFound, FailureCode::AccessDenied, FailureCode::InvalidArgument,
 		FailureCode::FeatureDisabled, FailureCode::Unavailable, FailureCode::RateLimit,
 	)]
-	public function optionsAction(GetPlacementRequest $request): ArrayResponse
+	public function optionsAction(GetPlacementOptionsRequest $request): ArrayResponse
 	{
 		$result = ServiceLocator::getInstance()->get(GetPlacementOptionsOperation::class)->execute(
 			$request->dashboardId, $this->createActor(), $request->contextGroupId,

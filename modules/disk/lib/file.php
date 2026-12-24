@@ -4,7 +4,10 @@ namespace Bitrix\Disk;
 
 use Bitrix\Disk;
 use Bitrix\Disk\Analytics\DiskAnalytics;
+use Bitrix\Disk\Internal\Service\Encryption\ContentEncryptionResolver;
+use Bitrix\Disk\Public\Enum\ContentEncryptionState;
 use Bitrix\Disk\Document\Online\UserInfoToken;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryNudgeHandler;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
@@ -21,12 +24,14 @@ use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionException;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionResult;
+use Bitrix\Disk\Internal\Service\Audit\EditorSessionAuditService;
 use Bitrix\Disk\Internal\Service\CreatorNotify\ConfirmedCommitScheduler;
 use Bitrix\Disk\Internal\Service\CreatorNotify\ContentChangeNotifier;
 use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionNotifier;
 use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionOperation;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\EditPolicy;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictMark;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TrackedSetCleanupPublisher;
 use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailQueueService;
@@ -34,6 +39,7 @@ use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkSupportService;
 use Bitrix\Disk\Internal\Service\UploadCleanup\MarkerService;
+use Bitrix\Disk\Internal\Repository\TrashDeletionRunRepository;
 use Bitrix\Disk\Internals\AttachedObjectTable;
 use Bitrix\Disk\Internals\EditSessionTable;
 use Bitrix\Disk\Internals\Error\Error;
@@ -71,12 +77,36 @@ Loc::loadMessages(__FILE__);
 class File extends BaseObject
 {
 	private const EXPECTED_BASE_VERSION_OPTION = 'expectedBaseVersion';
+	private const PREPARED_CONTENT_HEADS_OPTION = 'preparedContentHeads';
+	/**
+	 * Option of a write: the encryption state of the content being written is already known
+	 * (int value of ContentEncryptionState, null for unknown), so the write reads nothing for it.
+	 * @internal
+	 */
+	public const OPTION_CONTENT_ENCRYPTION_STATE = 'CONTENT_ENCRYPTION_STATE';
+	/**
+	 * Option of a write of content: the id of the stored content (FILE_ID) the write is based on. The row
+	 * of the file is read for update, and the write lands only while that content is still the head one.
+	 */
+	public const EXPECTED_BASE_FILE_ID_OPTION = 'expectedBaseFileId';
+	/**
+	 * Option of {@see uploadVersion()}: the write always takes a version of its own and never joins the last one.
+	 */
+	public const DISABLE_VERSION_JOIN_OPTION = 'disableVersionJoin';
+	/**
+	 * Option of {@see uploadVersion()}: a {@see SyncConflictMark} put on the new version. The write never joins
+	 * the last version, exactly as with {@see DISABLE_VERSION_JOIN_OPTION}.
+	 */
+	public const SYNC_CONFLICT_MARK_OPTION = 'syncConflictMark';
 	private const ATTACHED_OBJECTS_DELETE_PORTION = 100;
 
 	public const FILE_OWNERSHIP_DATA_KEY = 'FILE_OWNERSHIP';
 	public const FILE_OWNERSHIP_BORROWED = 'borrowed';
 	public const FILE_OWNERSHIP_OWNED = 'owned';
 	public const DEFER_CREATED_AUDIT_DATA_KEY = 'DEFER_CREATED_AUDIT';
+
+	/** @internal */
+	public const DOCKED_UPLOAD_OPTION = 'dockedUpload';
 
 	const ERROR_COULD_NOT_SAVE_FILE           = 'DISK_FILE_22002';
 	const ERROR_COULD_NOT_COPY_FILE           = 'DISK_FILE_22003';
@@ -127,6 +157,8 @@ class File extends BaseObject
 	protected $externalHash;
 	/** @var string */
 	protected $etag;
+	/** @var int|null */
+	protected $encryptionState;
 	/** @var string */
 	protected $extension;
 	/** @var int */
@@ -183,13 +215,14 @@ class File extends BaseObject
 
 	/**
 	 * Checks rights to restore and delete versions of current file.
-	 * A version is a state of the file content, so managing versions is the right to update the content.
+	 * A version is a state of the file content, so managing versions is based on the right to update the content;
+	 * the security context may narrow it (the level of the unified link by default does not give it).
 	 * @param SecurityContext $securityContext Security context.
 	 * @return bool
 	 */
 	public function canManageVersions(SecurityContext $securityContext): bool
 	{
-		return $this->canUpdate($securityContext);
+		return (bool)$securityContext->canManageVersions($this->getRealObjectId());
 	}
 
 	/**
@@ -528,6 +561,31 @@ class File extends BaseObject
 	public function getEtag()
 	{
 		return $this->etag;
+	}
+
+	/**
+	 * Whether the content is an Office document encrypted with a password; null while it is not checked.
+	 */
+	public function getContentEncryptionState(): ?ContentEncryptionState
+	{
+		return $this->encryptionState === null ? null : ContentEncryptionState::tryFrom((int)$this->encryptionState);
+	}
+
+	/**
+	 * True only for content checked and found encrypted with a password.
+	 */
+	public function isPasswordProtected(): bool
+	{
+		return $this->getContentEncryptionState() === ContentEncryptionState::Encrypted;
+	}
+
+	/**
+	 * Takes the state just written for the content into the loaded model.
+	 * @internal
+	 */
+	public function rememberContentEncryptionState(ContentEncryptionState $state): void
+	{
+		$this->encryptionState = $state->value;
 	}
 
 	/**
@@ -875,6 +933,10 @@ class File extends BaseObject
 			return null;
 		}
 		$this->registerOwnedCopyFile($auditTransaction, $forkFileId);
+		if ($this->getContentEncryptionState() !== null)
+		{
+			$options[self::OPTION_CONTENT_ENCRYPTION_STATE] = $this->getContentEncryptionState()->value;
+		}
 
 		// The read of the stored content is paid for only where it can change the verdict at all
 		// (@see self::isContentHeadNeeded()), so a write outside the policy reaches no storage.
@@ -1156,17 +1218,26 @@ class File extends BaseObject
 	 * @param int $updatedBy Id of user.
 	 * @return bool
 	 */
-	public function switchToContentOfVersion(Version $version, $updatedBy): bool
+	public function switchToContentOfVersion(Version $version, $updatedBy, bool $isDockedUpload = false): bool
 	{
 		$this->markFormatPolicyChecked();
 
+		$options = [
+			WriteOperationContext::OPTION_KEY => WriteOperationContext::StoredContentMove,
+			self::DOCKED_UPLOAD_OPTION => $isDockedUpload,
+		];
+		// The content of the version becomes the content of the file, and so does its known state.
+		if ($version->getContentEncryptionState() !== null)
+		{
+			$options[self::OPTION_CONTENT_ENCRYPTION_STATE] = $version->getContentEncryptionState()->value;
+		}
 		$success = (bool)$this->updateContent(
 			[
 				'ID' => $version->getFileId(),
 				'FILE_SIZE' => $version->getSize(),
 			],
 			$updatedBy,
-			[WriteOperationContext::OPTION_KEY => WriteOperationContext::StoredContentMove],
+			$options,
 		);
 
 		if (!$success)
@@ -1268,15 +1339,21 @@ class File extends BaseObject
 
 			if (!$this->isFirstVersion())
 			{
-				$auditResult = (new AuditObjectEventProducer())->publishContentChanged(
-					$this,
-					(int)$this->getUpdatedBy(),
-					$oldSize,
-					(int)$this->getSize()
-				);
-				if (!$this->applyAuditResult($auditResult))
+				if (
+					($options[self::DOCKED_UPLOAD_OPTION] ?? false) !== true
+					&& !array_key_exists('editorSessionAudit', $options)
+				)
 				{
-					return false;
+					$auditResult = (new AuditObjectEventProducer())->publishContentChanged(
+						$this,
+						(int)$this->getUpdatedBy(),
+						$oldSize,
+						(int)$this->getSize(),
+					);
+					if (!$this->applyAuditResult($auditResult))
+					{
+						return false;
+					}
 				}
 
 				// The first version is the content the file was created with, and the creation of the file is
@@ -1469,9 +1546,15 @@ class File extends BaseObject
 			}
 		}
 
+		$encryptionState = array_key_exists(self::OPTION_CONTENT_ENCRYPTION_STATE, $options)
+			? $options[self::OPTION_CONTENT_ENCRYPTION_STATE]
+			: self::getContentEncryptionResolver()->detectForWrite((string)$this->getName(), (int)$file['ID'])?->value
+		;
+
 		return [$oldSize, $objectLock, [
 			'GLOBAL_CONTENT_VERSION' => (int)$this->getGlobalContentVersion() + 1,
 			'FILE_ID' => $file['ID'],
+			'ENCRYPTION_STATE' => $encryptionState,
 			'ETAG' => empty($file['ETAG']) ? $this->generateEtag() : $file['ETAG'],
 			'SIZE' => $file['FILE_SIZE'],
 			'UPDATE_TIME' => empty($file['UPDATE_TIME']) ? new DateTime() : $file['UPDATE_TIME'],
@@ -1588,14 +1671,18 @@ class File extends BaseObject
 	{
 		$this->errorCollection->clear();
 		$expectedBaseVersion = $options[self::EXPECTED_BASE_VERSION_OPTION] ?? null;
-		if (!$this->lockContentForWrite($expectedBaseVersion !== null))
+		$expectedBaseFileId = $options[self::EXPECTED_BASE_FILE_ID_OPTION] ?? null;
+		if (!$this->lockContentForWrite($expectedBaseVersion !== null || $expectedBaseFileId !== null))
 		{
 			$this->formatPolicyChecked = false;
 
 			return null;
 		}
 
-		if ($expectedBaseVersion !== null && !$this->matchesHtmlBaseVersion($expectedBaseVersion))
+		if (
+			($expectedBaseVersion !== null && !$this->matchesHtmlBaseVersion($expectedBaseVersion))
+			|| ($expectedBaseFileId !== null && (int)$this->fileId !== (int)$expectedBaseFileId)
+		)
 		{
 			$this->errorCollection[] = new Error('content_version_conflict', 'content_version_conflict');
 
@@ -1633,7 +1720,13 @@ class File extends BaseObject
 			return null;
 		}
 
-		$needToJoin = !$disableJoin && $this->isNeedToJoinVersion($createdBy);
+		$syncConflictMark = $options[self::SYNC_CONFLICT_MARK_OPTION] ?? null;
+		if (!$syncConflictMark instanceof SyncConflictMark)
+		{
+			$syncConflictMark = null;
+		}
+
+		$needToJoin = !$disableJoin && $syncConflictMark === null && $this->isNeedToJoinVersion($createdBy);
 		// The version the join rewrites is read once and serves both: the size the quota measures the
 		// write by, and the row the join itself writes. Nothing between the two touches that row.
 		$versionToJoin = $needToJoin ? $this->getLastVersion() : null;
@@ -1647,6 +1740,8 @@ class File extends BaseObject
 			return null;
 		}
 
+		$editorSessionAudit = $options['editorSessionAudit'] ?? null;
+		$oldSize = $editorSessionAudit !== null ? (int)$this->getSize() : 0;
 		$this->markFormatPolicyChecked();
 		if(!$this->updateContent($file, $createdBy, $options, $auditTransaction))
 		{
@@ -1658,6 +1753,8 @@ class File extends BaseObject
 			$lastVersion = $this->joinVersion($versionToJoin, $auditTransaction);
 			if ($lastVersion)
 			{
+				EditorSessionAuditService::schedule($auditTransaction, $this, $oldSize, $editorSessionAudit);
+
 				$afterCommit = function () use ($createdBy, $disableAutoBizProc): void {
 					$this->cleanVersionsOverLimitByTime($createdBy);
 					$this->tryToRunBizProcAfterEdit($disableAutoBizProc);
@@ -1681,6 +1778,12 @@ class File extends BaseObject
 		{
 			$extraVersionData['UPLOAD_INTENT_TOKEN'] = $options['UPLOAD_INTENT_TOKEN'];
 		}
+		if ($syncConflictMark !== null)
+		{
+			$extraVersionData['MISC_DATA'] = serialize([
+				Version::SYNC_CONFLICT_MISC_KEY => $syncConflictMark->toArray(),
+			]);
+		}
 
 		$versionModel = Version::add(array_merge(array(
 			'OBJECT_ID' => $this->id,
@@ -1695,6 +1798,7 @@ class File extends BaseObject
 			return null;
 		}
 
+		EditorSessionAuditService::schedule($auditTransaction, $this, $oldSize, $editorSessionAudit);
 		$this->resetHeadVersionToAttachedObject($versionModel);
 
 		$afterCommit = function () use ($createdBy, $commentAttachedObjects, $versionModel, $disableAutoBizProc): void {
@@ -1836,7 +1940,55 @@ class File extends BaseObject
 			$options[WriteOperationContext::OPTION_KEY_SIGNATURE_CHECKED] = true;
 		}
 
-		return self::findFormatPolicyError($name, $options, $policyActorId, $contentHead);
+		$error = self::findFormatPolicyError($name, $options, $policyActorId, $contentHead);
+		if ($error === null)
+		{
+			// The upload is still a local file here; once stored, it may lie in a cloud.
+			$options[self::OPTION_CONTENT_ENCRYPTION_STATE] = self::getContentEncryptionResolver()
+				->detectForUpload($name, $fileArray)
+				?->value
+			;
+		}
+
+		return $error;
+	}
+
+	/**
+	 * @internal
+	 */
+	public static function getContentEncryptionResolver(): ContentEncryptionResolver
+	{
+		$serviceLocator = ServiceLocator::getInstance();
+		if (!$serviceLocator->has(ContentEncryptionResolver::class))
+		{
+			$serviceLocator->addInstance(ContentEncryptionResolver::class, new ContentEncryptionResolver());
+		}
+
+		return $serviceLocator->get(ContentEncryptionResolver::class);
+	}
+
+	/**
+	 * Prepares the content checks before a linked upload takes write locks.
+	 * A null head records that the write should continue without another storage read.
+	 *
+	 * @internal
+	 * @return array{preparedContentHeads: array<int, string|null>, CONTENT_ENCRYPTION_STATE: int|null}|null
+	 */
+	public static function prepareStoredUploadFormatOptions(int $fileId, int $actorId, string $name): ?array
+	{
+		$policyActorId = self::resolveFormatPolicyActorId($actorId);
+		if (self::findFormatPolicyError($name, [], $policyActorId) !== null)
+		{
+			return null;
+		}
+
+		return [
+			self::PREPARED_CONTENT_HEADS_OPTION => [
+				$fileId => self::readStoredContentHead($fileId, [], $policyActorId),
+			],
+			self::OPTION_CONTENT_ENCRYPTION_STATE => self::getContentEncryptionResolver()
+				->detectForWrite($name, $fileId)?->value,
+		];
 	}
 
 	/**
@@ -1965,6 +2117,15 @@ class File extends BaseObject
 		?bool $inCloud = null,
 	): ?string
 	{
+		$preparedHeads = $options[self::PREPARED_CONTENT_HEADS_OPTION] ?? [];
+		if (
+			empty($options[WriteOperationContext::OPTION_KEY_SIGNATURE_CHECKED])
+			&& array_key_exists($fileId, $preparedHeads)
+		)
+		{
+			return $preparedHeads[$fileId];
+		}
+
 		if (!self::isContentHeadNeeded($options, $actorId))
 		{
 			return null;
@@ -2152,7 +2313,11 @@ class File extends BaseObject
 	public function findPersonalQuotaErrorForVersionUpload(array $fileArray, $createdBy, array $options): ?Error
 	{
 		$realObject = $this->getRealObject();
-		$joinsTheLastVersion = $realObject !== null && $realObject->isNeedToJoinVersion($createdBy);
+		$joinsTheLastVersion = $realObject !== null
+			&& empty($options[self::DISABLE_VERSION_JOIN_OPTION])
+			&& empty($options[self::SYNC_CONFLICT_MARK_OPTION])
+			&& $realObject->isNeedToJoinVersion($createdBy)
+		;
 
 		return self::findPersonalQuotaErrorForUpload(
 			$fileArray,
@@ -2744,7 +2909,12 @@ class File extends BaseObject
 		{
 			$fileArray['UPDATE_TIME'] = $updateTime;
 		}
-		$version = $this->addVersion($fileArray, $createdBy, false, $options);
+		$version = $this->addVersion(
+			$fileArray,
+			$createdBy,
+			!empty($options[self::DISABLE_VERSION_JOIN_OPTION]) || !empty($options[self::SYNC_CONFLICT_MARK_OPTION]),
+			$options,
+		);
 		if(!$version)
 		{
 			CFile::delete($fileId);
@@ -2826,9 +2996,15 @@ class File extends BaseObject
 	 * @param Version $version Version which need to restore.
 	 * @param int $createdBy Id of user.
 	 * @param string|null $expectedBaseVersion Expected current HTML content hash prefix.
+	 * @param int|null $expectedBaseFileId Id of the stored content (FILE_ID) the restore is based on.
 	 * @return bool
 	 */
-	public function restoreFromVersion(Version $version, $createdBy, ?string $expectedBaseVersion = null)
+	public function restoreFromVersion(
+		Version $version,
+		$createdBy,
+		?string $expectedBaseVersion = null,
+		?int $expectedBaseFileId = null,
+	)
 	{
 		$this->errorCollection->clear();
 
@@ -2851,6 +3027,15 @@ class File extends BaseObject
 		// that content as it judges any other: the bytes of a revision stored before the policy may
 		// carry a format the policy now names, and the name of the file promises nothing about them.
 		$options = $expectedBaseVersion === null ? [] : [self::EXPECTED_BASE_VERSION_OPTION => $expectedBaseVersion];
+		if ($expectedBaseFileId !== null)
+		{
+			$options[self::EXPECTED_BASE_FILE_ID_OPTION] = $expectedBaseFileId;
+		}
+		// The clone holds the bytes of the version, so a known state of the version is the state of the clone.
+		if ($version->getContentEncryptionState() !== null)
+		{
+			$options[self::OPTION_CONTENT_ENCRYPTION_STATE] = $version->getContentEncryptionState()->value;
+		}
 		if ($this->addVersion(\CFile::getFileArray($forkFileId), $createdBy, true, $options) === null)
 		{
 			\CFile::delete($forkFileId);
@@ -3000,6 +3185,7 @@ class File extends BaseObject
 		//</editor-fold>
 
 		Driver::getInstance()->getRightsManager()->setAfterMove($this, $rightsCodesBeforeMove);
+		$this->scheduleSessionTerminationAfterMove((int)$movedBy);
 
 		$subscribersAfterMove = Driver::getInstance()->collectSubscribers($this);
 		Driver::getInstance()->sendChangeStatus($subscribersAfterMove);
@@ -3080,13 +3266,19 @@ class File extends BaseObject
 
 		try
 		{
-			$status = $this->markDeletedInternal(
+			$deletionRun = null;
+			$write = fn() => $this->markDeletedInternal(
 				$deletedBy,
 				ObjectTable::DELETED_TYPE_ROOT,
 				$auditTransaction,
 			);
+			$status = $alreadyDeleted ? $write() : $this->writeToTrashInOrder($write, $deletionRun);
 			if ($status && !$alreadyDeleted)
 			{
+				if ($deletionRun !== null)
+				{
+					$this->scheduleSessionTerminationAfterTrash((int)$deletedBy, $auditTransaction, $deletionRun);
+				}
 				$sendNotification = static function (): void {
 					Driver::getInstance()->getDeletionNotifyManager()->send();
 				};
@@ -3222,6 +3414,17 @@ class File extends BaseObject
 	 */
 	public function delete($deletedBy)
 	{
+		return $this->deleteFile($deletedBy, isDockedUpload: false);
+	}
+
+	/** @internal */
+	public function deleteUncommittedUpload(int $deletedBy): bool
+	{
+		return $this->deleteFile($deletedBy, isDockedUpload: true);
+	}
+
+	private function deleteFile($deletedBy, bool $isDockedUpload): bool
+	{
 		$this->errorCollection->clear();
 
 		if(Configuration::isEnabledObjectLock())
@@ -3236,7 +3439,10 @@ class File extends BaseObject
 			}
 		}
 
-		$rootSnapshot = (new AuditSnapshotBuilder())->buildObjectSnapshot($this);
+		$rootSnapshot = $isDockedUpload || AuditOperationContextStack::isAuditSkipped()
+			? null
+			: (new AuditSnapshotBuilder())->buildObjectSnapshot($this)
+		;
 		$this->currentState = static::STATE_DELETE_PROCESS;
 		$versionFileIds = [];
 
@@ -3248,11 +3454,20 @@ class File extends BaseObject
 
 		$deleted = $this->runAuditCoveredMutation(function (AuditTransaction $transaction) use (
 			$deletedBy,
+			$isDockedUpload,
 			&$versionFileIds,
 			$rootSnapshot,
 			$publishesTombstone,
 			$tombstoneAudience,
 		): bool {
+			// The row of the file is locked before its sessions go: a session record brought back after a failed drop
+			// takes the same lock, so it comes either before the deletion, which takes it then, or not at all, see
+			// DocumentSessionTable::addUnlessPresent().
+			$objectId = (int)$this->id;
+			Application::getConnection()->query(
+				'SELECT ID FROM ' . ObjectTable::getTableName() . " WHERE ID = {$objectId} FOR UPDATE",
+			);
+
 			$success = EditSessionTable::deleteByFilter(array(
 				'OBJECT_ID' => $this->id,
 			));
@@ -3267,6 +3482,8 @@ class File extends BaseObject
 			Document\Models\DocumentSessionTable::deleteBatch([
 				'OBJECT_ID' => $this->id,
 			]);
+			// deleted for good, the file is never deleted to the trash can again
+			(new TrashDeletionRunRepository())->deleteOf([(int)$this->id]);
 
 			// The rows of the interaction set are the only record of who held the file by an interaction and
 			// by no right of their own. A child of a cascade publishes no tombstone the holder could be
@@ -3380,17 +3597,20 @@ class File extends BaseObject
 				$this->publishTombstoneToJournal($deletedBy, $tombstoneAudience);
 			}
 
-			$auditResult = (new AuditObjectEventProducer())->publishPermanentlyDeleted(
-				$this,
-				(int)$deletedBy,
-				'object',
-				$rootSnapshot,
-			);
-			if (!$auditResult->isSuccess())
+			if (!$isDockedUpload)
 			{
-				$this->errorCollection->add($auditResult->getErrors());
+				$auditResult = (new AuditObjectEventProducer())->publishPermanentlyDeleted(
+					$this,
+					(int)$deletedBy,
+					'object',
+					$rootSnapshot,
+				);
+				if (!$auditResult->isSuccess())
+				{
+					$this->errorCollection->add($auditResult->getErrors());
 
-				return false;
+					return false;
+				}
 			}
 
 			return true;
@@ -3432,6 +3652,7 @@ class File extends BaseObject
 			'STORAGE_ID' => $this->getStorageId(),
 		)));
 		$event->send();
+		DeliveryNudgeHandler::onAfterDeleteFile((int)$this->getId());
 
 		return true;
 	}
@@ -3517,6 +3738,8 @@ class File extends BaseObject
 
 			'OBJECT_CREATE_TIME'=> $this->createTime,
 			'OBJECT_UPDATE_TIME'=> $this->updateTime,
+
+			'ENCRYPTION_STATE' => $this->encryptionState,
 		);
 	}
 
@@ -3684,6 +3907,7 @@ class File extends BaseObject
 			'VIEW_ID' => 'viewId',
 			'ETAG' => 'etag',
 			'PREVIEW' => 'preview',
+			'ENCRYPTION_STATE' => 'encryptionState',
 		));
 
 		return $shelve;

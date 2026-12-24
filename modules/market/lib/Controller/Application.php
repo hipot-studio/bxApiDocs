@@ -2,6 +2,7 @@
 
 namespace Bitrix\Market\Controller;
 
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\CurrentUser;
@@ -10,7 +11,13 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Market\Application\Installed;
+use Bitrix\Market\Application\InstalledListAccess;
+use Bitrix\Market\Internal\Config\Feature\UninstallFormFlag;
 use Bitrix\Market\Internal\Services\AiSearch\SearchTelemetryTracker;
+use Bitrix\Market\Internal\Services\AiSearch\Visitor;
+use Bitrix\Market\Internal\Services\UninstallForm\RemovalReasonStorage;
+use Bitrix\Market\Public\Command\ReviewSupport\SendReviewToSupportCommand;
+use Bitrix\Market\Public\Provider\ReviewSupportProvider;
 use Bitrix\Market\Rest\Actions;
 use Bitrix\Market\Rest\Transport;
 use Bitrix\Rest\AppTable;
@@ -72,13 +79,33 @@ class Application extends Controller
 		return $installResult;
 	}
 
-	public function uninstallAction(string $code, string $clean = 'N', string $from = null): array
+	public function uninstallAction(
+		string $code,
+		string $clean = 'N',
+		string $from = null,
+		string $reasonCode = '',
+		string $reasonText = '',
+	): array
 	{
 		if (!Loader::includeModule('rest')) {
 			return [
 				'error' => 'ERROR_LOADS_MODULE_REST',
 				'errorDescription' => Loc::getMessage('MARKET_ERROR_LOADS_MODULE_REST'),
 			];
+		}
+
+		if (
+			Feature::isEnabled(UninstallFormFlag::class)
+			&& InstalledListAccess::isAdmin()
+		)
+		{
+			try
+			{
+				(new RemovalReasonStorage())->keep($code, $reasonCode, $reasonText, Visitor::createCurrent());
+			}
+			catch (\Throwable)
+			{
+			}
 		}
 
 		return \Bitrix\Rest\Marketplace\Application::uninstall($code, ($clean === 'Y'), $from);
@@ -128,6 +155,28 @@ class Application extends Controller
 		}
 
 		return $result;
+	}
+
+	public function reviewSupportAvailabilityAction(
+		string $appCode, $currentRating,
+	): AjaxJson
+	{
+		$result = (new ReviewSupportProvider())->getAvailabilityForReview(
+			(int)CurrentUser::get()->getId(), $appCode, $currentRating,
+		);
+
+		return AjaxJson::createSuccess($result->getData());
+	}
+
+	public function executeReviewSupportAction(
+		string $appCode, $currentRating, string $reviewText,
+	): AjaxJson
+	{
+		$result = (new SendReviewToSupportCommand(
+			(int)CurrentUser::get()->getId(), $appCode, $currentRating, $reviewText,
+		))->run();
+
+		return AjaxJson::createSuccess($result->getData());
 	}
 
 	public function addReviewAction(string $appCode, string $reviewText, int $currentRating, string $isSite): AjaxJson
@@ -219,6 +268,20 @@ class Application extends Controller
 		}
 
 		return AjaxJson::createSuccess();
+	}
+
+	public function configureActions(): array
+	{
+		$actions = parent::configureActions();
+		foreach (['reviewSupportAvailability', 'executeReviewSupport'] as $action)
+		{
+			$actions[$action] = [
+				'-prefilters' => [ActionFilter\HttpMethod::class],
+				'+prefilters' => [new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])],
+			];
+		}
+
+		return $actions;
 	}
 
 	protected function getDefaultPreFilters(): array

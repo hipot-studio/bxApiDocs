@@ -29,6 +29,11 @@ class DigestSetupPortalConditions
 		return Feature::isBuilderEnabled();
 	}
 
+	public function isRightsTariffEnabled(): bool
+	{
+		return Feature::isBiBuilderRightsEnabled();
+	}
+
 	public function isAiEnabled(): bool
 	{
 		return Feature::isBitrixGptBiConstructorEnabled();

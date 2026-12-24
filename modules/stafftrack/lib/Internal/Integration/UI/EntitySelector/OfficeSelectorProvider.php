@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Bitrix\StaffTrack\Internal\Integration\UI\EntitySelector;
 
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\StaffTrack\Dictionary\OfficeStaffVisibility;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\UserService;
 use Bitrix\StaffTrack\Internal\Model\Office;
 use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
+use Bitrix\StaffTrack\Internal\Service\Office\EmployeeListVisibility;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeScope;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
 use Bitrix\StaffTrack\Internal\Service\Office\PhotoService;
+use Bitrix\StaffTrack\Internal\Service\Office\ProfileAssignmentPolicy;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
 use Bitrix\UI\EntitySelector\Item;
@@ -28,14 +32,22 @@ class OfficeSelectorProvider extends BaseProvider
 		'bgColor' => 'var(--ui-color-accent-soft-blue-3)',
 	];
 
+	private ?OfficeScope $scope = null;
+
 	/**
-	 * @param array{excludedIds?: mixed} $options The options of the entity as the client sent them.
+	 * @param array{excludedIds?: mixed, assigneeId?: mixed} $options
 	 */
 	public function __construct(array $options = [])
 	{
 		parent::__construct();
 
 		$this->options['excludedIds'] = $this->normalizeIds($options['excludedIds'] ?? []);
+
+		$assigneeId = $this->normalizeId($options['assigneeId'] ?? null);
+		if ($assigneeId !== null)
+		{
+			$this->options['assigneeId'] = $assigneeId;
+		}
 	}
 
 	public function isAvailable(): bool
@@ -53,7 +65,13 @@ class OfficeSelectorProvider extends BaseProvider
 
 	public function getItems(array $ids): array
 	{
-		return $this->makeItems($this->getOfficeRepository()->getByIds($ids));
+		$scope = $this->resolveScope();
+		$offices = array_filter(
+			$this->getOfficeRepository()->getByIds($ids),
+			fn (Office $office): bool => $scope->contains((int)$office->getId(), $this->readStaffVisibility($office)),
+		);
+
+		return $this->makeItems($offices);
 	}
 
 	public function fillDialog(Dialog $dialog): void
@@ -69,7 +87,7 @@ class OfficeSelectorProvider extends BaseProvider
 			}
 		}
 
-		$offices = $this->getOfficeRepository()->getListLimited(self::INITIAL_LIMIT);
+		$offices = $this->getOfficeRepository()->getListLimited(self::INITIAL_LIMIT, $this->resolveScope());
 		foreach ($this->makeItems($offices) as $item)
 		{
 			$dialog->addRecentItem($item);
@@ -80,9 +98,39 @@ class OfficeSelectorProvider extends BaseProvider
 	{
 		$searchQuery->setCacheable(false);
 
-		$offices = $this->getOfficeRepository()->findByTitleSubstring($searchQuery->getQuery(), self::SEARCH_LIMIT);
+		$offices = $this->getOfficeRepository()->findByTitleSubstring(
+			$searchQuery->getQuery(),
+			self::SEARCH_LIMIT,
+			$this->resolveScope(),
+		);
 
 		$dialog->addItems($this->makeItems($offices));
+	}
+
+	protected function resolveScope(): OfficeScope
+	{
+		if ($this->scope === null)
+		{
+			$currentUserId = $this->getCurrentUserId();
+			$assigneeId = $this->getOption('assigneeId');
+
+			$this->scope = $assigneeId === null
+				? $this->getEmployeeListVisibility()->getVisibleScope($currentUserId)
+				: $this->getProfileAssignmentPolicy()->getScope($currentUserId, (int)$assigneeId)
+			;
+		}
+
+		return $this->scope;
+	}
+
+	protected function getEmployeeListVisibility(): EmployeeListVisibility
+	{
+		return new EmployeeListVisibility();
+	}
+
+	protected function getProfileAssignmentPolicy(): ProfileAssignmentPolicy
+	{
+		return new ProfileAssignmentPolicy();
 	}
 
 	protected function getOfficeRepository(): OfficeRepository
@@ -152,14 +200,27 @@ class OfficeSelectorProvider extends BaseProvider
 		$normalized = [];
 		foreach ($ids as $id)
 		{
-			$id = is_int($id) || is_string($id) ? filter_var($id, FILTER_VALIDATE_INT) : false;
-			if ($id !== false && $id > 0)
+			$id = $this->normalizeId($id);
+			if ($id !== null)
 			{
 				$normalized[$id] = $id;
 			}
 		}
 
 		return array_values($normalized);
+	}
+
+	private function normalizeId(mixed $id): ?int
+	{
+		$id = is_int($id) || is_string($id) ? filter_var($id, FILTER_VALIDATE_INT) : false;
+
+		return $id !== false && $id > 0 ? $id : null;
+	}
+
+	private function readStaffVisibility(Office $office): OfficeStaffVisibility
+	{
+		return OfficeStaffVisibility::tryFrom((string)$office->getStaffVisibility())
+			?? OfficeStaffVisibility::REQUEST;
 	}
 
 	private function makeItem(Office $office, ?string $avatarUrl): Item

@@ -19,4 +19,6 @@ enum Operator: string
 	case In = 'in';
 
 	case Between = 'between';
+
+	case Like = 'like';
 }

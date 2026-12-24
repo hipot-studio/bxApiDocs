@@ -6,6 +6,11 @@ class ActionFieldAssembler extends JsExtensionFieldAssembler
 {
 	private const EXTENSION_CLASS_NAME = 'ActionField';
 
+	public static function getSettingsUrl(int $mailboxId): string
+	{
+		return sprintf('/mail/config/edit?id=%d', $mailboxId);
+	}
+
 	/**
 	 * @param array $rawValue Raw row data with connection request fields.
 	 * @return string HTML rendered via parent JS extension with connection request params.
@@ -42,7 +47,7 @@ class ActionFieldAssembler extends JsExtensionFieldAssembler
 		}
 
 		$mailboxId = (int)$rawValue['ID'];
-		$url = sprintf("/mail/config/edit?id=%d", $mailboxId);
+		$url = self::getSettingsUrl($mailboxId);
 
 		return [
 			'url' => $url,
@@ -60,6 +65,6 @@ class ActionFieldAssembler extends JsExtensionFieldAssembler
 	{
 		$mailboxId = (int)$data['ID'];
 
-		return sprintf("/mail/config/edit?id=%d", $mailboxId);
+		return self::getSettingsUrl($mailboxId);
 	}
 }

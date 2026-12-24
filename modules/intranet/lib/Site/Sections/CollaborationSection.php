@@ -109,7 +109,7 @@ class CollaborationSection
 	{
 		$userId = (int)CurrentUser::get()->getId();
 		$cache = Cache::createInstance();
-		$cacheId = md5($userId . LANGUAGE_ID . SITE_ID . 'v4');
+		$cacheId = md5($userId . LANGUAGE_ID . SITE_ID . 'v5');
 		$cachePath = static::CACHE_PATH . '/' . substr(md5($userId), 0, 2) . '/' . $userId . '/';
 
 		if ($cache->initCache(static::CACHE_TTL, $cacheId, $cachePath))
@@ -466,7 +466,6 @@ class CollaborationSection
 			'url' => SITE_DIR . 'company/personal/user/' . CurrentUser::get()->getId() . '/disk/boards/',
 			'menuData' => [
 				'menu_item_id' => BoardCreateAction::MENU_ITEM_ID,
-				'sub_link_onclick' => BoardCreateAction::getOnClick(BoardCreateAction::ELEMENT_TOP_MENU),
 			],
 		];
 	}

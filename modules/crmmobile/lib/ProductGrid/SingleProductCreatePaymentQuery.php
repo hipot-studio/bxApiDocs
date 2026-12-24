@@ -10,7 +10,7 @@ class SingleProductCreatePaymentQuery extends SingleProductQuery
 	{
 		return [
 			...parent::getEnrichers(),
-			new CompleteBasketFieldsForNewProduct($this->entity),
+			new CompleteBasketFieldsForNewProduct(),
 		];
 	}
 }

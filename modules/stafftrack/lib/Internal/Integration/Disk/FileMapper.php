@@ -42,6 +42,21 @@ class FileMapper
 		return $result;
 	}
 
+	/** @return array{id: int, kind: 'image'|'video'|'file', name: string} */
+	public static function executorProofMetadata(int $diskId, array $data): array
+	{
+		$type = strtolower((string)($data['CONTENT_TYPE'] ?? ''));
+		$kind = 'file';
+		if ($type !== 'image/svg+xml' && preg_match('~^(image|video)/[a-z0-9.+-]+$~D', $type, $matches))
+		{
+			$kind = $matches[1];
+		}
+
+		$name = ($data['ORIGINAL_NAME'] ?? '') ?: $data['FILE_NAME'];
+
+		return ['id' => $diskId, 'kind' => $kind, 'name' => (string)$name];
+	}
+
 	private static function isImage(string $contentType): bool
 	{
 		return str_starts_with($contentType, 'image/');

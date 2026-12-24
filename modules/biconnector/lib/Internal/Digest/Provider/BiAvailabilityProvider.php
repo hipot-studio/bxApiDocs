@@ -33,6 +33,11 @@ class BiAvailabilityProvider
 		return Feature::isBuilderEnabled();
 	}
 
+	public function isRightsTariffEnabled(): bool
+	{
+		return Feature::isBiBuilderRightsEnabled();
+	}
+
 	/**
 	 * A portal without intranet has no tool list to check against, so the tool
 	 * counts as available there.

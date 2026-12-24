@@ -760,7 +760,14 @@ class AvatarManager
 
 		static $cachedContacts = [];
 
-		$newEmails = array_diff($emails, array_keys($cachedContacts));
+		// the book keeps an address in the lower case, a header may spell it otherwise
+		$normalized = [];
+		foreach ($emails as $email)
+		{
+			$normalized[$email] = MailContactTable::normalizeEmail((string)$email);
+		}
+
+		$newEmails = array_values(array_diff(array_unique($normalized), array_keys($cachedContacts)));
 
 		if (!empty($newEmails))
 		{
@@ -781,17 +788,26 @@ class AvatarManager
 				),
 				'filter' => array(
 					'=USER_ID' => $this->currentUserId,
-					'@EMAIL' => $emails,
+					'@EMAIL' => $newEmails,
 				),
 			))->fetchAll();
 
 			foreach ($fetchedContacts as $contact)
 			{
-				$cachedContacts[$contact['EMAIL']] = $contact;
+				$cachedContacts[MailContactTable::normalizeEmail((string)$contact['EMAIL'])] ??= $contact;
 			}
 		}
 
-		return array_intersect_key($cachedContacts, array_flip($emails));
+		$contacts = [];
+		foreach ($normalized as $email => $key)
+		{
+			if (isset($cachedContacts[$key]))
+			{
+				$contacts[$email] = $cachedContacts[$key];
+			}
+		}
+
+		return $contacts;
 	}
 
 	protected function fetchEmployeeAvatars(array $emails): ?array

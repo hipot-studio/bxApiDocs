@@ -48,14 +48,15 @@ final class DatabaseErrorDiagnostic
 				$query = $cause instanceof SqlQueryException ? (string)$cause->getQuery() : '';
 				$state = null;
 				$code = null;
-				if (preg_match('/\A(?:ERROR|FATAL|PANIC):\s+([0-9A-Z]{5}):\s*/', $message, $match))
-				{
-					$state = $match[1];
-					$message = substr($message, strlen($match[0]));
-				}
-				elseif (preg_match('/\A\(([1-9][0-9]{0,5})\) /', $message, $match))
+				if (preg_match('/\A\(([1-9][0-9]{0,5})\) /', $message, $match))
 				{
 					$code = (int)$match[1];
+					$message = substr($message, strlen($match[0]));
+				}
+				// PostgreSQL localizes the severity label in verbose errors, while the SQLSTATE stays fixed.
+				elseif (preg_match('/\A[^:\r\n]+:\h+([0-9A-Z]{5}):\h*/', $message, $match))
+				{
+					$state = $match[1];
 					$message = substr($message, strlen($match[0]));
 				}
 

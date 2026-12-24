@@ -298,6 +298,9 @@ class Letter extends Base
 			case Recipient\Type::PHONE:
 				$code = MainMessage\iBase::CODE_SMS;
 				break;
+			case Recipient\Type::IM:
+				$code = MainMessage\iBase::CODE_IM;
+				break;
 			default:
 				return null;
 		}
@@ -438,6 +441,7 @@ class Letter extends Base
 			$data['CAMPAIGN_ID'] = Campaign::getDefaultId(SITE_ID);
 			$this->set('CAMPAIGN_ID', $data['CAMPAIGN_ID']);
 		}
+		$initializingPreset = !$initialId && TriggerCampaign::isInitializingPreset((int)$data['CAMPAIGN_ID']);
 
 		// parent letter setting for triggers
 		if (!$id && $data['IS_TRIGGER'] === 'Y')
@@ -464,11 +468,18 @@ class Letter extends Base
 		if ($this->filterDataByChanging($data, $previousData))
 		{
 			$id = $this->saveByEntity(LetterTable::getEntity(), $id, $data);
+			if ($this->hasErrors())
+			{
+				return $id;
+			}
 		}
 
 		if ($this->canChangeSegments())
 		{
-			$this->saveDataSegments($id, $segmentsInclude, $segmentsExclude);
+			if (!$initializingPreset || $segmentsInclude || $segmentsExclude)
+			{
+				$this->saveDataSegments($id, $segmentsInclude, $segmentsExclude);
+			}
 
 			$data['DATE_UPDATE'] = new DateTime();
 			$this->saveByEntity(LetterTable::getEntity(), $id, $data);
@@ -480,7 +491,10 @@ class Letter extends Base
 		}
 
 		// update template use count
-		$this->updateTemplateUseCount($data, $previousData);
+		if (!$initializingPreset)
+		{
+			$this->updateTemplateUseCount($data, $previousData);
+		}
 
 		// change status for init recipients
 		if (!$initialId && !$this->isTrigger())
@@ -821,12 +835,15 @@ class Letter extends Base
 	 */
 	public function isSupportReiterate()
 	{
-		if (in_array($this->getMessage()->getCode(), ['rc_lead', 'rc_deal']))
+		$messageCode = $this->getMessage()->getCode();
+		if (in_array($messageCode, ['rc_lead', 'rc_deal'], true))
 		{
 			return true;
 		}
 
-		return !Integration\Bitrix24\Service::isPortal();
+		return !Integration\Bitrix24\Service::isPortal()
+			|| ($messageCode === MainMessage\Adapter::CODE_MAIL && !Integration\Bitrix24\Service::isCloud())
+		;
 	}
 
 	/**

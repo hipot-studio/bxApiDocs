@@ -12,6 +12,7 @@ use Bitrix\Main\Web\Json;
 /**
  * What a node of a protected test run would have done: the targets of its SIDE_EFFECT declaration and the fields of
  * its properties map, computed on the live activity as the system, under the rule of {@see IntentSanitizer}.
+ * A map field with 'Sensitive' => true is listed only as set when filled, its value is never formatted.
  */
 final class SideEffectIntentBuilder
 {
@@ -149,8 +150,11 @@ final class SideEffectIntentBuilder
 					continue;
 				}
 
-				$fields[] = ['label' => $label]
-					+ $this->fieldValueOf($property, $value, $documentType, $documentService);
+				$fields[] = ['label' => $label] + (
+					($property['Sensitive'] ?? false) === true
+						? ['kind' => 'set', 'values' => []]
+						: $this->fieldValueOf($property, $value, $documentType, $documentService)
+				);
 				$labels[$label] = true;
 			}
 			catch (\Throwable)

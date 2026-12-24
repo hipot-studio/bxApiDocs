@@ -79,29 +79,38 @@ final class AppliedFilters
 		return $result;
 	}
 
+	public function validateCallerPeriod(array $appliedFilters): Result
+	{
+		foreach ($appliedFilters as $filter)
+		{
+			if (($filter['name'] ?? '') === 'period')
+			{
+				$result = self::checkPeriodWithinYearLimit($filter['value'] ?? null);
+				if (!$result->isSuccess())
+				{
+					return $result;
+				}
+			}
+		}
+
+		return new Result();
+	}
+
 	/**
-	 * Resolve final applied_filters list with the default period filled in if
-	 * the caller didn't pass one. Validates caller-supplied period.
-	 *
-	 * The default is filled in only for a dashboard whose period the portal resolves:
-	 * a dashboard with its own default in the Superset builder gets no period from here,
-	 * exactly as it gets none in the embedded url ({@see EmbeddedFilter\NativeFilterBuilder}).
-	 * Superset applies that default itself when the request carries no period, so the
-	 * numbers the assistant gets are the ones the dashboard shows. Which interval that
-	 * was, the overview response does not tell: `meta.period` only echoes a period the
-	 * portal has sent.
-	 *
-	 * On success, `getData()['filters']` holds the resolved list.
+	 * Success data contains filters; forChartData also adds period metadata.
+	 * Period: {from, to, source: caller|portal} or {value: string, source: dashboard}.
+	 * Chart reads require a common scoped period and treat "No filter" as unset.
 	 */
 	public function resolve(
 		Model\SupersetDashboard $dashboard,
 		Dto\Dashboard $dashboardConfig,
 		array $appliedFilters,
+		bool $forChartData = false,
+		array $chartIds = [],
 	): Result
 	{
 		$result = new Result();
-
-		$hasPeriod = false;
+		$callerPeriod = null;
 		foreach ($appliedFilters as $filter)
 		{
 			if (($filter['name'] ?? '') === 'period')
@@ -112,22 +121,158 @@ final class AppliedFilters
 					return $periodCheck;
 				}
 
-				$hasPeriod = true;
+				$callerPeriod = [
+					'from' => $filter['value']['from'],
+					'to' => $filter['value']['to'],
+				];
 			}
 		}
 
-		if ($hasPeriod || EmbeddedFilter\DateTime::isResolvedByDashboard($dashboardConfig->nativeFilterConfig))
+		if ($callerPeriod !== null)
+		{
+			return $result->setData(['filters' => $appliedFilters] + ($forChartData
+				? ['period' => $callerPeriod + ['source' => 'caller']]
+				: []));
+		}
+
+		if ($forChartData)
+		{
+			$periodResult = self::resolveChartDataDefaultPeriod($dashboardConfig, $chartIds);
+			if (!$periodResult->isSuccess())
+			{
+				return $periodResult;
+			}
+			$value = $periodResult->getData()['value'];
+			if ($value !== null)
+			{
+				return $result->setData([
+					'filters' => $appliedFilters,
+					'period' => ['value' => $value, 'source' => 'dashboard'],
+				]);
+			}
+		}
+		elseif (EmbeddedFilter\DateTime::isResolvedByDashboard($dashboardConfig->nativeFilterConfig))
 		{
 			return $result->setData(['filters' => $appliedFilters]);
 		}
 
 		$defaultPeriod = self::resolveDashboardDefaultPeriod($dashboard);
-		$appliedFilters[] = [
-			'name' => 'period',
-			'value' => self::trimPeriodToYearLimit($defaultPeriod) ?? $defaultPeriod,
-		];
+		$period = self::trimPeriodToYearLimit($defaultPeriod) ?? $defaultPeriod;
+		$appliedFilters[] = ['name' => 'period', 'value' => $period];
 
-		return $result->setData(['filters' => $appliedFilters]);
+		return $result->setData(['filters' => $appliedFilters] + ($forChartData
+			? ['period' => $period + ['source' => 'portal']]
+			: []));
+	}
+
+	private static function resolveChartDataDefaultPeriod(Dto\Dashboard $dashboard, array $chartIds): Result
+	{
+		$positions = $dashboard->positionJson === null
+			? ($dashboard->jsonMetadata['positions'] ?? [])
+			: json_decode($dashboard->positionJson, true)
+		;
+		$parents = [];
+		foreach (is_array($positions) ? $positions : [] as $node)
+		{
+			if (!is_array($node) || ($node['type'] ?? '') !== 'CHART')
+			{
+				continue;
+			}
+			$chartId = $node['meta']['chartId'] ?? null;
+			if (!is_int($chartId))
+			{
+				continue;
+			}
+			$parents[$chartId] = is_array($node['parents'] ?? null)
+				? array_filter($node['parents'], 'is_string')
+				: []
+			;
+		}
+
+		$periods = [];
+		$hasRealDefault = false;
+		foreach ($dashboard->nativeFilterConfig as $filter)
+		{
+			$value = EmbeddedFilter\DateTime::getConfiguredDefaultValue([$filter]);
+			if ($value === null)
+			{
+				continue;
+			}
+			$hasRealDefault = $hasRealDefault || $value !== EmbeddedFilter\DateTime::NO_TIME_RANGE;
+			$scope = $filter['scope'] ?? [];
+			if (!is_array($scope))
+			{
+				if (!in_array($scope, ['', false, 0, 0.0], true))
+				{
+					continue;
+				}
+				$scope = [];
+			}
+			$rootPath = $scope['rootPath'] ?? null;
+			if (
+				$rootPath === []
+				|| (!is_array($rootPath) && !in_array($rootPath, [null, '', false, 0, 0.0], true))
+			)
+			{
+				continue;
+			}
+			$root = is_array($rootPath) ? array_filter($rootPath, 'is_string') : [];
+			$global = $root === [] || in_array('ROOT_ID', $root, true);
+			$excluded = is_array($scope['excluded'] ?? null) ? array_filter($scope['excluded'], 'is_int') : [];
+			foreach ($chartIds as $chartId)
+			{
+				if (
+					!in_array($chartId, $excluded, true)
+					&& ($global || array_intersect($parents[$chartId] ?? [], $root) !== [])
+				)
+				{
+					$periods[$chartId] = $value;
+				}
+			}
+		}
+
+		$common = null;
+		$hasCommon = false;
+		$inconsistent = false;
+		foreach ($chartIds as $chartId)
+		{
+			if (!array_key_exists($chartId, $periods) && $hasRealDefault)
+			{
+				$inconsistent = true;
+				break;
+			}
+			$value = $periods[$chartId] ?? null;
+			if ($value === EmbeddedFilter\DateTime::NO_TIME_RANGE)
+			{
+				$value = null;
+			}
+			if ($hasCommon && $common !== $value)
+			{
+				$inconsistent = true;
+				break;
+			}
+			$common = $value;
+			$hasCommon = true;
+		}
+		$result = new Result();
+		if ($inconsistent)
+		{
+			return $result->addError(new Error(
+				'The requested charts do not share a configured period. '
+				. 'Pass an explicit common period in appliedFilters.',
+				'inconsistent_chart_period',
+			));
+		}
+
+		return $result->setData(['value' => $common]);
+	}
+
+	public static function needsPeriodConfirmation(array $nativeFilters, array $callerFilters, array $meta): bool
+	{
+		return !isset($meta['period'])
+			&& !in_array('period', array_column($callerFilters, 'name'), true)
+			&& EmbeddedFilter\DateTime::hasNativeDateRangePreset($nativeFilters)
+		;
 	}
 
 	/**
@@ -152,9 +297,7 @@ final class AppliedFilters
 
 			if ($name === 'period' && is_array($value) && !empty($value['from']) && !empty($value['to']))
 			{
-				$extraFormData['time_range'] =
-					$value['from'] . ' : ' . self::shiftToExclusiveEnd((string)$value['to'])
-				;
+				$extraFormData['time_range'] = self::toSupersetTimeRange((string)$value['from'], (string)$value['to']);
 
 				continue;
 			}
@@ -241,7 +384,7 @@ final class AppliedFilters
 		return $bestName;
 	}
 
-	private static function checkPeriodWithinYearLimit(mixed $value): Result
+	public static function checkPeriodWithinYearLimit(mixed $value): Result
 	{
 		$result = new Result();
 
@@ -319,11 +462,12 @@ final class AppliedFilters
 	 * Applied here rather than in {@see resolve()} so that the period echoed back
 	 * to the agent keeps the inclusive end the caller asked for.
 	 */
-	private static function shiftToExclusiveEnd(string $date): string
+	public static function toSupersetTimeRange(string $from, string $to): string
 	{
-		$timestamp = strtotime($date . ' +1 day');
+		$timestamp = strtotime($to . ' +1 day');
+		$exclusiveEnd = $timestamp === false ? $to : date('Y-m-d', $timestamp);
 
-		return $timestamp === false ? $date : date('Y-m-d', $timestamp);
+		return $from . ' : ' . $exclusiveEnd;
 	}
 
 	/**

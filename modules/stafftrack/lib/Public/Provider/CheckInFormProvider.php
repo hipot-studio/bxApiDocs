@@ -127,7 +127,7 @@ class CheckInFormProvider
 	}
 
 	/**
-	 * @return list<array{dialogId: string, dialogName: string|null, dialogAvatar: string|null}>
+	 * @return list<array{dialogId: string, dialogName: string|null, dialogAvatar: string|null, dialogType: string|null}>
 	 */
 	private function getAvailableDialogs(int $userId): array
 	{
@@ -152,6 +152,7 @@ class CheckInFormProvider
 				'dialogId' => (string)$dialog['dialogId'],
 				'dialogName' => $dialog['dialogName'] ?? null,
 				'dialogAvatar' => $dialog['dialogAvatar'] ?? null,
+				'dialogType' => $dialog['dialogType'] ?? null,
 			];
 		}
 
@@ -169,6 +170,7 @@ class CheckInFormProvider
 			'dialogId' => null,
 			'dialogName' => null,
 			'dialogAvatar' => null,
+			'dialogType' => null,
 		];
 	}
 

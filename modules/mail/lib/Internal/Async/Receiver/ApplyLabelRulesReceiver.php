@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Internal\Async\Receiver;
 
 use Bitrix\Mail\Internal\Async\Message\ApplyLabelRulesMessage;
+use Bitrix\Mail\Internal\Service\Label\LabelCountersService;
 use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Mail\Internal\Service\Label\MessageNotLinkedException;
 use Bitrix\Mail\Internal\Service\Label\RuleApplier;
@@ -60,6 +61,10 @@ class ApplyLabelRulesReceiver extends AbstractReceiver
 		}
 		finally
 		{
+			if (PHP_SAPI === 'cli')
+			{
+				(new LabelCountersService())->flushPendingPushes();
+			}
 			$this->applier = null;
 			$this->batchLabelService = null;
 			$this->deferAcknowledgements = false;

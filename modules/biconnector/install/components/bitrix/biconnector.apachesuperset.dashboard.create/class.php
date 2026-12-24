@@ -214,8 +214,7 @@ class ApacheSupersetDashboardCreateComponent
 
 		$editableGroups = AccessController::getCurrent()->getAllowedGroupValue(ActionDictionary::ACTION_BIC_DASHBOARD_EDIT);
 
-		$groups = $data['groups'] ?? [];
-		$groups = array_intersect($groups, $editableGroups);
+		$groups = DashboardGroupService::getDashboardCreateGroupIds($data['groups'] ?? [], $editableGroups);
 		if (empty($groups))
 		{
 			$this->errorCollection[] = new Error(Loc::getMessage('DASHBOARD_CREATE_FORM_SAVE_EMPTY_GROUPS'));
@@ -261,7 +260,7 @@ class ApacheSupersetDashboardCreateComponent
 			$data['id'] = $dashboard->getId();
 			$data['title'] = $dashboard->getTitle();
 			$data['detailUrl'] = $dashboard->getOrmObject()->getDetailUrl()->getUri();
-			$data['groupIds'] = $editableGroups;
+			$data['groupIds'] = $groups;
 
 			$data['columns'] = $gridRow['columns'];
 			$data['actions'] = $gridRow['actions'];

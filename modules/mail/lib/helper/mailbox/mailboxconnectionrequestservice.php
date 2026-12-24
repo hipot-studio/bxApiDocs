@@ -8,6 +8,8 @@ use Bitrix\Mail\Helper\Enum\MailboxConnectionRequestStatus;
 use Bitrix\Mail\Helper\Message;
 use Bitrix\Mail\Internal\Async\Message\RepairConnectionRequestChatsMessage;
 use Bitrix\Mail\Integration\Im\ConnectionRequestChat;
+use Bitrix\Mail\Internal\Exception\LockNotAcquiredException;
+use Bitrix\Mail\Internal\Service\Lock\MasterNamedLock;
 use Bitrix\Mail\Internals\MailboxConnectionRequestTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
@@ -16,7 +18,6 @@ use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Data\AddResult;
-use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
@@ -27,8 +28,15 @@ final class MailboxConnectionRequestService
 {
 	public const ERROR_LIMIT_EXCEEDED = 'MAIL_CONNECTION_REQUEST_LIMIT_EXCEEDED';
 	public const ERROR_MESSAGE_DELIVERY_FAILED = 'MAIL_CONNECTION_REQUEST_MESSAGE_DELIVERY_FAILED';
+	public const ERROR_REQUEST_NOT_FOUND = 'MAIL_CONNECTION_REQUEST_NOT_FOUND';
+	public const ERROR_REQUEST_NOT_PENDING = 'MAIL_CONNECTION_REQUEST_NOT_PENDING';
+	public const ERROR_REQUEST_BUSY = 'MAIL_CONNECTION_REQUEST_BUSY';
 	private const ERROR_ACCESS_DENIED = 'MAIL_CONNECTION_REQUEST_ACCESS_DENIED';
 	private const CONNECTION_REQUEST_RESPONSIBLE_ADMIN_ID_OPTION = 'connection_request_responsible_admin_id';
+
+	private const REQUEST_LOCK_PREFIX = 'mail_connection_request_';
+	private const REQUESTER_LOCK_PREFIX = 'mail_connection_request_requester_';
+	private const REQUESTER_LOCK_TIMEOUT = 10;
 
 	private const PENDING_COUNT_CACHE_TTL = 3600;
 	private const PENDING_COUNT_CACHE_KEY = 'mailbox_connection_request_pending_count';
@@ -36,10 +44,12 @@ final class MailboxConnectionRequestService
 	private const PENDING_COUNT_CACHE_DIR_BASE = '/mail/mailbox_connection_request_pending_count';
 
 	private int $userId;
+	private MasterNamedLock $lock;
 
-	public function __construct(?int $userId = null)
+	public function __construct(?int $userId = null, ?MasterNamedLock $lock = null)
 	{
 		$this->userId = $userId ?? (int)CurrentUser::get()->getId();
+		$this->lock = $lock ?? new MasterNamedLock();
 	}
 
 	public function getUserId(): int
@@ -53,6 +63,22 @@ final class MailboxConnectionRequestService
 	}
 
 	public function createRequest(string $comment = ''): Result
+	{
+		try
+		{
+			return $this->lock->run(
+				self::REQUESTER_LOCK_PREFIX . $this->userId,
+				self::REQUESTER_LOCK_TIMEOUT,
+				fn (): Result => $this->createRequestLocked($comment),
+			);
+		}
+		catch (LockNotAcquiredException)
+		{
+			return (new Result())->setData(['isRepeat' => true]);
+		}
+	}
+
+	private function createRequestLocked(string $comment): Result
 	{
 		$result = new Result();
 
@@ -111,6 +137,11 @@ final class MailboxConnectionRequestService
 
 	public function rejectRequest(int $requestId): Result
 	{
+		return $this->runLockedOnRequest($requestId, fn (): Result => $this->rejectLockedRequest($requestId));
+	}
+
+	private function rejectLockedRequest(int $requestId): Result
+	{
 		$validationResult = $this->validatePendingRequest($requestId);
 		if (!$validationResult->isSuccess())
 		{
@@ -119,13 +150,13 @@ final class MailboxConnectionRequestService
 
 		$request = $validationResult->getData()['request'];
 
-		$updateResult = $this->updateRequestStatus($requestId, MailboxConnectionRequestStatus::Rejected, [
+		$updateResult = $this->updatePendingRequestStatus($requestId, MailboxConnectionRequestStatus::Rejected, [
 			'ADMIN_ID' => $this->userId,
 		]);
 
 		if (!$updateResult->isSuccess())
 		{
-			return (new Result())->addErrors($updateResult->getErrors());
+			return $updateResult;
 		}
 
 		$pendingCount = $this->invalidateAndNotifyPendingCountChange();
@@ -140,24 +171,72 @@ final class MailboxConnectionRequestService
 		return (new Result())->setData(['pendingCount' => $pendingCount]);
 	}
 
+	/**
+	 * Holds the request for the whole connection, so a parallel decision on it is refused and the
+	 * mailbox is created at most once. The access and the pending status are checked before the
+	 * mailbox is created.
+	 *
+	 * @param callable(int): int $connectMailbox gets the requester id and returns the id of the
+	 *     connected mailbox, or 0 when the connection failed; the caller keeps the errors of the connector
+	 * @return Result errors when the request was not taken or could not be completed; data:
+	 *     `mailboxId` (0 when nothing was connected) and `pendingCount` after a completion
+	 */
+	public function connectMailboxByRequest(int $requestId, callable $connectMailbox): Result
+	{
+		return $this->runLockedOnRequest(
+			$requestId,
+			function () use ($requestId, $connectMailbox): Result
+			{
+				$validationResult = $this->validatePendingRequest($requestId);
+				if (!$validationResult->isSuccess())
+				{
+					return $validationResult->setData(['mailboxId' => 0]);
+				}
+
+				$request = $validationResult->getData()['request'];
+				$mailboxId = (int)$connectMailbox((int)$request['REQUESTER_ID']);
+				if ($mailboxId <= 0)
+				{
+					return (new Result())->setData(['mailboxId' => 0]);
+				}
+
+				$completeResult = $this->completePendingRequest($request, $mailboxId);
+				$completeResult->setData(['mailboxId' => $mailboxId] + $completeResult->getData());
+
+				return $completeResult;
+			},
+		);
+	}
+
 	public function completeRequest(int $requestId, int $mailboxId): Result
 	{
-		$validationResult = $this->validatePendingRequest($requestId);
-		if (!$validationResult->isSuccess())
-		{
-			return $validationResult;
-		}
+		return $this->runLockedOnRequest(
+			$requestId,
+			function () use ($requestId, $mailboxId): Result
+			{
+				$validationResult = $this->validatePendingRequest($requestId);
+				if (!$validationResult->isSuccess())
+				{
+					return $validationResult;
+				}
 
-		$request = $validationResult->getData()['request'];
+				return $this->completePendingRequest($validationResult->getData()['request'], $mailboxId);
+			},
+		);
+	}
 
-		$updateResult = $this->updateRequestStatus($requestId, MailboxConnectionRequestStatus::Connected, [
+	private function completePendingRequest(array $request, int $mailboxId): Result
+	{
+		$requestId = (int)$request['ID'];
+
+		$updateResult = $this->updatePendingRequestStatus($requestId, MailboxConnectionRequestStatus::Connected, [
 			'MAILBOX_ID' => $mailboxId,
 			'ADMIN_ID' => $this->userId,
 		]);
 
 		if (!$updateResult->isSuccess())
 		{
-			return (new Result())->addErrors($updateResult->getErrors());
+			return $updateResult;
 		}
 
 		$mailbox = \Bitrix\Mail\MailboxTable::getList([
@@ -212,11 +291,18 @@ final class MailboxConnectionRequestService
 
 		$requestId = (int)$request['ID'];
 
-		$updateResult = $this->updateRequestStatus($requestId, MailboxConnectionRequestStatus::Cancelled);
+		return $this->runLockedOnRequest($requestId, fn (): Result => $this->cancelLockedRequest($request));
+	}
+
+	private function cancelLockedRequest(array $request): Result
+	{
+		$requestId = (int)$request['ID'];
+
+		$updateResult = $this->updatePendingRequestStatus($requestId, MailboxConnectionRequestStatus::Cancelled);
 
 		if (!$updateResult->isSuccess())
 		{
-			return (new Result())->addErrors($updateResult->getErrors());
+			return $updateResult;
 		}
 
 		$this->invalidateAndNotifyPendingCountChange();
@@ -609,16 +695,55 @@ final class MailboxConnectionRequestService
 		]);
 	}
 
-	private function updateRequestStatus(
+	/**
+	 * Moves the request out of the pending status only if it is still pending: of two concurrent
+	 * transitions exactly one changes the row.
+	 */
+	private function updatePendingRequestStatus(
 		int $requestId,
 		MailboxConnectionRequestStatus $status,
 		array $fields = [],
-	): UpdateResult
+	): Result
 	{
 		$fields['STATUS'] = $status->value;
 		$fields['UPDATED_AT'] = new DateTime();
 
-		return MailboxConnectionRequestTable::update($requestId, $fields);
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$tableName = MailboxConnectionRequestTable::getTableName();
+		[$set, $binds] = $helper->prepareUpdate($tableName, $fields);
+
+		$connection->queryExecute(
+			'UPDATE ' . $helper->quote($tableName)
+			. ' SET ' . $set
+			. ' WHERE ' . $helper->quote('ID') . ' = ' . $requestId
+			. ' AND ' . $helper->quote('STATUS') . " = '"
+			. $helper->forSql(MailboxConnectionRequestStatus::Pending->value) . "'",
+			$binds,
+		);
+
+		if ($connection->getAffectedRowsCount() !== 1)
+		{
+			return (new Result())->addError(new Error('Request is not pending', self::ERROR_REQUEST_NOT_PENDING));
+		}
+
+		return new Result();
+	}
+
+	/**
+	 * Runs the action while holding the lock of the request. A request held by another process is
+	 * refused at once: waiting would hang on the connection of a mailbox.
+	 */
+	private function runLockedOnRequest(int $requestId, callable $action): Result
+	{
+		try
+		{
+			return $this->lock->run(self::REQUEST_LOCK_PREFIX . $requestId, 0, $action);
+		}
+		catch (LockNotAcquiredException)
+		{
+			return (new Result())->addError(new Error('Request is being processed', self::ERROR_REQUEST_BUSY));
+		}
 	}
 
 	private function validatePendingRequest(int $requestId): Result
@@ -635,14 +760,14 @@ final class MailboxConnectionRequestService
 		$request = $this->getRequestById($requestId);
 		if ($request === null)
 		{
-			$result->addError(new Error('Request not found'));
+			$result->addError(new Error('Request not found', self::ERROR_REQUEST_NOT_FOUND));
 
 			return $result;
 		}
 
 		if ($request['STATUS'] !== MailboxConnectionRequestStatus::Pending->value)
 		{
-			$result->addError(new Error('Request is not pending'));
+			$result->addError(new Error('Request is not pending', self::ERROR_REQUEST_NOT_PENDING));
 
 			return $result;
 		}

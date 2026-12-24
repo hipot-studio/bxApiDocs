@@ -3,8 +3,8 @@
 namespace Bitrix\StaffTrack\Provider;
 
 use Bitrix\Main\ArgumentException;
-use Bitrix\Main\Entity\ExpressionField;
 use Bitrix\Main\ObjectPropertyException;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
@@ -121,20 +121,25 @@ class ShiftProvider
 		$selectedDate = DateHelper::getInstance()->getServerDate($date);
 		$yesterdayDate = (clone $selectedDate)->add('-1 day');
 
+		// logic() is a getter and a setter at once, so a chain after it loses the type of the tree
+		$yesterdayFilter = Query::filter();
+		$yesterdayFilter->logic(ConditionTree::LOGIC_AND);
+		$yesterdayFilter
+			->where('SHIFT_DATE', $yesterdayDate)
+			->where('DATE_CREATE', '>=', $timeBeforeShiftStart)
+		;
+
+		$dateFilter = Query::filter();
+		$dateFilter->logic(ConditionTree::LOGIC_OR);
+		$dateFilter
+			->where('SHIFT_DATE', $selectedDate)
+			->where($yesterdayFilter)
+		;
+
 		$res = ShiftTable::query()
 			->setSelect(ShiftRegistry::DEFAULT_SELECT)
 			->where('USER_ID', $this->userId)
-			->where(
-				Query::filter()
-					->logic(ConditionTree::LOGIC_OR)
-					->where('SHIFT_DATE', $selectedDate)
-					->where(
-						Query::filter()
-							->logic(ConditionTree::LOGIC_AND)
-							->where('SHIFT_DATE', $yesterdayDate)
-							->where('DATE_CREATE', '>=', $timeBeforeShiftStart)
-					)
-			)
+			->where($dateFilter)
 			->setLimit(1)
 			->exec()
 		;

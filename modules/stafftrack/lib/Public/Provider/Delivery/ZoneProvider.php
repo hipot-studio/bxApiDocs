@@ -31,6 +31,19 @@ class ZoneProvider
 	}
 
 	/**
+	 * The zones by title alone, for a list to pick them from: the drivers are not read.
+	 *
+	 * @return list<array{id: int, title: string}> by identifier
+	 */
+	public function listTitles(): array
+	{
+		return array_map(
+			static fn (array $zone): array => ['id' => $zone['id'], 'title' => $zone['title']],
+			$this->repository()->listAll(),
+		);
+	}
+
+	/**
 	 * @return Zone|null
 	 */
 	public function get(int $zoneId): ?array

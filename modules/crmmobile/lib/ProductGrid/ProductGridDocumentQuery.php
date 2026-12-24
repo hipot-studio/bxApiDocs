@@ -70,7 +70,7 @@ final class ProductGridDocumentQuery
 		return new DocumentSummaryQuery(
 			$this->documentId,
 			$products,
-			$this->payment->getOrder()->getCurrency()
+			$this->payment?->getOrder()->getCurrency()
 		);
 	}
 
@@ -132,7 +132,6 @@ final class ProductGridDocumentQuery
 		{
 			return [];
 		}
-		/** @var Crm\Order\PayableItemCollection $shipmentItemCollection */
 		$payableItemCollection = $this->payment->getPayableItemCollection()->getBasketItems();
 
 		/** @var Crm\Order\PayableBasketItem $payableItem */
@@ -154,7 +153,7 @@ final class ProductGridDocumentQuery
 		return $productList;
 	}
 
-	private function completePrices($model, $row): array
+	private function completePrices(array $model, array $row): array
 	{
 		$vatRate = null;
 		if (array_key_exists('VAT_RATE', $row))

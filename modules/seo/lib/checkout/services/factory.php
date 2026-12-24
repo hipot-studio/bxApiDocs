@@ -35,6 +35,11 @@ class Factory
 			$oauthService = new AccountTBankBusiness();
 		}
 
+		if ($type === AccountSberB2b::TYPE_CODE)
+		{
+			$oauthService = new AccountSberB2b();
+		}
+
 		if ($oauthService)
 		{
 			$oauthService->setService(Seo\Checkout\Service::getInstance());

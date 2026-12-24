@@ -53,7 +53,7 @@ class PhotoService
 	public const ERROR_OFFICE_NOT_FOUND = OfficeErrorCode::NOT_FOUND;
 
 	public const ERROR_PHOTO_NOT_FOUND = 'STAFFTRACK_OFFICE_PHOTO_NOT_FOUND';
-	public const ERROR_LIMIT_REACHED = 'STAFFTRACK_OFFICE_PHOTO_LIMIT_REACHED';
+	public const ERROR_LIMIT_REACHED = OfficeErrorCode::PHOTO_LIMIT_REACHED;
 	public const ERROR_SAVE_FAILED = 'STAFFTRACK_OFFICE_PHOTO_SAVE_FAILED';
 	public const ERROR_DELETE_FAILED = 'STAFFTRACK_OFFICE_PHOTO_DELETE_FAILED';
 
@@ -181,6 +181,45 @@ class PhotoService
 		}
 
 		$saveResult = $this->saveRows($officeId, $storeResult->getData()['fileIds'], $userId);
+		if (!$saveResult->isSuccess())
+		{
+			return $result->addErrors($saveResult->getErrors());
+		}
+
+		return $result->setData(['photos' => $this->getPhotos($officeId)]);
+	}
+
+	public function addStoredFile(int $officeId, int $fileId, int $userId): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManagePhotos($officeId, $userId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		if ($this->officeRepository->getById($officeId) === null)
+		{
+			return $result->addError(new Error('Office not found', self::ERROR_OFFICE_NOT_FOUND));
+		}
+
+		if ($this->officePhotoRepository->countByOfficeId($officeId) >= self::MAX_PHOTOS)
+		{
+			return $result->addError(new Error(
+				'An office holds no more than ' . self::MAX_PHOTOS . ' photos',
+				self::ERROR_LIMIT_REACHED,
+			));
+		}
+
+		$storedFileIds = $this->moveFilesToStorage([$fileId], $userId);
+		if (count($storedFileIds) !== 1)
+		{
+			$this->discardFiles($storedFileIds);
+
+			return $result->addError($this->getStoreFailedError());
+		}
+
+		$saveResult = $this->saveRows($officeId, $storedFileIds, $userId);
 		if (!$saveResult->isSuccess())
 		{
 			return $result->addErrors($saveResult->getErrors());
@@ -478,7 +517,7 @@ class PhotoService
 			$this->logFailure(__FUNCTION__, 'office ' . $officeId . ' is held by another operation');
 			$this->discardFiles($fileIds);
 
-			return $result->addError($this->getStoreFailedError());
+			return $result->addError(new Error('The office is held by another operation', OfficeErrorCode::BUSY));
 		}
 
 		try

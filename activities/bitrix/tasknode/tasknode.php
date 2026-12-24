@@ -4,18 +4,22 @@ use Bitrix\Bizproc\Activity\Dto\ContentBlock;
 use Bitrix\Bizproc\Activity\Dto\ContentBlockContext;
 use Bitrix\Bizproc\Activity\Mixins\ErrorHandling;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\BaseType\Value\IterableValue;
+use Bitrix\Bizproc\BaseType\Value\IterableValueCursor;
+use Bitrix\Bizproc\BaseType\Value\UserIterator;
+use Bitrix\Bizproc\BaseType\Value\UserIteratorCursor;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\AutoRejectAction;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\Button;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ButtonCollection;
-use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ButtonSlotMap;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ButtonDecision;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ButtonStyle;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ChainPlan;
-use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ChainRules;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\CompletionEvaluator;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\CompletionRule;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\Configuration;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\Deadline;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\DefaultButtons;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\FieldsMode;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\OverdueAction;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\OverdueActionType;
@@ -26,6 +30,7 @@ use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ResponseField;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ResponseFieldCollection;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ResponseFieldDependency;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\ResponseFieldOption;
+use Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider;
 use Bitrix\Bizproc\Internal\Service\TestRun\ActivityDecisionApplicator;
 use Bitrix\Bizproc\Internal\Service\TestRun\TaskEventHandlers;
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
@@ -44,6 +49,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 class CBPTaskNode extends CBPActivity implements
+	IBPConfigurableActivity,
 	ActivityContentBlockProviderInterface,
 	IBPEventActivity,
 	IBPActivityExternalEventListener
@@ -77,9 +83,6 @@ class CBPTaskNode extends CBPActivity implements
 	private const PARAM_TASK_NAME = 'TaskName';
 	private const PARAM_TASK_DESCRIPTION = 'TaskDescription';
 	private const PARAM_USERS = 'Users';
-	private const PARAM_SEQUENTIAL = 'Sequential';
-	private const PARAM_CHAIN_SOURCE = 'ChainSource';
-	private const PARAM_CHAIN_RULES = 'ChainRules';
 	private const PARAM_COMPLETION_RULE = 'CompletionRule';
 	private const PARAM_BUTTONS = 'Buttons';
 	private const PARAM_FIELDS_MODE = 'FieldsMode';
@@ -108,6 +111,12 @@ class CBPTaskNode extends CBPActivity implements
 	private const RETURN_SELECTED_BUTTON_ID = 'SelectedButtonId';
 	private const RETURN_SELECTED_BUTTON_TITLE = 'SelectedButtonTitle';
 	private const RETURN_IS_TIMEOUT = 'IsTimeout';
+
+	/**
+	 * C-NOEXEC: the node left by its outcome of "no executors" without an answer of an executor on the step -
+	 * nobody to ask, or the step could not be opened. The same button pressed by an executor keeps it off.
+	 */
+	private const RETURN_NO_EXECUTORS = 'NoExecutors';
 
 	/** Which step of the chain the node ended on, and how many steps it walked; zeroes for an empty chain. */
 	private const RETURN_CHAIN_STEP_INDEX = 'ChainStepIndex';
@@ -150,6 +159,24 @@ class CBPTaskNode extends CBPActivity implements
 	private const ERROR_CODE_LIMIT_EXCEEDED = 'limitExceeded';
 	private const ERROR_CODE_DUPLICATE = 'duplicate';
 
+	/**
+	 * The results of a selection node the executors may be taken from, by the description of that node: a
+	 * return of the type `user_iterator` is a chain, and a return marked `UserSourceKind = flat` is one list
+	 * of employees. Either of them is the whole value of `Users` or none of it: an empty selection and a
+	 * failed one must mean "no executors" and not the other values of the field (ADR §3).
+	 */
+	private const USER_SOURCE_ACTIVITY = 'GetUserNode';
+	private const USER_SOURCE_KIND_KEY = 'UserSourceKind';
+	private const USER_SOURCE_FLAT = 'flat';
+	private const USER_SOURCE_CHAIN = 'chain';
+
+	/** @var array<string, string>|null the marked results by their names, read once per request */
+	private static ?array $userSourceReturns = null;
+
+	/** The property the panel keeps the rules of the node in, and the outcome of "no executors" in them. */
+	private const PARAM_RULES = 'Rules';
+	private const OUTCOME_NO_EXECUTORS = '@noExecutors';
+
 	private int $taskId = 0;
 
 	/**
@@ -172,14 +199,14 @@ class CBPTaskNode extends CBPActivity implements
 	private array $taskConfiguration = [];
 
 	/**
-	 * The answers accepted so far, as `userId => ['slot' => int, 'values' => array]`. Plain arrays and not
-	 * entities: the state travels inside the serialized workflow instance and must survive a portal that
+	 * The answers accepted so far, as `userId => ['button' => string, 'values' => array]`. Plain arrays and
+	 * not entities: the state travels inside the serialized workflow instance and must survive a portal that
 	 * was updated while the task was open - an answer of an older form carries the values it always did.
 	 *
-	 * The values are kept for the first answer on a slot alone: it is the one that wins the slot, and the
-	 * whole tree of the activities is rewritten on every step of the process while the task is open.
+	 * The values are kept for the first answer by a button alone: it is the one that wins for the button, and
+	 * the whole tree of the activities is rewritten on every step of the process while the task is open.
 	 *
-	 * @var array<int, array{slot: int, values?: array}>
+	 * @var array<int, array{button: string, values?: array}>
 	 */
 	private array $answers = [];
 
@@ -217,11 +244,15 @@ class CBPTaskNode extends CBPActivity implements
 	private int $reassignCount = 0;
 
 	/**
-	 * The chain of the sequential mode as it was read when the node started: executors of every step, one
-	 * task at a time ({@see self::snapshotChain()}). Empty for a node that is not sequential.
-	 *
-	 * The defaults of both fields are what makes a process serialized before this feature restorable: such
-	 * an instance is unserialized without them and reads the declaration of the class instead.
+	 * The chain the executors name: the value is one object for the whole instance of the process, so the
+	 * steps it gave this node are the steps every other holder of it reads ({@see IterableValue::cursor()}).
+	 * Null for a node whose executors are not a chain.
+	 */
+	private ?UserIterator $chain = null;
+
+	/**
+	 * The steps this node walked, one task each: the executors the tasks were given, in the order of the
+	 * walk ({@see self::takeNextChainStep()}).
 	 *
 	 * @var list<list<int>>
 	 */
@@ -231,12 +262,18 @@ class CBPTaskNode extends CBPActivity implements
 	private int $chainStepIndex = 0;
 
 	/**
-	 * The port the node has really chosen, null while it has chosen none ({@see self::chooseOutputPort()}).
-	 * The default of `outputPortId` is a real slot - the one of the first button, in an approval node the
-	 * approval itself - so a node that closes without having chosen sends the process down that branch. A
-	 * node with no outcome ends as a fault instead ({@see self::faultWithoutOutcome()}).
+	 * The walk of the node over the chain value of the process itself, not over a copy: the steps it takes are
+	 * kept by that value. A step this node skipped moves it on as well, so it runs ahead of the steps walked:
+	 * the cursor is of the chain, the steps walked are of the node. Null for a node whose executors are not
+	 * a chain.
 	 */
-	private ?int $chosenPortId = null;
+	private ?UserIteratorCursor $chainCursor = null;
+
+	/**
+	 * The node has nobody to ask and is over without a task: its outcome is "no executors" and the rules
+	 * choose the exit of it, the way they do after an answer ({@see self::closeWithoutExecutors()}).
+	 */
+	private bool $isClosedWithoutTask = false;
 
 	public function __construct($name)
 	{
@@ -247,6 +284,7 @@ class CBPTaskNode extends CBPActivity implements
 			self::RETURN_SELECTED_BUTTON_ID => ['Type' => FieldType::STRING],
 			self::RETURN_SELECTED_BUTTON_TITLE => ['Type' => FieldType::STRING],
 			self::RETURN_IS_TIMEOUT => ['Type' => FieldType::BOOL],
+			self::RETURN_NO_EXECUTORS => ['Type' => FieldType::BOOL],
 			self::RETURN_CHAIN_STEP_INDEX => ['Type' => FieldType::INT],
 			self::RETURN_CHAIN_STEP_COUNT => ['Type' => FieldType::INT],
 		]);
@@ -263,11 +301,8 @@ class CBPTaskNode extends CBPActivity implements
 			self::PARAM_TASK_NAME => '',
 			self::PARAM_TASK_DESCRIPTION => '',
 			self::PARAM_USERS => [],
-			self::PARAM_SEQUENTIAL => false,
-			self::PARAM_CHAIN_SOURCE => [],
-			self::PARAM_CHAIN_RULES => null,
 			self::PARAM_COMPLETION_RULE => CompletionRule::Any->value,
-			self::PARAM_BUTTONS => null,
+			self::PARAM_BUTTONS => DefaultButtons::toArray(),
 			self::PARAM_FIELDS_MODE => FieldsMode::None->value,
 			self::PARAM_RESPONSE_FIELDS => null,
 			self::PARAM_DELEGATION_TYPE => CBPTaskDelegationType::Subordinate,
@@ -278,6 +313,7 @@ class CBPTaskNode extends CBPActivity implements
 			self::RETURN_SELECTED_BUTTON_ID => '',
 			self::RETURN_SELECTED_BUTTON_TITLE => '',
 			self::RETURN_IS_TIMEOUT => false,
+			self::RETURN_NO_EXECUTORS => false,
 			self::RETURN_CHAIN_STEP_INDEX => 0,
 			self::RETURN_CHAIN_STEP_COUNT => 0,
 			self::RETURN_RESPONSE_FIELDS_MAP => [],
@@ -293,9 +329,6 @@ class CBPTaskNode extends CBPActivity implements
 			self::PARAM_TASK_NAME,
 			self::PARAM_TASK_DESCRIPTION,
 			self::PARAM_USERS,
-			self::PARAM_SEQUENTIAL,
-			self::PARAM_CHAIN_SOURCE,
-			self::PARAM_CHAIN_RULES,
 			self::PARAM_COMPLETION_RULE,
 			self::PARAM_BUTTONS,
 			self::PARAM_FIELDS_MODE,
@@ -319,12 +352,15 @@ class CBPTaskNode extends CBPActivity implements
 		$this->nextTimerAt = null;
 		$this->reminderSubscriptionIds = [];
 		$this->reassignCount = 0;
+		$this->chain = null;
 		$this->chainSteps = [];
 		$this->chainStepIndex = 0;
-		$this->chosenPortId = null;
+		$this->chainCursor = null;
+		$this->isClosedWithoutTask = false;
 		$this->{self::RETURN_SELECTED_BUTTON_ID} = '';
 		$this->{self::RETURN_SELECTED_BUTTON_TITLE} = '';
 		$this->{self::RETURN_IS_TIMEOUT} = false;
+		$this->{self::RETURN_NO_EXECUTORS} = false;
 		$this->{self::RETURN_CHAIN_STEP_INDEX} = 0;
 		$this->{self::RETURN_CHAIN_STEP_COUNT} = 0;
 
@@ -352,51 +388,65 @@ class CBPTaskNode extends CBPActivity implements
 			return CBPActivityExecutionStatus::Executing;
 		}
 
-		// no task means the node has nobody to wait for: either the chain was empty and the port of that
-		// outcome is chosen, or the node could not start at all and has chosen nothing. A node with nothing
-		// chosen must not close: closing leads the process by the port nobody chose and runs the actions of
-		// the node on the way; the engine finishes such a node as a fault instead
-		if ($this->chosenPortId === null)
+		// no task and nobody to ask is the outcome of "no executors": the node is over and the rules choose
+		// its exit. No task for any other reason - the configuration did not parse, the task service refused
+		// the task - is a fault: the rules must not run on an outcome nobody had
+		if ($this->isClosedWithoutTask)
 		{
-			$this->faultWithoutOutcome();
-
-			return CBPActivityExecutionStatus::Executing;
+			return CBPActivityExecutionStatus::Closed;
 		}
 
-		return CBPActivityExecutionStatus::Closed;
+		$this->faultWithoutOutcome();
+
+		return CBPActivityExecutionStatus::Executing;
 	}
 
 	public function subscribe(IBPActivityExternalEventListener $eventHandler): void
 	{
 		$this->isInEventActivityMode = true;
+		// the exit of the node is chosen by its rules once its own logic is over, exactly as a complex node
+		// chooses it ({@see self::onDeadEndReached()}); a rule that chose none ends the branch
+		$this->outputPortId = -1;
 
-		$config = $this->readConfiguration();
+		$chain = null;
+		$config = $this->readConfiguration($chain);
 		if ($config === null)
 		{
 			return;
 		}
 
-		if ($config->sequential)
+		if ($config->isChain)
 		{
-			$this->chainSteps = $this->snapshotChain($config);
+			$this->chain = $chain;
+			$this->chainSteps = [];
 			$this->chainStepIndex = 0;
-
-			if ($this->chainSteps === [])
+			$this->chainCursor = $chain?->cursor();
+			if ($chain !== null)
 			{
-				// nobody to ask: the node leaves by the port the author chose for that, without a task
-				$this->closeEmptyChain($config);
-
-				return;
+				$this->writeToTrackingService(
+					Loc::getMessage('BIZPROC_TASK_NODE_TRACK_CHAIN_STARTED', ['#LIMIT#' => $this->chainLimit()])
+				);
 			}
+
+			// the first step is computed now and not when the selection ran: who is absent is read today
+			$executors = $this->takeNextChainStep();
+		}
+		else
+		{
+			// the list is resolved before the task: nobody to ask is an outcome of its own, and not a task
+			// the service is asked to create for nobody
+			$executors = CBPHelper::extractUsers($config->users, $this->getRootActivity()->getDocumentId(), false);
 		}
 
-		if (!$this->startStep($config, 0))
+		if (empty($executors))
 		{
-			if ($config->sequential)
-			{
-				$this->closeBrokenChain($config);
-			}
+			$this->closeWithoutExecutors($config);
 
+			return;
+		}
+
+		if (!$this->startStep($config, 0, $executors))
+		{
 			return;
 		}
 
@@ -432,174 +482,145 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * The chain as the node walks it from now on. It is read once, at the start: a structure that changes
-	 * while the approval is running does not rewrite the steps of a chain already being walked, and a step
-	 * whose executors do not resolve is left out with a line in the journal instead of stopping the node.
+	 * The next step of the chain for this node, taken by {@see IterableValueCursor::next()} of the cursor over
+	 * the value of the process ({@see IterableValue::cursor()}): a step is computed when the node asks for it,
+	 * and the value keeps it, so whoever reads the chain later sees the step this node was given. An employee
+	 * this node has already asked is not asked again, and a step left with nobody after that is skipped. The
+	 * node walks no more steps than the bound of the chain.
 	 *
-	 * A step names participants and nothing else ({@see ChainPlan::filterParticipants()}): the value of
-	 * the source has been substituted once already, so a token of any other shape is dropped here with a
-	 * line in the journal instead of being read a second time. How many steps and how many codes a step
-	 * may hold is refused by the validation of the configuration, which is the point every read of the
-	 * properties goes through, this one included ({@see self::validateAndParseConfig()}); how many people
-	 * those codes may bring back is bounded here, where the portal answers them.
-	 *
-	 * Every line written from here numbers the steps of the source - the steps the settings name - and
-	 * says so, because a step left out of the plan moves the numbers of everything above it: the lines of
-	 * the walk itself ({@see self::taskCreatedNote()}) number the steps of the plan, and one journal must
-	 * not call two different steps the first step of the chain.
-	 *
-	 * @return list<list<int>>
+	 * @return list<int>|null the executors of the step, null when the chain has no step left for the node
 	 */
-	private function snapshotChain(Configuration $config): array
+	private function takeNextChainStep(): ?array
 	{
-		$documentId = $this->getRootActivity()->getDocumentId();
-		$sourceSteps = ChainPlan::parseSource($config->chainSource);
-		$stepCount = count($sourceSteps);
-
-		$resolved = [];
-		$expandedCodes = [];
-		$taken = [];
-		foreach ($sourceSteps as $index => $codes)
+		if ($this->chain === null)
 		{
-			$participants = ChainPlan::filterParticipants($codes);
-			$droppedCount = count($codes) - count($participants);
-			if ($droppedCount > 0)
+			return null;
+		}
+
+		$asked = [];
+		foreach ($this->chainSteps as $step)
+		{
+			$asked += array_fill_keys($step, true);
+		}
+
+		while (count($this->chainSteps) < $this->chainLimit())
+		{
+			$step = $this->chainCursor?->next();
+			if ($step === null)
 			{
-				// the tokens themselves stay out of the journal: they are a value of the document
+				return null;
+			}
+
+			$stepNumber = count($this->chainSteps) + 1;
+			if ($step->fromReserve)
+			{
+				$this->writeToTrackingService(
+					Loc::getMessage('BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_RESERVE', ['#STEP#' => $stepNumber])
+				);
+			}
+			if ($step->filteredOut > 0)
+			{
 				$this->writeToTrackingService(
 					Loc::getMessage(
-						'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_CODES_DROPPED',
-						['#STEP#' => $index + 1, '#COUNT#' => $stepCount, '#DROPPED#' => $droppedCount],
+						'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_FILTERED',
+						['#STEP#' => $stepNumber, '#COUNT#' => $step->filteredOut],
 					)
 				);
 			}
 
-			$users = $this->resolveStepExecutors(
-				$participants,
-				$documentId,
-				$index,
-				$stepCount,
-				$expandedCodes,
-				$taken,
-			);
-			if ($users === [])
+			$executors = [];
+			foreach ($step->userIds as $userId)
 			{
-				$this->writeToTrackingService(
-					Loc::getMessage(
-						'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_SKIPPED',
-						['#STEP#' => $index + 1, '#COUNT#' => $stepCount],
-					)
-				);
+				$userId = (int)$userId;
+				if ($userId > 0 && !isset($asked[$userId]))
+				{
+					$executors[$userId] = $userId;
+				}
+			}
+
+			if ($executors === [])
+			{
+				$this->writeToTrackingService(Loc::getMessage('BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_REPEATED'));
 
 				continue;
 			}
 
-			$resolved[] = $users;
-			$taken += array_fill_keys($users, true);
+			$executors = array_values($executors);
+			$droppedCount = count($executors) - ChainPlan::MAX_STEP_USERS;
+			if ($droppedCount > 0)
+			{
+				$this->writeToTrackingService(
+					Loc::getMessage(
+						'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_USERS_DROPPED',
+						[
+							'#STEP#' => $stepNumber,
+							'#LIMIT#' => ChainPlan::MAX_STEP_USERS,
+							'#DROPPED#' => $droppedCount,
+						],
+					)
+				);
+				$executors = array_slice($executors, 0, ChainPlan::MAX_STEP_USERS);
+			}
+
+			$this->chainSteps[] = $executors;
+
+			return $executors;
 		}
 
-		return ChainPlan::fromResolved($resolved)->steps();
+		return null;
 	}
 
 	/**
-	 * The executors of one step: its codes expanded one at a time, an employee named by several of them
-	 * counted once and an employee an earlier step has already asked left out here, before the step is
-	 * measured against the bound. Expansion is what the step really costs - a group code is answered by
-	 * the departments, the groups and the structure of the portal - so it is paid once per code of the
-	 * whole chain and stops for good as soon as the step is full ({@see ChainPlan::MAX_STEP_USERS}). A
-	 * step that filled up is cut down to the bound, and the journal says how many people were left out
-	 * of it and, when the step filled up before its last code, how many codes were never read at all.
-	 *
-	 * @param list<string> $participants
-	 * @param array<string, list<int>> $expandedCodes what the codes of this chain have already answered
-	 * @param array<int, true> $taken the executors the steps below have already been given
-	 * @return list<int>
+	 * How many steps the node walks: the bound of the chain itself when its rules name one, and never more
+	 * than the ceiling of the node - every step is a task of its own ({@see ChainPlan::MAX_STEPS}).
 	 */
-	private function resolveStepExecutors(
-		array $participants,
-		array $documentId,
-		int $index,
-		int $stepCount,
-		array &$expandedCodes,
-		array $taken,
-	): array
+	private function chainLimit(): int
 	{
-		$users = [];
-		$unreadCodes = 0;
+		$maxSteps = (int)($this->chain?->rules()['maxSteps'] ?? 0);
 
-		foreach ($participants as $position => $code)
+		return $maxSteps > 0 ? min($maxSteps, ChainPlan::MAX_STEPS) : ChainPlan::MAX_STEPS;
+	}
+
+	/**
+	 * The chain the resolved executors are: one value of the type `user_iterator` and nothing else. A list
+	 * of employees, whatever node it came from, is no chain.
+	 */
+	private static function chainOf(mixed $users): ?UserIterator
+	{
+		if ($users instanceof UserIterator)
 		{
-			if (count($users) >= ChainPlan::MAX_STEP_USERS)
-			{
-				$unreadCodes = count($participants) - $position;
-
-				break;
-			}
-
-			$key = ChainPlan::participantKey($code);
-			$expandedCodes[$key] ??= array_map('intval', CBPHelper::extractUsers([$code], $documentId, false));
-
-			foreach ($expandedCodes[$key] as $userId)
-			{
-				if ($userId > 0 && !isset($taken[$userId]))
-				{
-					$users[$userId] = true;
-				}
-			}
+			return $users;
 		}
 
-		$executors = array_keys($users);
-		$droppedCount = max(count($executors) - ChainPlan::MAX_STEP_USERS, 0);
-		if ($droppedCount > 0)
+		if (is_array($users) && count($users) === 1)
 		{
-			// the tally of the codes left unread is printed only when there were codes left to read
-			$this->writeToTrackingService(
-				Loc::getMessage(
-					$unreadCodes > 0
-						? 'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_USERS_TRUNCATED'
-						: 'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_USERS_DROPPED',
-					[
-						'#STEP#' => $index + 1,
-						'#COUNT#' => $stepCount,
-						'#LIMIT#' => ChainPlan::MAX_STEP_USERS,
-						'#DROPPED#' => $droppedCount,
-						'#CODES#' => $unreadCodes,
-					],
-				)
-			);
-		}
-		elseif ($unreadCodes > 0)
-		{
-			// nobody was left out: the step filled up exactly and the codes behind it were never read
-			$this->writeToTrackingService(
-				Loc::getMessage(
-					'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_CODES_UNREAD',
-					[
-						'#STEP#' => $index + 1,
-						'#COUNT#' => $stepCount,
-						'#LIMIT#' => ChainPlan::MAX_STEP_USERS,
-						'#CODES#' => $unreadCodes,
-					],
-				)
-			);
+			$value = reset($users);
+
+			return $value instanceof UserIterator ? $value : null;
 		}
 
-		return array_slice($executors, 0, ChainPlan::MAX_STEP_USERS);
+		return null;
 	}
 
 	/**
 	 * Opens a step: its own task for its own executors, its own deadline counted from this very moment and
-	 * its own tally of the answers. A node that is not sequential is the one step that is the whole node.
+	 * its own tally of the answers. A node whose executors are not a chain is the one step that is the whole
+	 * node. A step the task service refused is a fault of the node, in any mode and on any step: the journal
+	 * gets the error, and the rules do not run ({@see self::faultWithoutOutcome()}).
+	 *
+	 * @param list<int> $executors executors of the step, already resolved
 	 */
-	private function startStep(Configuration $config, int $index): bool
+	private function startStep(Configuration $config, int $index, array $executors): bool
 	{
 		$this->chainStepIndex = $index;
 		$this->answers = [];
 		$this->reassignCount = 0;
 
 		$deadlineAt = self::resolveDeadline($config);
-		if (!$this->createTask($config, $deadlineAt, $this->chainSteps[$index] ?? null))
+		if (!$this->createTask($config, $deadlineAt, $executors))
 		{
+			$this->trackError(Loc::getMessage('BIZPROC_TASK_NODE_ERROR_TASK_NOT_CREATED'));
+
 			return false;
 		}
 
@@ -622,81 +643,28 @@ class CBPTaskNode extends CBPActivity implements
 		}
 
 		$this->writeToTrackingService(
-			Loc::getMessage(
-				'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_OVERDUE',
-				['#STEP#' => $this->chainStepIndex + 1, '#COUNT#' => count($this->chainSteps)],
-			)
+			Loc::getMessage('BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_OVERDUE', ['#STEP#' => $this->chainStepIndex + 1])
 		);
 	}
 
 	/**
-	 * The chain named nobody at all. The node creates no task and leaves by the port of the button the
-	 * author chose for this outcome, so an approval without a single superior is neither an approval nor a
-	 * rejection by default; the counters of the chain stay zeroes and tell the reader exactly that.
+	 * Nobody to ask: the executors of the node or the steps of its chain named nobody at all - a selection
+	 * before the node found nobody or failed. The node creates no task, its outcome is "no executors"
+	 * without a button, and its rules choose the exit of that outcome; the counters of the chain stay zeroes
+	 * and tell the reader exactly that.
 	 */
-	private function closeEmptyChain(Configuration $config): void
+	private function closeWithoutExecutors(Configuration $config): void
 	{
-		$button = self::emptyChainButton($config);
-		if ($button === null)
-		{
-			$this->trackError(Loc::getMessage('BIZPROC_TASK_NODE_ERROR_CHAIN_NO_EMPTY_BUTTON'));
-
-			return;
-		}
-
 		$this->writeToTrackingService(Loc::getMessage('BIZPROC_TASK_NODE_TRACK_CHAIN_EMPTY'));
-
-		$this->chooseOutputPort($button->slot);
-		$this->writeReturnProperties($config, $button, [], false);
+		$this->writeReturnProperties($config, null, [], false, noExecutors: true);
+		$this->isClosedWithoutTask = true;
 	}
 
 	/**
-	 * The step did not open at all - the task service refused it - so the chain is left unwalked. The node
-	 * must not leave by the port of the continuing answer then: that branch of the template means an
-	 * approval the remaining steps were never asked for. It leaves the way a chain that named nobody
-	 * leaves, and the journal names the step the walk stopped on; with that outcome gone from the buttons
-	 * the node is left with no outcome at all and ends as a fault, and the journal gets the error alone.
-	 */
-	private function closeBrokenChain(Configuration $config): void
-	{
-		$button = self::emptyChainButton($config);
-		if ($button === null)
-		{
-			// the step that is over has already chosen the port of its own answer, and that answer must not
-			// carry a chain that stopped being walked: the node is left with no outcome at all
-			$this->chosenPortId = null;
-			$this->trackError(Loc::getMessage('BIZPROC_TASK_NODE_ERROR_CHAIN_NO_EMPTY_BUTTON'));
-
-			return;
-		}
-
-		$this->writeToTrackingService(
-			Loc::getMessage(
-				'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_BROKEN',
-				['#STEP#' => $this->chainStepIndex + 1, '#COUNT#' => count($this->chainSteps)],
-			)
-		);
-
-		$this->chooseOutputPort($button->slot);
-		$this->writeReturnProperties($config, $button, [], false);
-	}
-
-	/**
-	 * The outcome of the node: the port it leaves by, and the only place that port is set. Every path that
-	 * ends the node goes through here or ends it as a fault ({@see self::faultWithoutOutcome()}).
-	 */
-	private function chooseOutputPort(int $slot): void
-	{
-		$this->chosenPortId = $slot;
-		$this->outputPortId = $slot;
-	}
-
-	/**
-	 * The node ends without having chosen an outcome: the configuration did not parse - the steps of the
-	 * chain are a value of the document in the general case - or the buttons no longer hold the outcome the
-	 * chain needs. Such a node ends as a fault, and the engine then leads the process by no port of it at
-	 * all ({@see \Bitrix\Bizproc\Public\Activity\Mixins\ChildFlowTraversal::onEvent()}): closing it would
-	 * mean the branch of the port nobody chose, and that is the first button of the node.
+	 * The node ends without an outcome: the configuration did not parse - the executors are a value of the
+	 * document in the general case - or the task service refused the task of the node or of a step of its
+	 * chain. Such a node ends as a fault, its rules do not run and the engine leads the process by no port
+	 * of it at all ({@see \Bitrix\Bizproc\Public\Activity\Mixins\ChildFlowTraversal::onEvent()}).
 	 *
 	 * The fault itself is finished by the engine, from the queue: it is what cancels the node, journals the
 	 * incident and closes the node with the result of a fault ({@see \CBPWorkflow::faultActivity()}).
@@ -709,26 +677,22 @@ class CBPTaskNode extends CBPActivity implements
 		$this->workflow->faultActivity($this, new Exception($message));
 	}
 
-	/** The end of the node: by the port it has chosen, or as a fault when it has chosen none. */
-	private function closeOrFault(): void
+	/**
+	 * The exit of the node: the rules run after the logic of the node is over, and the rule whose output
+	 * matched the outcome leaves the node by that output, exactly as a complex node does
+	 * ({@see \Bitrix\Bizproc\Public\Activity\BaseComplexActivity::onDeadEndReached()}). A rule that reached
+	 * its end without an output leaves the port as it is, so a node no rule chose an exit for ends the branch.
+	 */
+	protected function onDeadEndReached(CBPActivity $lastActivity): array
 	{
-		if ($this->chosenPortId === null)
+		$outputNames = $this->getRawProperty(UnifiedPanelDescriptorProvider::OUTPUT_NAMES_PROPERTY);
+		$nameWithPort = static::createOutputName($lastActivity->getName(), $lastActivity->getOutputPortId());
+		if (is_array($outputNames) && isset($outputNames[$nameWithPort]))
 		{
-			$this->faultWithoutOutcome();
-
-			return;
+			$this->outputPortId = (int)$outputNames[$nameWithPort];
 		}
 
-		$this->workflow->closeActivity($this);
-	}
-
-	/** The outcome of a chain that gave the task to nobody (C2); the validation of the node keeps it there. */
-	private static function emptyChainButton(Configuration $config): ?Button
-	{
-		return $config->chainRules === null
-			? null
-			: $config->buttons->findById($config->chainRules->emptyChainButtonId)
-		;
+		return [];
 	}
 
 	/**
@@ -917,8 +881,10 @@ class CBPTaskNode extends CBPActivity implements
 	 * The runtime reads the configuration through the same single point the settings panel does, so a node
 	 * that cannot be saved cannot be executed either. Property values arrive resolved, with the bizproc
 	 * expressions of the template already calculated.
+	 *
+	 * @param UserIterator|null $chain the chain the executors resolved to, if they did
 	 */
-	private function readConfiguration(): ?Configuration
+	private function readConfiguration(?UserIterator &$chain = null): ?Configuration
 	{
 		$properties = [];
 		foreach (self::configurationPropertyIds() as $propertyId)
@@ -926,7 +892,49 @@ class CBPTaskNode extends CBPActivity implements
 			$properties[$propertyId] = $this->{$propertyId};
 		}
 
-		return $this->parseConfiguration($properties);
+		// the executors are validated as the template names them when they resolved to a chain or to nobody:
+		// the chain is recognized by the type of its value, whatever named it, and the result of an empty or
+		// failed selection is nobody - the outcome of "no executors" (ADR §3), not a node nobody configured
+		$templateUsers = $this->getRawProperty(self::PARAM_USERS);
+		$resolvedUsers = $properties[self::PARAM_USERS];
+		$chain = self::chainOf($resolvedUsers);
+		$isResolvedToNobody = $chain === null && !self::holdsValue($resolvedUsers) && self::holdsValue($templateUsers);
+		if ($chain !== null || $isResolvedToNobody)
+		{
+			$properties[self::PARAM_USERS] = $templateUsers;
+		}
+
+		$config = $this->parseConfiguration($properties);
+		if ($config === null || ($chain === null && !$isResolvedToNobody))
+		{
+			return $config;
+		}
+
+		// the executors of a chain are the chain itself: the users of the template are kept for the task to be
+		// read again by, and nobody is nobody
+		return new Configuration(...array_replace(
+			get_object_vars($config),
+			$chain !== null ? ['isChain' => true] : ['users' => []],
+		));
+	}
+
+	/** Is there anything at all in the value: a non-blank string or number, at any depth of the arrays. */
+	private static function holdsValue(mixed $value): bool
+	{
+		if (is_array($value))
+		{
+			foreach ($value as $item)
+			{
+				if (self::holdsValue($item))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		return (is_string($value) && trim($value) !== '') || is_int($value) || is_float($value);
 	}
 
 	/**
@@ -972,15 +980,15 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * @param list<int>|null $executors executors of the step, already resolved; null means the task is the
-	 *                                  whole node and its executors are read from the configuration
+	 * @param list<int> $executors executors of the task, already resolved: of the step of the chain, or of the
+	 *                             whole node
 	 */
-	private function createTask(Configuration $config, ?int $deadlineAt, ?array $executors = null): bool
+	private function createTask(Configuration $config, ?int $deadlineAt, array $executors): bool
 	{
 		$documentId = $this->getRootActivity()->getDocumentId();
 		$documentService = CBPRuntime::getRuntime()->getDocumentService();
 
-		$users = $executors ?? CBPHelper::extractUsers($config->users, $documentId, false);
+		$users = $executors;
 		if (!$users)
 		{
 			$this->trackError(Loc::getMessage('BIZPROC_TASK_NODE_ERROR_NO_EXECUTORS'));
@@ -999,8 +1007,7 @@ class CBPTaskNode extends CBPActivity implements
 			'NAME' => $config->taskName,
 			'DESCRIPTION' => $config->taskDescription,
 			'PARAMETERS' => $this->buildTaskParameters($config, $documentId, $documentService),
-			// an answer with no fields to fill is given right from the list of tasks
-			'IS_INLINE' => $config->fieldsMode === FieldsMode::None ? 'Y' : 'N',
+			'IS_INLINE' => self::isAnsweredInline($config) ? 'Y' : 'N',
 			'DELEGATION_TYPE' => $config->delegationType,
 			'DOCUMENT_NAME' => $documentService->getDocumentName($documentId),
 		]);
@@ -1019,6 +1026,15 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
+	 * An answer with no fields to fill is given right from the list of tasks, whatever the buttons are: the
+	 * list posts the button it was given, and a status alone names the one button of its colour (C-ANSWER).
+	 */
+	private static function isAnsweredInline(Configuration $config): bool
+	{
+		return $config->fieldsMode === FieldsMode::None;
+	}
+
+	/**
 	 * The journal line of a task that has just been created: a step of the chain says which one of how many
 	 * it is, an ordinary task names its executors and nothing else.
 	 */
@@ -1026,18 +1042,14 @@ class CBPTaskNode extends CBPActivity implements
 	{
 		$mentions = '{=user:user_' . implode('}, {=user:user_', $this->taskUsers) . '}';
 
-		if (!$config->sequential || $this->chainSteps === [])
+		if ($this->chainSteps === [])
 		{
 			return (string)Loc::getMessage('BIZPROC_TASK_NODE_TRACK_TASK_CREATED', ['#USERS#' => $mentions]);
 		}
 
 		return (string)Loc::getMessage(
 			'BIZPROC_TASK_NODE_TRACK_CHAIN_STEP_STARTED',
-			[
-				'#STEP#' => $this->chainStepIndex + 1,
-				'#COUNT#' => count($this->chainSteps),
-				'#USERS#' => $mentions,
-			],
+			['#STEP#' => $this->chainStepIndex + 1, '#USERS#' => $mentions],
 		);
 	}
 
@@ -1095,8 +1107,18 @@ class CBPTaskNode extends CBPActivity implements
 			return;
 		}
 
-		$slot = ButtonSlotMap::slotByUserStatus((int)($eventParameters['USER_STATUS'] ?? -1));
-		$button = $slot === null ? null : $config->buttons->findBySlot($slot);
+		$buttonId = $eventParameters['BUTTON_ID'] ?? null;
+		$button = is_string($buttonId) && $buttonId !== ''
+			? $config->buttons->findById($buttonId)
+			: null
+		;
+		if ($button === null && $buttonId === null)
+		{
+			// an event of a status alone names the one button of that meaning, and no button when there are
+			// several of it: the answer cannot tell which of them was pressed
+			$decision = self::decisionOfUserStatus((int)($eventParameters['USER_STATUS'] ?? -1));
+			$button = $decision === null ? null : $config->buttons->findSingleByDecision($decision);
+		}
 		if ($button === null)
 		{
 			return;
@@ -1118,12 +1140,12 @@ class CBPTaskNode extends CBPActivity implements
 
 		/** @var CBPTaskService $taskService */
 		$taskService = $this->workflow->getService('TaskService');
-		$taskService->markCompleted($this->taskId, $realUserId, ButtonSlotMap::userStatus($slot));
+		$taskService->markCompleted($this->taskId, $realUserId, $button->decision()->userStatus());
 
-		// the values of a slot are decided by its first answer, so a later one on the same slot is the slot
-		$this->answers[$realUserId] = $this->firstAnswerOfSlot($slot) === null
-			? ['slot' => $slot, 'values' => $values]
-			: ['slot' => $slot]
+		// the values of a button are decided by its first answer, so a later one by the same button is the button
+		$this->answers[$realUserId] = $this->firstAnswerByButton($button->id) === null
+			? ['button' => $button->id, 'values' => $values]
+			: ['button' => $button->id]
 		;
 		$this->writeToTrackingService(
 			Loc::getMessage(
@@ -1138,14 +1160,15 @@ class CBPTaskNode extends CBPActivity implements
 
 		$evaluator = new CompletionEvaluator($config->completionRule, $config->buttons);
 		$outcome = $evaluator->onAnswer(
-			$this->answeredSlots(),
-			$slot,
+			$this->answeredButtonIds(),
+			$button->id,
 			$evaluator->needsActiveCount() ? $this->countActiveExecutors() : 0,
 		);
 
-		if ($outcome->isFinished)
+		$winner = $outcome->buttonId === null ? null : $config->buttons->findById($outcome->buttonId);
+		if ($winner !== null)
 		{
-			$this->advanceOrClose($config, $outcome->slot);
+			$this->advanceOrClose($config, $winner);
 		}
 	}
 
@@ -1177,9 +1200,10 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * The task is finished as if the overdue exit button had been pressed: the same port, the same return
-	 * properties, and the status of the whole task is Timeout, which closes the rows of the executors that
-	 * never answered (MAP-01 keeps the port, the legacy IsTimeout keeps the fact in the journal).
+	 * The task is finished as if the overdue exit button had been pressed: the same outcome for the rules,
+	 * the same return properties, and the status of the whole task is Timeout, which closes the rows of the
+	 * executors that never answered (IsTimeout keeps the fact for the rules and the journal). In a chain the
+	 * button goes on by its meaning, exactly as the answer of an executor would.
 	 *
 	 * A task that was already handed over has no exit button of its own for its second overdue (Q-2): the
 	 * strongest button of the node is the one it leaves by.
@@ -1203,7 +1227,7 @@ class CBPTaskNode extends CBPActivity implements
 			Loc::getMessage('BIZPROC_TASK_NODE_TRACK_OVERDUE', ['#BUTTON#' => $button->title])
 		);
 
-		$this->advanceOrClose($config, $button->slot, isTimeout: true);
+		$this->advanceOrClose($config, $button, isTimeout: true);
 	}
 
 	/**
@@ -1257,12 +1281,13 @@ class CBPTaskNode extends CBPActivity implements
 		// accepted can decide the task without a new one: the rule is asked again over the composition the
 		// task has now, and the count of it is the rows the update has just left (ALG-01)
 		$outcome = (new CompletionEvaluator($config->completionRule, $config->buttons))
-			->onCompositionChange($this->answeredSlots(), count($executorIds))
+			->onCompositionChange($this->answeredButtonIds(), count($executorIds))
 		;
 
-		if ($outcome->isFinished)
+		$winner = $outcome->buttonId === null ? null : $config->buttons->findById($outcome->buttonId);
+		if ($winner !== null)
 		{
-			$this->advanceOrClose($config, $outcome->slot);
+			$this->advanceOrClose($config, $winner);
 
 			return;
 		}
@@ -1321,73 +1346,50 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * The step is over: the winning slot becomes the output port, the result becomes the return properties
-	 * and the task is closed for everybody. Outside the sequential mode the step is the whole node, so this
-	 * is its single terminal transition; it is reached once - the answer of an executor whose row is no
-	 * longer waiting never gets here ({@see \Bitrix\Bizproc\Api\Service\TaskService::doTask()}), and the
-	 * workflow itself is serialized by its advisory lock.
+	 * The step is over: the winning button becomes the return properties and the task is closed for
+	 * everybody with the status of its meaning. Outside a chain the step is the whole node, so this is its
+	 * single terminal transition; it is reached once - the answer of an executor whose row is no longer
+	 * waiting never gets here ({@see \Bitrix\Bizproc\Api\Service\TaskService::doTask()}), and the workflow
+	 * itself is serialized by its advisory lock.
 	 */
-	private function closeStep(Configuration $config, int $slot, bool $isTimeout): void
+	private function closeStep(Configuration $config, Button $winner, bool $isTimeout): void
 	{
-		$this->chooseOutputPort($slot);
-		$button = $config->buttons->findBySlot($slot);
-
-		$this->writeReturnProperties($config, $button, $this->winningValues($slot), $isTimeout);
-
-		if ($button !== null)
-		{
-			$this->writeToTrackingService(
-				Loc::getMessage('BIZPROC_TASK_NODE_TRACK_RESULT', ['#BUTTON#' => $button->title])
-			);
-		}
+		$this->writeReturnProperties($config, $winner, $this->winningValues($winner->id), $isTimeout);
+		$this->writeToTrackingService(
+			Loc::getMessage('BIZPROC_TASK_NODE_TRACK_RESULT', ['#BUTTON#' => $winner->title])
+		);
 
 		// the overdue task closes as Timeout, and the rows of the executors that never answered close with it
-		$this->taskStatus = $isTimeout ? CBPTaskStatus::Timeout : self::taskStatusOfSlot($slot);
+		$this->taskStatus = $isTimeout ? CBPTaskStatus::Timeout : $winner->decision()->taskStatus();
 		$this->unsubscribe($this);
 	}
 
 	/**
-	 * What happens after the step is closed: the chain moves one step up, or the node ends by the port of
-	 * the answer that closed it. The continuing button is the answer that leads the chain further, and on
-	 * the last step it means the chain is walked to its end - so it ends the node by its own port, exactly
-	 * as every other answer does at once. A step that had to open and could not ends the node by the
-	 * outcome of an unwalked chain and never by the port of the continuing answer.
+	 * What happens after the step is closed: a step of a chain closed by a button that says yes asks the chain
+	 * for the step that follows, computed right now; any other answer, and a yes with no step left, ends the
+	 * node, and its rules choose the exit by that button. A step that had to open and could not is a fault.
 	 */
-	private function advanceOrClose(Configuration $config, int $slot, bool $isTimeout = false): void
+	private function advanceOrClose(Configuration $config, Button $winner, bool $isTimeout = false): void
 	{
-		$this->closeStep($config, $slot, $isTimeout);
+		$this->closeStep($config, $winner, $isTimeout);
 
-		$nextIndex = $this->chainStepIndex + 1;
-		$isChainGoingOn = $config->sequential
-			&& $nextIndex < count($this->chainSteps)
-			&& self::isContinuingAnswer($config, $slot)
-		;
-
-		if ($isChainGoingOn)
+		$executors = $winner->decision() === ButtonDecision::Yes ? $this->takeNextChainStep() : null;
+		if ($executors !== null)
 		{
-			if ($this->startStep($config, $nextIndex))
+			if (!$this->startStep($config, count($this->chainSteps) - 1, $executors))
 			{
-				// the handler went away with the task of the closed step, and the new one needs its own
-				$this->workflow->addEventHandler($this->name, $this);
+				$this->faultWithoutOutcome();
 
 				return;
 			}
 
-			$this->closeBrokenChain($config);
+			// the handler went away with the task of the closed step, and the new one needs its own
+			$this->workflow->addEventHandler($this->name, $this);
+
+			return;
 		}
 
-		$this->closeOrFault();
-	}
-
-	/** Is this the answer that leads the chain one step up (C2)? */
-	private static function isContinuingAnswer(Configuration $config, int $slot): bool
-	{
-		$continueButton = $config->chainRules === null
-			? null
-			: $config->buttons->findById($config->chainRules->continueButtonId)
-		;
-
-		return $continueButton !== null && $continueButton->slot === $slot;
+		$this->workflow->closeActivity($this);
 	}
 
 	private function writeReturnProperties(
@@ -1395,15 +1397,20 @@ class CBPTaskNode extends CBPActivity implements
 		?Button $button,
 		array $values,
 		bool $isTimeout,
+		bool $noExecutors = false,
 	): void
 	{
 		$this->{self::RETURN_SELECTED_BUTTON_ID} = $button?->id ?? '';
 		$this->{self::RETURN_SELECTED_BUTTON_TITLE} = $button?->title ?? '';
 		$this->{self::RETURN_IS_TIMEOUT} = $isTimeout;
+		$this->{self::RETURN_NO_EXECUTORS} = $noExecutors;
 
-		if ($config->sequential)
+		// the configuration a task was created with is read again from the users of the template, so a node
+		// already walking a chain is told by the chain it holds
+		if ($config->isChain || $this->chain !== null)
 		{
-			// an empty chain ended on no step at all, and its counters say so with a pair of zeroes
+			// the count is of the steps walked; a chain that gave nothing ended on no step at all, and its
+			// counters say so with a pair of zeroes
 			$stepCount = count($this->chainSteps);
 			$this->{self::RETURN_CHAIN_STEP_INDEX} = $stepCount === 0 ? 0 : $this->chainStepIndex + 1;
 			$this->{self::RETURN_CHAIN_STEP_COUNT} = $stepCount;
@@ -1471,21 +1478,19 @@ class CBPTaskNode extends CBPActivity implements
 	 * is the answer of the task: it is the one that decided the outcome for `any` and the earliest one
 	 * for every other rule.
 	 */
-	private function winningValues(int $slot): array
+	private function winningValues(string $buttonId): array
 	{
-		$answer = $this->firstAnswerOfSlot($slot);
-
-		return $answer === null ? [] : ($answer['values'] ?? []);
+		return $this->firstAnswerByButton($buttonId)['values'] ?? [];
 	}
 
 	/**
-	 * @return array{slot: int, values?: array}|null
+	 * @return array{button: string, values?: array}|null
 	 */
-	private function firstAnswerOfSlot(int $slot): ?array
+	private function firstAnswerByButton(string $buttonId): ?array
 	{
 		foreach ($this->answers as $answer)
 		{
-			if ($answer['slot'] === $slot)
+			if (($answer['button'] ?? null) === $buttonId)
 			{
 				return $answer;
 			}
@@ -1495,11 +1500,11 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * @return array<int, int>
+	 * @return array<int, string>
 	 */
-	private function answeredSlots(): array
+	private function answeredButtonIds(): array
 	{
-		return array_map(static fn(array $answer) => $answer['slot'], $this->answers);
+		return array_map(static fn(array $answer) => (string)($answer['button'] ?? ''), $this->answers);
 	}
 
 	/**
@@ -1566,25 +1571,24 @@ class CBPTaskNode extends CBPActivity implements
 		return array_values(array_unique($executorIds));
 	}
 
-	/**
-	 * The status of the whole task follows the status of the winning answer (MAP-01), so the task list
-	 * shows the outcome of a node exactly as it shows the outcome of a legacy approval.
-	 */
-	private static function taskStatusOfSlot(int $slot): int
+	/** The meaning a status of the answer carries; a status no colour gives names no button. */
+	private static function decisionOfUserStatus(int $userStatus): ?ButtonDecision
 	{
-		return match (ButtonSlotMap::userStatus($slot))
+		foreach (ButtonDecision::cases() as $decision)
 		{
-			CBPTaskUserStatus::Yes => CBPTaskStatus::CompleteYes,
-			CBPTaskUserStatus::No => CBPTaskStatus::CompleteNo,
-			CBPTaskUserStatus::Cancel => CBPTaskStatus::CompleteCancel,
-			default => CBPTaskStatus::CompleteOk,
-		};
+			if ($decision->userStatus() === $userStatus)
+			{
+				return $decision;
+			}
+		}
+
+		return null;
 	}
 
 	/**
-	 * The contract of the executor form (P2.T3): one button per slot in the order the author put them in
-	 * (AC-011), and the response fields as bizproc properties. The single source of both the real form and
-	 * the preview of the settings panel.
+	 * The contract of the executor form (C-ANSWER): every button in the order the author put them in
+	 * (AC-011), each posting its id and carrying the status of its colour, and the response fields as bizproc
+	 * properties. The single source of both the real form and the preview of the settings panel.
 	 */
 	public static function getTaskControls($task, $userId = 0)
 	{
@@ -1593,21 +1597,14 @@ class CBPTaskNode extends CBPActivity implements
 		$buttons = [];
 		foreach (self::taskButtons($task)->inDisplayOrder() as $button)
 		{
-			$userStatus = ButtonSlotMap::userStatus($button->slot);
-			if ($userStatus === null)
-			{
-				continue;
-			}
-
 			$buttons[] = [
 				'TYPE' => 'submit',
-				'TARGET_USER_STATUS' => $userStatus,
+				'TARGET_USER_STATUS' => $button->decision()->userStatus(),
 				'NAME' => self::CONTROL_BUTTON,
 				'VALUE' => $button->id,
 				'TEXT' => $button->title,
-				// the palette the author chose: every button of the node posts the same control, so the
-				// surface has nothing but this to tell one answer from another (TARGET_USER_STATUS is the
-				// mapping of the slot and not a decision about the look)
+				// the colour the author chose: every button of the node posts the same control, so the surface
+				// has nothing but this to tell two buttons of one meaning apart
 				'STYLE' => $button->style->value,
 				// the fields the answer by THIS button cannot be given without: one name serves all the
 				// buttons of the node, so a surface cannot derive the verdict from the name it posts
@@ -1753,7 +1750,14 @@ class CBPTaskNode extends CBPActivity implements
 			$button = self::resolveAnsweredButton(self::taskButtons($task), $request);
 			if ($button === null)
 			{
-				throw new CBPNotSupportedException(Loc::getMessage('BIZPROC_TASK_NODE_ERROR_NO_ACTION'));
+				// a status alone names a button only while it is the one button of its colour
+				throw new CBPArgumentException(
+					Loc::getMessage(
+						self::isStatusAnswer($request)
+							? 'BIZPROC_TASK_NODE_ERROR_ANSWER_AMBIGUOUS'
+							: 'BIZPROC_TASK_NODE_ERROR_NO_ACTION'
+					)
+				);
 			}
 
 			$fields = self::taskResponseFields($task);
@@ -1806,7 +1810,8 @@ class CBPTaskNode extends CBPActivity implements
 					'USER_ID' => $userId,
 					'REAL_USER_ID' => $realUserId ?? $userId,
 					'USER_NAME' => $userName,
-					'USER_STATUS' => ButtonSlotMap::userStatus($button->slot),
+					'USER_STATUS' => $button->decision()->userStatus(),
+					'BUTTON_ID' => $button->id,
 					'RESPONSE' => $values,
 				],
 			);
@@ -1826,27 +1831,35 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * Which button was pressed. The form and the slider post the id of the button in the one control of
-	 * the node; the inline answer from the list of tasks and the mobile application carry the target user
-	 * status instead, and it names the button through MAP-01.
+	 * Which button was pressed (C-ANSWER). Every surface posts the id of the button in the one control of the
+	 * node; an answer carrying the status of the task row alone - an older client, a mixed group action -
+	 * names the one button of that colour and no button when there are several of it.
 	 */
 	private static function resolveAnsweredButton(ButtonCollection $buttons, array $request): ?Button
 	{
-		$buttonId = $request[self::CONTROL_BUTTON] ?? ($request['fields'][self::CONTROL_BUTTON] ?? null);
-		if (is_string($buttonId) && $buttonId !== '')
+		$buttonId = self::answeredButtonId($request);
+		if ($buttonId !== null)
 		{
 			return $buttons->findById($buttonId);
 		}
 
 		$userStatus = $request['INLINE_USER_STATUS'] ?? null;
-		if (is_numeric($userStatus))
-		{
-			$slot = ButtonSlotMap::slotByUserStatus((int)$userStatus);
+		$decision = is_numeric($userStatus) ? self::decisionOfUserStatus((int)$userStatus) : null;
 
-			return $slot === null ? null : $buttons->findBySlot($slot);
-		}
+		return $decision === null ? null : $buttons->findSingleByDecision($decision);
+	}
 
-		return null;
+	private static function answeredButtonId(array $request): ?string
+	{
+		$buttonId = $request[self::CONTROL_BUTTON] ?? ($request['fields'][self::CONTROL_BUTTON] ?? null);
+
+		return is_string($buttonId) && $buttonId !== '' ? $buttonId : null;
+	}
+
+	/** The answer names the button by the status of the task row alone, not by the id of the button. */
+	private static function isStatusAnswer(array $request): bool
+	{
+		return self::answeredButtonId($request) === null && is_numeric($request['INLINE_USER_STATUS'] ?? null);
 	}
 
 	/**
@@ -2067,7 +2080,7 @@ class CBPTaskNode extends CBPActivity implements
 		foreach ((array)($task['PARAMETERS'][self::TASK_PARAM_BUTTONS] ?? []) as $rawButton)
 		{
 			$button = Button::tryFromArray($rawButton);
-			if ($button !== null && ButtonSlotMap::isValidSlot($button->slot))
+			if ($button !== null)
 			{
 				$buttons->add($button);
 			}
@@ -2119,15 +2132,20 @@ class CBPTaskNode extends CBPActivity implements
 			);
 		}
 
-		$sequential = CBPHelper::getBool($properties[self::PARAM_SEQUENTIAL] ?? false);
-
 		$users = self::extractUserList($properties[self::PARAM_USERS] ?? null);
-		// the sequential node takes the executors of every step from the chain, not from this list
-		if (!$users && !$sequential)
+		if (!$users)
 		{
 			$errors[] = self::makeError(
 				'BIZPROC_TASK_NODE_ERROR_USERS_EMPTY',
 				self::ERROR_CODE_REQUIRED,
+				self::PARAM_USERS,
+			);
+		}
+		elseif (self::hasUserSourceNotAlone($users))
+		{
+			$errors[] = self::makeError(
+				'BIZPROC_TASK_NODE_ERROR_USER_SOURCE_NOT_ALONE',
+				self::ERROR_CODE_INVALID_VALUE,
 				self::PARAM_USERS,
 			);
 		}
@@ -2145,14 +2163,6 @@ class CBPTaskNode extends CBPActivity implements
 		}
 
 		$buttons = self::parseButtons($properties[self::PARAM_BUTTONS] ?? null, $errors);
-
-		$chainSource = [];
-		$chainRules = null;
-		if ($sequential)
-		{
-			$chainSource = self::parseChainSource($properties[self::PARAM_CHAIN_SOURCE] ?? null, $errors);
-			$chainRules = self::parseChainRules($properties[self::PARAM_CHAIN_RULES] ?? null, $buttons, $errors);
-		}
 
 		$fieldsMode = FieldsMode::tryFrom(
 			(string)($properties[self::PARAM_FIELDS_MODE] ?? '') ?: FieldsMode::None->value
@@ -2215,9 +2225,7 @@ class CBPTaskNode extends CBPActivity implements
 			deadline: $deadline,
 			overdueAction: $overdueAction,
 			reminders: $reminders,
-			sequential: $sequential,
-			chainSource: $chainSource,
-			chainRules: $chainRules,
+			isChain: self::isChainReference($users),
 		);
 	}
 
@@ -2236,7 +2244,7 @@ class CBPTaskNode extends CBPActivity implements
 		;
 
 		$parts = [];
-		if (CBPHelper::getBool($properties[self::PARAM_SEQUENTIAL] ?? false))
+		if (self::isChainReference($properties[self::PARAM_USERS] ?? null))
 		{
 			$parts[] = Loc::getMessage('BIZPROC_TASK_NODE_CONTENT_BLOCK_SEQUENTIAL');
 		}
@@ -2276,6 +2284,166 @@ class CBPTaskNode extends CBPActivity implements
 		);
 	}
 
+	/**
+	 * What the author writes is checked against the node itself: the colours of the buttons are three
+	 * meanings and nothing else, and every «Выход» of the rules names the outcomes it is taken by - buttons
+	 * of this very node or "no executors" - each outcome in one «Выход» of an input at most, so one outcome
+	 * never has two exits (C-OUTCOMES). The rules of every input are a chain of their own, run only for the
+	 * process that entered the node through that input, exactly as the rules of a complex node: one outcome
+	 * may lead to different exits from different inputs. The result of an employee selection - the employees
+	 * found or the chain - is the whole value of the executors (C-SRC), the same rule
+	 * {@see self::validateAndParseConfig()} keeps for the publication. Asked by the editor on save ({@see
+	 * \Bitrix\BizprocDesigner\Internal\Service\Activity\AuthoredPropertiesValidator}).
+	 *
+	 * @return list<array{code: string, message: string, parameter: string}>
+	 */
+	public static function validateAuthoredProperties(array $properties, CBPWorkflowTemplateUser $user): array
+	{
+		$errors = [];
+		if (self::hasUserSourceNotAlone(self::extractUserList($properties[self::PARAM_USERS] ?? null)))
+		{
+			$errors[] = self::makeError(
+				'BIZPROC_TASK_NODE_ERROR_USER_SOURCE_NOT_ALONE',
+				self::ERROR_CODE_INVALID_VALUE,
+				self::PARAM_USERS,
+			);
+		}
+
+		$buttons = self::parseButtons($properties[self::PARAM_BUTTONS] ?? null, $errors);
+		if ($buttons === null)
+		{
+			return self::toLegacyErrors($errors);
+		}
+
+		$titles = [self::OUTCOME_NO_EXECUTORS => (string)Loc::getMessage('BIZPROC_TASK_NODE_OUTCOME_NO_EXECUTORS')];
+		foreach ($buttons as $button)
+		{
+			$titles[$button->id] = $button->title;
+		}
+
+		foreach (self::splitRulesByInput(self::decodeStructure($properties[self::PARAM_RULES] ?? null)) as $rulesOfInput)
+		{
+			self::validateOutcomesOfInput($rulesOfInput, $titles, $errors);
+		}
+
+		return self::toLegacyErrors($errors);
+	}
+
+	/**
+	 * The containers of the rules, one per input of the node, in the shape the panel saves them:
+	 * `[inputPortId => ['portId' => ..., 'ruleCards' => [...]]]`. A value that is one container itself, or
+	 * anything else of an unknown shape, is read as the rules of a single input.
+	 *
+	 * @return list<array>
+	 */
+	private static function splitRulesByInput(mixed $rules): array
+	{
+		if (!is_array($rules) || $rules === [])
+		{
+			return [];
+		}
+
+		if (array_key_exists('ruleCards', $rules) || array_key_exists('portId', $rules))
+		{
+			return [$rules];
+		}
+
+		$containers = [];
+		foreach ($rules as $container)
+		{
+			if (!is_array($container) || !array_key_exists('ruleCards', $container))
+			{
+				return [$rules];
+			}
+
+			$containers[] = $container;
+		}
+
+		return $containers;
+	}
+
+	/**
+	 * C-OUTCOMES within the rules of one input: every «Выход» names a known outcome, and none is named twice.
+	 *
+	 * @param array<string, string> $titles titles of the outcomes, by id
+	 * @param list<Error> $errors
+	 */
+	private static function validateOutcomesOfInput(array $rulesOfInput, array $titles, array &$errors): void
+	{
+		$taken = [];
+		foreach (self::findOutputExpressions($rulesOfInput) as $output)
+		{
+			$outcomes = is_array($output['outcomes'] ?? null) ? array_values($output['outcomes']) : [];
+			if ($outcomes === [])
+			{
+				$errors[] = self::makeError(
+					'BIZPROC_TASK_NODE_ERROR_OUTCOME_EMPTY',
+					self::ERROR_CODE_REQUIRED,
+					self::PARAM_RULES,
+				);
+
+				continue;
+			}
+
+			foreach ($outcomes as $outcome)
+			{
+				if (!is_string($outcome) || !isset($titles[$outcome]))
+				{
+					$errors[] = self::makeError(
+						'BIZPROC_TASK_NODE_ERROR_OUTCOME_UNKNOWN',
+						self::ERROR_CODE_INVALID_VALUE,
+						self::PARAM_RULES,
+					);
+
+					continue;
+				}
+
+				if (isset($taken[$outcome]))
+				{
+					$errors[] = self::makeError(
+						'BIZPROC_TASK_NODE_ERROR_OUTCOME_DUPLICATE',
+						self::ERROR_CODE_DUPLICATE,
+						self::PARAM_RULES,
+						['#OUTCOME#' => $titles[$outcome]],
+					);
+
+					continue;
+				}
+
+				$taken[$outcome] = true;
+			}
+		}
+	}
+
+	/**
+	 * The expressions of every «Выход» of the rules, wherever a construction of that type stands in them.
+	 *
+	 * @return list<array>
+	 */
+	private static function findOutputExpressions(mixed $rules): array
+	{
+		if (!is_array($rules))
+		{
+			return [];
+		}
+
+		if (($rules['type'] ?? null) === 'output')
+		{
+			return [is_array($rules['expression'] ?? null) ? $rules['expression'] : []];
+		}
+
+		$expressions = [];
+		foreach ($rules as $item)
+		{
+			if (is_array($item))
+			{
+				array_push($expressions, ...self::findOutputExpressions($item));
+			}
+		}
+
+		return $expressions;
+	}
+
 	public static function getPropertiesDialog(
 		$documentType,
 		$activityName,
@@ -2300,25 +2468,33 @@ class CBPTaskNode extends CBPActivity implements
 		]);
 
 		$dialog->setMap(static::getPropertiesMap(is_array($documentType) ? $documentType : []));
-		$dialog->setRuntimeData([
-			'taskNodeSettings' => [
-				// every limit the save refuses a configuration by: the constructors offer exactly as much
-				// as the activity accepts, instead of letting the author learn about a limit on save
-				'buttonsLimit' => ButtonSlotMap::MAX_BUTTONS,
-				'responseFieldsLimit' => ResponseFieldCollection::MAX_FIELDS,
-				'responseFieldOptionsLimit' => ResponseField::MAX_OPTIONS,
-				'remindersLimit' => ReminderPlan::MAX_OFFSETS,
-				'buttonStyles' => ButtonStyle::values(),
-				'responseFieldTypes' => self::RESPONSE_FIELD_TYPES,
-				'delegationTypes' => CBPTaskDelegationType::getSelectList(),
-				// the constructor of the chain follows an ordinary field of the form, so it is told which
-				// property that is and what value of it means the sequential mode is on (C3)
-				'sequentialProperty' => self::PARAM_SEQUENTIAL,
-				'sequentialEnabledValue' => 'Y',
-			],
-		]);
+		$dialog->setRuntimeData(['taskNodeSettings' => self::getRendererSettings()]);
+
+		if (!is_array($arCurrentValues) && !self::hasSavedButtons($arWorkflowTemplate, (string)$activityName))
+		{
+			$dialog->setCurrentValues(
+				[self::PARAM_BUTTONS => Json::encode(DefaultButtons::toArray())] + $dialog->getCurrentValues()
+			);
+		}
 
 		return $dialog;
+	}
+
+	/**
+	 * C-DEFAULTS: only a block without the key gets the buttons by default in the dialog (a block of another
+	 * channel, an old draft). An empty list is the choice of the author and is kept: the save refuses it.
+	 * Not done by `Default` of the map - that one replaces an empty string as well.
+	 */
+	private static function hasSavedButtons(mixed $workflowTemplate, string $activityName): bool
+	{
+		$activity = is_array($workflowTemplate)
+			? CBPWorkflowTemplateLoader::findActivityByName($workflowTemplate, $activityName)
+			: null
+		;
+
+		$properties = $activity['Properties'] ?? null;
+
+		return is_array($properties) && array_key_exists(self::PARAM_BUTTONS, $properties);
 	}
 
 	/**
@@ -2334,6 +2510,21 @@ class CBPTaskNode extends CBPActivity implements
 			'FieldName' => self::FORM_FIELD_OVERDUE_USERS,
 			'Type' => FieldType::USER,
 			'Multiple' => true,
+		];
+	}
+
+	private static function getRendererSettings(): array
+	{
+		return [
+			// every limit the save refuses a configuration by: the constructors offer exactly as much
+			// as the activity accepts, instead of letting the author learn about a limit on save
+			'buttonsLimit' => ButtonCollection::MAX_BUTTONS,
+			'responseFieldsLimit' => ResponseFieldCollection::MAX_FIELDS,
+			'responseFieldOptionsLimit' => ResponseField::MAX_OPTIONS,
+			'remindersLimit' => ReminderPlan::MAX_OFFSETS,
+			'buttonStyles' => ButtonStyle::values(),
+			'responseFieldTypes' => self::RESPONSE_FIELD_TYPES,
+			'delegationTypes' => CBPTaskDelegationType::getSelectList(),
 		];
 	}
 
@@ -2404,6 +2595,12 @@ class CBPTaskNode extends CBPActivity implements
 			);
 		}
 
+		// the form keeps the mode in a hidden input a re-render may reset to the saved value, so on this path
+		// the mode follows the response fields themselves (C-FIELDSMODE-DERIVED)
+		$properties[self::PARAM_FIELDS_MODE] = self::fieldsModeOfResponseFields(
+			$properties[self::PARAM_RESPONSE_FIELDS] ?? null,
+		)->value;
+
 		$parsingErrors = [];
 		$config = self::validateAndParseConfig($properties, $parsingErrors);
 		if ($config === null)
@@ -2423,6 +2620,20 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
+	 * Only an empty value or an empty list means "no fields". Any other value, a broken one included, goes to
+	 * the parser in the custom mode, so a structure the form never sends is refused instead of dropped silently.
+	 */
+	private static function fieldsModeOfResponseFields(mixed $rawResponseFields): FieldsMode
+	{
+		if (self::isBlankValue($rawResponseFields))
+		{
+			return FieldsMode::None;
+		}
+
+		return self::decodeStructure($rawResponseFields) === [] ? FieldsMode::None : FieldsMode::Custom;
+	}
+
+	/**
 	 * @param list<string> $users
 	 */
 	private static function withOverdueRecipients(mixed $rawAction, array $users): array
@@ -2434,7 +2645,7 @@ class CBPTaskNode extends CBPActivity implements
 		return $action;
 	}
 
-	protected static function getPropertiesMap(array $documentType, array $context = []): array
+	public static function getPropertiesMap(array $documentType, array $context = []): array
 	{
 		$map = [
 			self::PARAM_TASK_NAME => [
@@ -2444,20 +2655,11 @@ class CBPTaskNode extends CBPActivity implements
 			self::PARAM_TASK_DESCRIPTION => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_TASK_DESCRIPTION'),
 				'Type' => FieldType::TEXT,
+				'Sensitive' => true,
 			],
 			self::PARAM_USERS => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_USERS'),
 				'Type' => FieldType::USER,
-				'Multiple' => true,
-			],
-			self::PARAM_SEQUENTIAL => [
-				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_SEQUENTIAL'),
-				'Type' => FieldType::BOOL,
-				'AllowSelection' => false,
-			],
-			self::PARAM_CHAIN_SOURCE => [
-				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_CHAIN_SOURCE'),
-				'Type' => FieldType::STRING,
 				'Multiple' => true,
 			],
 			self::PARAM_COMPLETION_RULE => [
@@ -2469,17 +2671,16 @@ class CBPTaskNode extends CBPActivity implements
 			self::PARAM_BUTTONS => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_BUTTONS'),
 				'Type' => FieldType::CUSTOM,
-			],
-			// the rules name buttons of the list above, so the author meets them once that list exists
-			self::PARAM_CHAIN_RULES => [
-				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_CHAIN_RULES'),
-				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'taskNode',
+				'Options' => ['taskNodeSettings' => self::getRendererSettings()],
 			],
 			self::PARAM_FIELDS_MODE => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_FIELDS_MODE'),
 				'Type' => FieldType::SELECT,
 				'Options' => self::getFieldsModeOptions(),
 				'AllowSelection' => false,
+				// the mode follows the response fields constructor, the author never picks it
+				'Hidden' => true,
 			],
 			self::PARAM_RESPONSE_FIELDS => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_RESPONSE_FIELDS'),
@@ -2504,11 +2705,36 @@ class CBPTaskNode extends CBPActivity implements
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_OVERDUE_ACTION'),
 				'Type' => FieldType::CUSTOM,
 			],
+			// The constructor moves this standard USER control into its reassignment section.
+			self::FORM_FIELD_OVERDUE_USERS => self::getOverdueRecipientsField() + [
+				'Getter' => static function($dialog, $property, $currentActivity) {
+					$action = self::decodeStructure($currentActivity['Properties'][self::PARAM_OVERDUE_ACTION] ?? null);
+
+					return is_array($action) ? ($action['Users'] ?? []) : [];
+				},
+			],
 			self::PARAM_REMINDERS => [
 				'Name' => Loc::getMessage('BIZPROC_TASK_NODE_PROPERTY_REMINDERS'),
 				'Type' => FieldType::CUSTOM,
 			],
 		];
+
+		$order = [
+			self::PARAM_TASK_NAME,
+			self::PARAM_TASK_DESCRIPTION,
+			self::PARAM_USERS,
+			self::PARAM_COMPLETION_RULE,
+			self::PARAM_BUTTONS,
+			self::PARAM_RESPONSE_FIELDS,
+			self::PARAM_FIELDS_MODE,
+			self::PARAM_DEADLINE_ENABLED,
+			self::PARAM_DEADLINE,
+			self::PARAM_OVERDUE_ACTION,
+			self::FORM_FIELD_OVERDUE_USERS,
+			self::PARAM_REMINDERS,
+			self::PARAM_DELEGATION_TYPE,
+		];
+		$map = array_replace(array_fill_keys($order, []), $map);
 
 		foreach ($map as $id => $property)
 		{
@@ -2516,6 +2742,7 @@ class CBPTaskNode extends CBPActivity implements
 
 			if ($property['Type'] === FieldType::CUSTOM)
 			{
+				$map[$id]['CustomType'] = 'taskNode';
 				$map[$id]['Getter'] = self::makeStructureGetter($id);
 			}
 		}
@@ -2531,7 +2758,17 @@ class CBPTaskNode extends CBPActivity implements
 	{
 		return static function($dialog, $property, $currentActivity) use ($propertyId)
 		{
-			$value = $currentActivity['Properties'][$propertyId] ?? null;
+			$properties = $currentActivity['Properties'] ?? null;
+
+			// C-DEFAULTS of the form by map, the same as hasSavedButtons() of the dialog: the old dialog
+			// calls the getter for a saved key only, so it is not affected.
+			$isSaved = is_array($properties) && array_key_exists($propertyId, $properties);
+			if ($propertyId === self::PARAM_BUTTONS && !$isSaved)
+			{
+				return Json::encode(DefaultButtons::toArray());
+			}
+
+			$value = $properties[$propertyId] ?? null;
 
 			return is_array($value) ? Json::encode($value) : $value;
 		};
@@ -2552,13 +2789,13 @@ class CBPTaskNode extends CBPActivity implements
 		}
 
 		// the list is refused as a whole: an unbounded one is not worth walking to the end
-		if (count($buttons) > ButtonSlotMap::MAX_BUTTONS)
+		if (count($buttons) > ButtonCollection::MAX_BUTTONS)
 		{
 			$errors[] = self::makeError(
 				'BIZPROC_TASK_NODE_ERROR_BUTTONS_LIMIT',
 				self::ERROR_CODE_LIMIT_EXCEEDED,
 				self::PARAM_BUTTONS,
-				['#limit#' => ButtonSlotMap::MAX_BUTTONS],
+				['#limit#' => ButtonCollection::MAX_BUTTONS],
 			);
 
 			return null;
@@ -2567,7 +2804,6 @@ class CBPTaskNode extends CBPActivity implements
 		$buttonErrors = [];
 		$collection = new ButtonCollection();
 		$usedIds = [];
-		$usedSlots = [];
 
 		foreach (array_values($buttons) as $index => $rawButton)
 		{
@@ -2598,18 +2834,6 @@ class CBPTaskNode extends CBPActivity implements
 				continue;
 			}
 
-			if (!ButtonSlotMap::isValidSlot($button->slot))
-			{
-				$buttonErrors[] = self::makeError(
-					'BIZPROC_TASK_NODE_ERROR_BUTTON_SLOT_INVALID',
-					self::ERROR_CODE_INVALID_VALUE,
-					self::PARAM_BUTTONS,
-					['#position#' => $position],
-				);
-
-				continue;
-			}
-
 			if (isset($usedIds[$button->id]))
 			{
 				$buttonErrors[] = self::makeError(
@@ -2622,20 +2846,7 @@ class CBPTaskNode extends CBPActivity implements
 				continue;
 			}
 
-			if (isset($usedSlots[$button->slot]))
-			{
-				$buttonErrors[] = self::makeError(
-					'BIZPROC_TASK_NODE_ERROR_BUTTON_SLOT_DUPLICATE',
-					self::ERROR_CODE_DUPLICATE,
-					self::PARAM_BUTTONS,
-					['#position#' => $position],
-				);
-
-				continue;
-			}
-
 			$usedIds[$button->id] = true;
-			$usedSlots[$button->slot] = true;
 			$collection->add($button);
 		}
 
@@ -2652,6 +2863,18 @@ class CBPTaskNode extends CBPActivity implements
 	private static function parseResponseFields(mixed $rawFields, array &$errors): ?ResponseFieldCollection
 	{
 		$fields = self::decodeStructure($rawFields);
+		// a set value that is not a list (a JSON scalar, broken JSON) came in a wrong format, it was not left out
+		if (!is_array($fields) && !self::isBlankValue($rawFields))
+		{
+			$errors[] = self::makeError(
+				'BIZPROC_TASK_NODE_ERROR_RESPONSE_FIELDS_FORMAT',
+				self::ERROR_CODE_INVALID_VALUE,
+				self::PARAM_RESPONSE_FIELDS,
+			);
+
+			return null;
+		}
+
 		if (!is_array($fields) || $fields === [])
 		{
 			$errors[] = self::makeError(
@@ -2751,121 +2974,96 @@ class CBPTaskNode extends CBPActivity implements
 	}
 
 	/**
-	 * The steps of the chain as the configuration names them (C1). The template usually names one
-	 * expression here and the steps themselves arrive substituted, at execution - and this is the point
-	 * both readings go through, the save of the settings panel and every read of the runtime
-	 * ({@see self::readConfiguration()}), so the bounds of the chain hold for both.
-	 *
-	 * The list is refused as a whole, exactly as the buttons and the response fields are: a chain longer
-	 * than the node walks is a mistake of the author or of the source, and cutting it short silently
-	 * would mean an approval that ends before the superiors it was supposed to reach.
-	 *
-	 * @return list<string>
+	 * Does `Users` name the chain of a selection node: its whole value is one reference to a result of the
+	 * type `user_iterator` ({@see self::userSourceReturns()}).
 	 */
-	private static function parseChainSource(mixed $rawSource, array &$errors): array
+	private static function isChainReference(mixed $users): bool
 	{
-		$source = self::extractStringList($rawSource);
-		if ($source === [])
-		{
-			$errors[] = self::makeError(
-				'BIZPROC_TASK_NODE_ERROR_CHAIN_SOURCE_EMPTY',
-				self::ERROR_CODE_REQUIRED,
-				self::PARAM_CHAIN_SOURCE,
-			);
+		$values = self::extractStringList($users);
 
-			return [];
-		}
-
-		if (count($source) > ChainPlan::MAX_STEPS)
-		{
-			$errors[] = self::makeError(
-				'BIZPROC_TASK_NODE_ERROR_CHAIN_STEPS_LIMIT',
-				self::ERROR_CODE_LIMIT_EXCEEDED,
-				self::PARAM_CHAIN_SOURCE,
-				['#limit#' => ChainPlan::MAX_STEPS],
-			);
-
-			return [];
-		}
-
-		// the step is named by its place among the steps that name somebody - the ones the node would walk -
-		// and it is counted by the codes it names, a code repeated inside it counting once
-		foreach (ChainPlan::parseSource($source) as $index => $codes)
-		{
-			if (count($codes) > ChainPlan::MAX_STEP_CODES)
-			{
-				$errors[] = self::makeError(
-					'BIZPROC_TASK_NODE_ERROR_CHAIN_STEP_EXECUTORS_LIMIT',
-					self::ERROR_CODE_LIMIT_EXCEEDED,
-					self::PARAM_CHAIN_SOURCE,
-					[
-						'#step#' => $index + 1,
-						'#count#' => count($codes),
-						'#limit#' => ChainPlan::MAX_STEP_CODES,
-					],
-				);
-
-				return [];
-			}
-		}
-
-		return $source;
+		return count($values) === 1 && self::userSourceKindOf($values[0]) === self::USER_SOURCE_CHAIN;
 	}
 
 	/**
-	 * Both outcomes of the chain leave the node by a port of a button of this very node (C2), so a rule
-	 * naming a button the node does not have is refused. An unparsed button list has already produced an
-	 * error of its own: do not blame the buttons of the chain for it.
+	 * A result of a selection node stands among other values of `Users`, or a value carries one inside other
+	 * text: an empty or failed selection would then fall back to the rest of the field instead of being the
+	 * outcome of "no executors".
+	 *
+	 * @param list<string> $users
 	 */
-	private static function parseChainRules(
-		mixed $rawRules,
-		?ButtonCollection $buttons,
-		array &$errors,
-	): ?ChainRules
+	private static function hasUserSourceNotAlone(array $users): bool
 	{
-		$rules = ChainRules::tryFromArray(self::decodeStructure($rawRules));
-		if ($rules === null)
+		foreach ($users as $user)
 		{
-			$errors[] = self::makeError(
-				'BIZPROC_TASK_NODE_ERROR_CHAIN_RULES_EMPTY',
-				self::ERROR_CODE_REQUIRED,
-				self::PARAM_CHAIN_RULES,
-			);
+			if (!preg_match_all('/\{=[^{}:]+:([A-Za-z0-9_]+)\}/', $user, $matches))
+			{
+				continue;
+			}
 
+			$sourceCount = count(array_filter(
+				$matches[1],
+				static fn(string $returnName) => isset(self::userSourceReturns()[$returnName]),
+			));
+			if ($sourceCount === 0)
+			{
+				continue;
+			}
+
+			if (count($users) > 1 || self::userSourceKindOf($user) === null)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** The kind of the selection result the value is the reference to, null for any other value. */
+	private static function userSourceKindOf(string $value): ?string
+	{
+		if (!preg_match('/^\{=[^{}:]+:([A-Za-z0-9_]+)\}$/', trim($value), $matches))
+		{
 			return null;
 		}
 
-		$areKnownButtons = $buttons === null || (
-			$buttons->findById($rules->continueButtonId) !== null
-			&& $buttons->findById($rules->emptyChainButtonId) !== null
-		);
+		return self::userSourceReturns()[$matches[1]] ?? null;
+	}
 
-		if (!$areKnownButtons)
+	/**
+	 * The results that are a source of the executors, by their names: a chain by the type `user_iterator` of
+	 * the return, one list of employees by its mark `UserSourceKind = flat`. A reference names a node and a
+	 * result of it and not the type of the node, so the results are recognized by their names; the name of
+	 * the chain is held unique by a test of the descriptions of all the activities.
+	 *
+	 * @return array<string, string> the kind of the value, by the name of the result
+	 */
+	private static function userSourceReturns(): array
+	{
+		if (self::$userSourceReturns !== null)
 		{
-			$errors[] = self::makeError(
-				'BIZPROC_TASK_NODE_ERROR_CHAIN_BUTTON_UNKNOWN',
-				self::ERROR_CODE_INVALID_VALUE,
-				self::PARAM_CHAIN_RULES,
-			);
-
-			return null;
+			return self::$userSourceReturns;
 		}
 
-		// one button cannot be both outcomes at once: a chain that was never walked leaves by the outcome of
-		// an empty chain and never by the port of the continuing answer ({@see self::closeBrokenChain()}),
-		// and the two readings of one port cannot be told apart in the template
-		if ($rules->continueButtonId === $rules->emptyChainButtonId)
+		$returns = CBPRuntime::getRuntime()->getActivityDescription(self::USER_SOURCE_ACTIVITY)['RETURN'] ?? [];
+		$kinds = [];
+		foreach (is_array($returns) ? $returns : [] as $name => $return)
 		{
-			$errors[] = self::makeError(
-				'BIZPROC_TASK_NODE_ERROR_CHAIN_BUTTON_SHARED',
-				self::ERROR_CODE_INVALID_VALUE,
-				self::PARAM_CHAIN_RULES,
-			);
+			if (!is_array($return))
+			{
+				continue;
+			}
 
-			return null;
+			if (($return['TYPE'] ?? $return['Type'] ?? null) === FieldType::USER_ITERATOR)
+			{
+				$kinds[(string)$name] = self::USER_SOURCE_CHAIN;
+			}
+			elseif (($return[self::USER_SOURCE_KIND_KEY] ?? null) === self::USER_SOURCE_FLAT)
+			{
+				$kinds[(string)$name] = self::USER_SOURCE_FLAT;
+			}
 		}
 
-		return $rules;
+		return self::$userSourceReturns = $kinds;
 	}
 
 	/**
@@ -3191,10 +3389,16 @@ class CBPTaskNode extends CBPActivity implements
 		return $plan;
 	}
 
+	private static function isBlankValue(mixed $value): bool
+	{
+		return $value === null || (is_string($value) && trim($value) === '');
+	}
+
 	/**
 	 * Structured properties come from the form as a JSON string and from the template as an array.
 	 * Broken JSON degrades to "not set", so the caller reports the missing setting instead of the
-	 * transport detail.
+	 * transport detail. The response fields are the exception: they tell a set but unreadable value from an
+	 * empty one by the raw value (see parseResponseFields()).
 	 */
 	private static function decodeStructure(mixed $value): mixed
 	{

@@ -16,6 +16,80 @@ class FileResolver
 	}
 
 	/**
+	 * @param int[] $fileIds identifiers from an already authorized executor proof
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function loadForExecutorProof(array $fileIds, int $authorId): array
+	{
+		return self::loadExecutorFiles($fileIds, $authorId, requireDownload: true);
+	}
+
+	/**
+	 * @param int[] $fileIds
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function loadForExecutorChat(array $fileIds, int $authorId): array
+	{
+		return self::loadExecutorFiles($fileIds, $authorId, requireDownload: false);
+	}
+
+	/**
+	 * @param int[] $fileIds
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function loadExecutorFiles(array $fileIds, int $authorId, bool $requireDownload): array
+	{
+		$fileIds = self::sanitizeIds($fileIds);
+		if ($authorId <= 0 || $fileIds === [] || !Loader::includeModule('disk'))
+		{
+			return [];
+		}
+
+		$files = self::loadDiskFiles($fileIds);
+		$attachments = [];
+		foreach ($fileIds as $id)
+		{
+			$file = $files[$id] ?? null;
+			if ($file === null || $file->isDeleted())
+			{
+				continue;
+			}
+
+			$isLink = $file->isLink();
+			$content = $isLink ? $file->getRealObject() : $file;
+			if (!$content instanceof File || $content->isDeleted() || $content->isLink())
+			{
+				continue;
+			}
+
+			$securityContext = $content->getStorage()?->getSecurityContext($authorId);
+			if ($securityContext === null)
+			{
+				continue;
+			}
+			if (
+				($isLink || !$requireDownload)
+				&& (!$content->canRead($securityContext) || !$content->canShare($securityContext))
+			)
+			{
+				continue;
+			}
+			if ($requireDownload && !$content->canDownload($securityContext))
+			{
+				continue;
+			}
+
+			$fileData = $content->getFile();
+			if (!empty($fileData))
+			{
+				$attachments[$id] = $fileData;
+			}
+		}
+
+		return $attachments;
+	}
+
+	/**
 	 * @param int $checkInId
 	 * @param array $fileIds Disk file IDs
 	 * @param int $currentUserId

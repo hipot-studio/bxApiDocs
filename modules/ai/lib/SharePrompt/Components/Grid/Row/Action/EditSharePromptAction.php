@@ -6,6 +6,7 @@ use Bitrix\Main\HttpRequest;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\Text\HtmlFilter;
+use CUtil;
 
 class EditSharePromptAction extends BaseGridAction
 {
@@ -37,7 +38,12 @@ class EditSharePromptAction extends BaseGridAction
 
 	public function getControl(array $rawFields): ?array
 	{
-		$promptCode = $rawFields['ID'];
+		if (!$this->isPromptEditable($rawFields))
+		{
+			return null;
+		}
+
+		$promptCode = CUtil::JSEscape($rawFields['ID']);
 		$this->onclick = HtmlFilter::encode("BX.AI.SharePrompt.Library.Controller.editPrompt('$promptCode')");
 
 		return parent::getControl($rawFields);

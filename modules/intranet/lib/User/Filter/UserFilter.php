@@ -51,7 +51,6 @@ class UserFilter extends Filter
 		parent::__construct($ID, $entityDataProvider, $extraDataProviders, $params);
 
 		$fields = $this->getFields();
-
 		$defaultFilterIds = $this->getDefaultFieldIDs();
 		$defaultFieldsValues = [];
 

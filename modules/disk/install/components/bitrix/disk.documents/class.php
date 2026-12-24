@@ -5,6 +5,7 @@ use Bitrix\Disk\Internals\BaseComponent;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Service\Document\OfficeEditorAvailability;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkLiveness;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\Type\DocumentGridVariant;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\Internals\Error\Error;
@@ -221,6 +222,7 @@ class CDiskDocumentsComponent extends BaseComponent implements Controllerable
 				->setAttachedObjectId($attachedObjectId)
 				->setTitle($item['NAME'])
 				->setDownloadDisabled(!$canDownload)
+				->usePasswordProtectedStub()
 				->addAction([
 					'type' => 'download',
 				])
@@ -1666,6 +1668,17 @@ class CDiskDocumentsComponent extends BaseComponent implements Controllerable
 					$inlineStyleLockIcon = '';
 				}
 				$iconClass = Disk\Ui\Icon::getIconClassByObject($file, $row['IS_SHARED']);
+				// The flag comes from the already built attributes: a link is decided there by the original
+				$passwordBadgePlaceholder = '';
+				if (
+					$row['ATTRIBUTES'] instanceof FileAttributes
+					&& $row['ATTRIBUTES']->issetAttribute(FileAttributes::ATTRIBUTE_PASSWORD_PROTECTED)
+					&& Main\Config\Feature::isEnabled(PasswordProtectedBadgeFlag::class)
+				)
+				{
+					$passwordBadgePlaceholder = '<span class="js-disk-password-badge-placeholder"'
+						. ' data-test-id="disk-documents-row-password-badge-' . (int)$row['ID'] . '"></span>';
+				}
 				//endregion
 				$arResult['justCounter'] = $arResult['justCounter'] + 1;
 
@@ -1699,6 +1712,7 @@ HTML;
 		</td>
 		<td>
 			{$fileNameFormatted}
+			{$passwordBadgePlaceholder}
 		</td>
 	</tr></table>
 HTML

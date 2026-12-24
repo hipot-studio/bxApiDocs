@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Bitrix\CrmMobile\Controller;
 
 use Bitrix\Crm\Activity\TodoPingSettingsProvider;
+use Bitrix\Crm\ActivityBindingTable;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\Timeline\Repository;
 use Bitrix\Crm\Timeline\TimelineEntry;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\CrmMobile\Timeline\Controller;
 use Bitrix\CrmMobile\Timeline\HistoryItemsQuery;
 use Bitrix\CrmMobile\Timeline\Pagination;
@@ -75,7 +78,10 @@ class Timeline extends Controller
 
 		foreach ($schedules as $scheduled)
 		{
-			if (in_array($scheduled->getType(), $supportedTypes))
+			if (
+				$scheduled instanceof \Bitrix\Crm\Service\Timeline\Item\Configurable
+				&& in_array($scheduled->getType(), $supportedTypes)
+			)
 			{
 				$lastScheduled = $scheduled;
 				break;
@@ -93,12 +99,44 @@ class Timeline extends Controller
 	public function loadActivityAction(int $activityId, Item $entity): ?array
 	{
 		$activity = \CCrmActivity::GetByID($activityId);
-		if (!is_array($activity))
+		$card = ['OWNER_TYPE_ID' => $entity->getEntityTypeId(), 'OWNER_ID' => $entity->getId()];
+		$bindings = null;
+		$isBound = is_array($activity) && $card === [
+			'OWNER_TYPE_ID' => (int)($activity['OWNER_TYPE_ID'] ?? 0),
+			'OWNER_ID' => (int)($activity['OWNER_ID'] ?? 0),
+		];
+		if (is_array($activity) && !$isBound)
+		{
+			$bindings = [];
+			$bindingRows = ActivityBindingTable::query()
+				->setSelect(['OWNER_TYPE_ID', 'OWNER_ID'])
+				->where('ACTIVITY_ID', $activityId)
+				->exec()
+			;
+			while ($binding = $bindingRows->fetch())
+			{
+				$bindings[] = $binding;
+				$isBound = $isBound || $card === [
+					'OWNER_TYPE_ID' => (int)$binding['OWNER_TYPE_ID'],
+					'OWNER_ID' => (int)$binding['OWNER_ID'],
+				];
+			}
+		}
+		// The read permission is checked for the entity: an activity of another record is none of this card.
+		if (!is_array($activity) || !$isBound)
 		{
 			$this->addError(new Error("Activity $activityId not found"));
 
 			return null;
 		}
+
+		$activity = FormActivityConcealment::forHitReader((int)Container::getInstance()->getContext()->getUserId())
+			->ofActivity(
+				$activity,
+				$bindings,
+				[['ENTITY_TYPE_ID' => $card['OWNER_TYPE_ID'], 'ENTITY_ID' => $card['OWNER_ID']]],
+			)
+		;
 
 		return [
 			'activity' => $activity,

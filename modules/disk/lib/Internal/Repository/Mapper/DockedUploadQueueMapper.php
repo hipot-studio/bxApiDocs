@@ -29,6 +29,7 @@ class DockedUploadQueueMapper
 				->setCreateTime($ormModel->getCreateTime())
 				->setUpdateTime($ormModel->getUpdateTime())
 				->setExpiresAt($ormModel->getExpiresAt())
+				->setUnifiedLinkFolderId($ormModel->getUnifiedLinkFolderId())
 			;
 	}
 
@@ -46,6 +47,12 @@ class DockedUploadQueueMapper
 			->setStatus($entity->getStatus()?->value)
 			->setExpiresAt($entity->getExpiresAt())
 		;
+
+		$unifiedLinkFolderId = $entity->getUnifiedLinkFolderId();
+		if ($id === null && $unifiedLinkFolderId !== null && $unifiedLinkFolderId > 0)
+		{
+			$ormModel->setUnifiedLinkFolderId($unifiedLinkFolderId);
+		}
 
 		if ($entity->getCreateTime() !== null)
 		{

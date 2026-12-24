@@ -39,7 +39,9 @@ class AiAgentsScenario extends Controller
 		{
 			$this->refusal = (string)($result->getData()[AiAgentsScenarioLauncher::REFUSAL_KEY] ?? '');
 			$this->addErrors($result->getErrors());
-			$this->addLimitCodeToTariffRefusal();
+			$this->addLimitCodeToTariffRefusal(
+				(string)($result->getData()[AiAgentsScenarioLauncher::RESTRICTION_CODE_KEY] ?? ''),
+			);
 
 			return null;
 		}
@@ -95,8 +97,9 @@ class AiAgentsScenario extends Controller
 		return new AiAgentsScenarioLauncher();
 	}
 
-	private function addLimitCodeToTariffRefusal(): void
+	private function addLimitCodeToTariffRefusal(string $restrictionCode): void
 	{
+		$limitCode = $restrictionCode !== '' ? $restrictionCode : AiAgentsScenarioAvailability::RESTRICTION_CODE_TARIFF;
 		$tariffCode = AiAgentsScenarioLauncher::getErrorCode(AiAgentsScenarioLauncher::REFUSAL_TARIFF);
 
 		// getValues() preserves the internal pointer used to read the first error.
@@ -111,7 +114,7 @@ class AiAgentsScenario extends Controller
 				new Error(
 					$error->getMessage(),
 					$error->getCode(),
-					['limitCode' => AiAgentsScenarioAvailability::RESTRICTION_CODE_TARIFF],
+					['limitCode' => $limitCode],
 				),
 				$offset,
 			);

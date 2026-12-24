@@ -111,13 +111,9 @@ class RestAppSettingsComponent extends CBitrixComponent implements Controllerabl
 
 	public function reloadAction(string $clientId, array $settings): AjaxJson
 	{
-		$formData = $settings;
-
 		try
 		{
-			$app = new \Bitrix\Rest\App($clientId);
-			$responseData = $app->fetchAppFormConfig($formData, EventType::Change);
-			$responseData = Json::decode($responseData);
+			$responseData = $this->fetchConfig($clientId, $settings);
 			if (isset($responseData['errors']) && is_array($responseData['errors']))
 			{
 				$errors = $responseData['errors'];
@@ -141,5 +137,18 @@ class RestAppSettingsComponent extends CBitrixComponent implements Controllerabl
 		$responseData = $this->prepareConfig($responseData);
 
 		return AjaxJson::createSuccess($responseData);
+	}
+
+	protected function fetchConfig(string $clientId, array $settings): array
+	{
+		$app = new \Bitrix\Rest\App($clientId);
+		$responseData = $app->fetchAppFormConfig($settings, EventType::Change);
+		$responseData = Json::decode($responseData);
+		if (!is_array($responseData))
+		{
+			throw new ArgumentException('Application settings response must be an array');
+		}
+
+		return $responseData;
 	}
 }

@@ -19,6 +19,7 @@ use Bitrix\Sender\Posting\SegmentSnapshotState;
 use Bitrix\Sender\Security;
 use Bitrix\Sender\Segment;
 use Bitrix\Sender\Segment\EndpointAccessGuard;
+use Bitrix\Sender\Segment\FormFilterEndpoints;
 
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true)
 {
@@ -90,14 +91,17 @@ class SenderSegmentEditComponent extends Bitrix\Sender\Internals\CommonSenderCom
 			$settings = array();
 		}
 
+		$savedEndpoints = $this->entitySegment->getData()['ENDPOINTS'] ?? [];
 		$data = Array(
 			'NAME' => trim($this->request->get('NAME')),
 			'HIDDEN' => $this->request->get('HIDDEN') == 'Y' ? 'Y' : 'N',
-			'ENDPOINTS' => Connector\Manager::getEndpointFromFields($settings)
+			'ENDPOINTS' => (new FormFilterEndpoints())->withSavedFields(
+				Connector\Manager::getEndpointFromFields($settings) ?? [],
+				$savedEndpoints
+			),
 		);
 
 		$guard = new EndpointAccessGuard($this->getConnectorAccess());
-		$savedEndpoints = $this->entitySegment->getData()['ENDPOINTS'] ?? [];
 		foreach ($data["ENDPOINTS"] as &$endpoint)
 		{
 			if(

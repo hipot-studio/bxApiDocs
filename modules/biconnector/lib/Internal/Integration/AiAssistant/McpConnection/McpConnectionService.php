@@ -23,22 +23,29 @@ final class McpConnectionService
 	public const ISSUE_KEY = 'issue';
 
 	private readonly \Closure $commandBuilder;
+	private readonly \Closure $commandsBuilder;
 
 	/**
 	 * @param callable|null $commandBuilder Builds the command line out of an issue answer and its
 	 * secret. Taken as a callable because {@see CommandBuilder} is final and builds statically,
 	 * while every collaborator here has to stay replaceable in a test.
+	 * @param callable|null $commandsBuilder Builds the connection text of every client the same way.
 	 */
 	public function __construct(
 		private readonly McpTokenGatewayInterface $gateway,
 		private readonly RefusalMap $refusalMap,
 		private readonly ScopeCatalog $scopeCatalog,
 		?callable $commandBuilder = null,
+		?callable $commandsBuilder = null,
 	)
 	{
 		$this->commandBuilder = $commandBuilder !== null
 			? \Closure::fromCallable($commandBuilder)
 			: static fn(GatewayResult $issued, string $token): ?string => CommandBuilder::build($issued, $token)
+		;
+		$this->commandsBuilder = $commandsBuilder !== null
+			? \Closure::fromCallable($commandsBuilder)
+			: static fn(GatewayResult $issued, string $token): ?array => CommandBuilder::buildAll($issued, $token)
 		;
 	}
 
@@ -138,20 +145,27 @@ final class McpConnectionService
 			return $result->addError($refusal(RefusalMap::BI_MCP_ISSUE_FAILED));
 		}
 
-		return $result->setData([self::ISSUE_KEY => $this->createIssueResult($issued, $command)]);
+		$commands = ($this->commandsBuilder)($issued, (string)$issued->getToken());
+		if ($commands !== null)
+		{
+			$commands[CommandBuilder::CLIENT_CLAUDE] = $command;
+		}
+
+		return $result->setData([self::ISSUE_KEY => $this->createIssueResult($issued, $command, $commands)]);
 	}
 
 	/**
 	 * The scope of the answer is the one the contour issues with, and the issue answer does not
 	 * carry it: only the state answer does, and only while a connection is alive.
 	 */
-	private function createIssueResult(GatewayResult $issued, ?string $command): IssueResult
+	private function createIssueResult(GatewayResult $issued, ?string $command, ?array $commands = null): IssueResult
 	{
 		return new IssueResult(
 			(string)$issued->getOutcome(),
 			(string)$issued->getExpiresAt(),
 			$command,
 			$this->scopeCatalog->getNames([ScopeCatalog::BI_SCOPE]),
+			$commands,
 		);
 	}
 

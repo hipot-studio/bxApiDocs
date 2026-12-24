@@ -1,7 +1,9 @@
-<?
+<?php
+
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Bitrix\Main\Web\HttpClient;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -211,13 +213,17 @@ class CMailRuOAuthInterface
 			return false;
 		}
 
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, array(
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->post(self::TOKEN_URL, array(
 			"client_id"=>$this->appID,
 			"client_secret"=>$this->appSecret,
 			"code"=>$this->code,
 			"redirect_uri"=>$redirect_uri,
 			"grant_type"=>"authorization_code",
-		), array(), $this->httpTimeout);
+		));
 
 		$arResult = CUtil::JsObjectToPhp($result);
 
@@ -247,8 +253,14 @@ class CMailRuOAuthInterface
 
 			return false;
 		}
-		$sign=md5("app_id=".$this->appID."method=users.getInfosecure=1session_key=".$this->access_token.$this->appSecret);
-		$result = CHTTP::sGetHeader(self::CONTACTS_URL.'?method=users.getInfo&secure=1&app_id='.$this->appID.'&session_key='.urlencode($this->access_token).'&sig='.$sign, array(), $this->httpTimeout);
+
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$sign = md5("app_id=".$this->appID."method=users.getInfosecure=1session_key=".$this->access_token.$this->appSecret);
+
+		$result = $http->get(self::CONTACTS_URL.'?method=users.getInfo&secure=1&app_id='.$this->appID.'&session_key='.urlencode($this->access_token).'&sig='.$sign);
 
 		$parsed = CUtil::JsObjectToPhp($result);
 		if (!is_array($parsed) || !isset($parsed[0]['uid']) || $parsed[0]['uid'] === '')
@@ -261,4 +273,3 @@ class CMailRuOAuthInterface
 		return $parsed;
 	}
 }
-?>

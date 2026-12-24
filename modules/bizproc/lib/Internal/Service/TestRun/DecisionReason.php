@@ -14,6 +14,7 @@ final class DecisionReason
 
 	private const CODES_BY_REASON = [
 		'external side effect' => self::SKIP_DEFAULT,
+		'author skip' => self::AUTHOR_CHOICE,
 		'pinned output' => self::AUTHOR_CHOICE,
 		'safe test substitution' => self::AUTHOR_CHOICE,
 		'invalid test settings' => self::INVALID_SETTINGS,

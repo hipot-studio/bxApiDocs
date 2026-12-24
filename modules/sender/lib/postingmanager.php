@@ -31,7 +31,9 @@ class PostingManager
 	const SEND_RESULT_CONTINUE = 'CONTINUE';
 	const SEND_RESULT_WAIT     = 'WAIT';
 	const SEND_RESULT_WAITING_RECIPIENT     = 'WAITING_RECIPIENT';
+	const SEND_RESULT_BLOCKED = 'BLOCKED';
 	public static $threadId;
+	protected static ?string $sendErrorMessage = null;
 
 	/** @var int $checkStatusStep */
 	protected static $checkStatusStep = 20;
@@ -324,6 +326,7 @@ class PostingManager
 	 */
 	public static function send($id, $timeout = 0, $maxMailCount = 0)
 	{
+		static::$sendErrorMessage = null;
 		$letter = Entity\Letter::createInstanceByPostingId($id);
 		$sender = new Posting\Sender($letter);
 
@@ -338,6 +341,7 @@ class PostingManager
 		->send();
 
 		static::$threadId = $sender->getThreadStrategy()->getThreadId();
+		static::$sendErrorMessage = $sender->getErrorMessage();
 
 		switch ($sender->getResultCode())
 		{
@@ -352,6 +356,9 @@ class PostingManager
 				break;
 			case Posting\Sender::RESULT_WAIT:
 				$result = static::SEND_RESULT_WAIT;
+				break;
+			case Posting\Sender::RESULT_BLOCKED:
+				$result = static::SEND_RESULT_BLOCKED;
 				break;
 			case Posting\Sender::RESULT_SENT:
 			default:
@@ -385,6 +392,16 @@ class PostingManager
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Get terminal sending error message.
+	 *
+	 * @return string|null
+	 */
+	public static function getSendErrorMessage(): ?string
+	{
+		return static::$sendErrorMessage;
 	}
 
 	/**

@@ -9,11 +9,11 @@ use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Config\Option;
 
+use Bitrix\MessageService;
+use Bitrix\MessageService\Providers;
 use Bitrix\MessageService\Sender;
 use Bitrix\MessageService\Sender\Result\MessageStatus;
 use Bitrix\MessageService\Sender\Result\SendMessage;
-
-use Bitrix\MessageService;
 
 Loc::loadMessages(__FILE__);
 
@@ -66,6 +66,9 @@ class SmsLineBy extends Sender\BaseConfigurable
 		$login = (string) $fields['login'];
 		$key = (string) $fields['api_key'];
 
+		$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+		(new Providers\CallbackAuth\TokenManager($this->getId(), $this->optionManager))->ensure();
+
 		$result = $this->sendGetRequest('balance/packets', $this->makeSignature('balancepackets', $key), $login);
 		if ($result->isSuccess())
 		{
@@ -106,8 +109,12 @@ class SmsLineBy extends Sender\BaseConfigurable
 			'target' => $messageFields['MESSAGE_FROM'],
 			'msisdn' => str_replace('+', '', $messageFields['MESSAGE_TO']),
 			'text' => $this->prepareMessageBodyForSend($messageFields['MESSAGE_BODY']),
-			'callback_url' => $this->getCallbackUrl()
 		];
+		$callbackUrl = $this->findCallbackUrl();
+		if ($callbackUrl !== null)
+		{
+			$message['callback_url'] = $callbackUrl;
+		}
 
 		$result = new SendMessage();
 		$apiResult = $this->sendPostRequest('messages/single/sms', $message);
@@ -269,7 +276,7 @@ class SmsLineBy extends Sender\BaseConfigurable
 		return $this->sendHttpRequest(HttpClient::HTTP_GET, $login, $signature, $path);
 	}
 
-	private function sendPostRequest($path, array $params)
+	protected function sendPostRequest($path, array $params)
 	{
 		$login = $this->getOption('login');
 		$requestBody = Json::encode($params);

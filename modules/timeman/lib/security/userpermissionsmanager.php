@@ -178,6 +178,30 @@ class UserPermissionsManager
 		return count($userIds) && in_array((int)$recordOwnerUserId, $userIds, true);
 	}
 
+	/**
+	 * @param int[] $userIds
+	 * @return list<int>
+	 */
+	public function filterReadableWorktimeUserIds(array $userIds): array
+	{
+		if ($userIds === [])
+		{
+			return [];
+		}
+
+		if ($this->canReadWorktimeAll())
+		{
+			return array_values($userIds);
+		}
+
+		$readableUserIds = array_fill_keys($this->getUserIdsAccessibleToRead(), true);
+
+		return array_values(array_filter(
+			$userIds,
+			static fn (int $userId): bool => isset($readableUserIds[$userId]),
+		));
+	}
+
 	public function canReadWorktimeSubordinate()
 	{
 		return $this->userOperationChecker->canDoOperation(static::OP_READ_WORKTIME_SUBORDINATE);

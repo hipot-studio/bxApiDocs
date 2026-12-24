@@ -7,15 +7,18 @@ use Bitrix\Im\Dialog;
 use Bitrix\Im\V2\Application\Features;
 use Bitrix\Im\V2\Chat;
 use Bitrix\Im\V2\Message;
+use Bitrix\Im\V2\Message\Send\SendResult;
 use Bitrix\Im\V2\Permission\Action;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Builder;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\SpaceDividerSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\TitleSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field;
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\StaffTrack\Internal\Integration\Im\ExecutorChatSendOutcome;
 use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
@@ -25,6 +28,12 @@ class CheckInBlocksMessageSender
 	private const LOG_PREFIX = 'StaffTrack check-in blocks message: ';
 
 	public function send(CheckInDto $checkInDto): Result
+	{
+		return $this->sendAs($checkInDto, (int)CurrentUser::get()->getId());
+	}
+
+	/** @param (\Closure(): bool)|null $beginSend */
+	public function sendAs(CheckInDto $checkInDto, int $userId, ?\Closure $beginSend = null): Result
 	{
 		$result = new Result();
 
@@ -38,25 +47,30 @@ class CheckInBlocksMessageSender
 			return $result->addError(new Error('Dialog ids not found'));
 		}
 
-		$userId = (int)CurrentUser::get()->getId();
 		$isFileBlockAvailable = self::isFileBlockAvailable();
 		$attachments = $this->resolveAttachments($checkInDto->fileIds, $userId);
 		$plan = CheckInAttachmentPlanner::plan($attachments, $isFileBlockAvailable);
 		$messageIds = [];
+		$skippedDialogIds = [];
 
 		foreach ($checkInDto->dialogIds as $dialogId)
 		{
-			$messageId = $this->sendToDialog(
+			$outcome = $this->sendToDialog(
 				$checkInDto,
 				(string)$dialogId,
 				$userId,
 				$attachments,
 				$plan,
 				$isFileBlockAvailable,
+				$beginSend,
 			);
-			if (!empty($messageId))
+			if ($outcome === ExecutorChatSendOutcome::Skipped)
 			{
-				$messageIds[] = $messageId;
+				$skippedDialogIds[] = (string)$dialogId;
+			}
+			elseif (is_int($outcome) && $outcome > 0)
+			{
+				$messageIds[] = $outcome;
 			}
 		}
 
@@ -64,11 +78,12 @@ class CheckInBlocksMessageSender
 
 		return $result->setData([
 			'messageIds' => $messageIds,
-		]);
+		] + ($beginSend !== null ? ['skippedDialogIds' => $skippedDialogIds] : []));
 	}
 
 	/**
 	 * @param list<CheckInAttachment> $attachments
+	 * @param (\Closure(): bool)|null $beginSend
 	 */
 	private function sendToDialog(
 		CheckInDto $checkInDto,
@@ -77,7 +92,8 @@ class CheckInBlocksMessageSender
 		array $attachments,
 		CheckInAttachmentPlan $plan,
 		bool $isFileBlockAvailable,
-	): ?int
+		?\Closure $beginSend,
+	): int|ExecutorChatSendOutcome|null
 	{
 		$context = [
 			'checkInId' => $checkInDto->id,
@@ -90,7 +106,7 @@ class CheckInBlocksMessageSender
 		{
 			self::log('chat is not available', $context);
 
-			return null;
+			return ExecutorChatSendOutcome::Skipped;
 		}
 
 		$chatId = (int)$chat->getId();
@@ -99,7 +115,7 @@ class CheckInBlocksMessageSender
 		{
 			self::log('sending to the chat is not allowed', $context + ['chatId' => $chatId]);
 
-			return null;
+			return ExecutorChatSendOutcome::Skipped;
 		}
 
 		$allowedFileIds = self::toAttachmentFileIds($attachments);
@@ -110,42 +126,65 @@ class CheckInBlocksMessageSender
 		}
 
 		$copies = $this->uploadAttachments($chat, $blockFileIds, $userId, self::toDiskFilesById($attachments));
-		$notCopiedFileIds = array_values(array_diff($blockFileIds, array_keys($copies)));
-		if ($notCopiedFileIds !== [])
+		$sendResult = null;
+		$sendStarted = false;
+		try
 		{
-			self::log('attachments were not copied', $context + ['fileIds' => implode('|', $notCopiedFileIds)]);
-		}
+			$notCopiedFileIds = array_values(array_diff($blockFileIds, array_keys($copies)));
+			if ($notCopiedFileIds !== [])
+			{
+				self::log('attachments were not copied', $context + ['fileIds' => implode('|', $notCopiedFileIds)]);
+			}
 
-		$isMapActionAvailable = $this->isMapActionAvailable();
-		$blocks = CheckInBlocksComposer::compose(
-			$checkInDto->description,
-			$checkInDto->address,
-			(string)$checkInDto->snapshotUrl,
-			self::toChatFileIds($plan->galleryFileIds, $copies),
-			self::toChatFileIds($plan->fileBlockFileIds, $copies),
-			$isMapActionAvailable ? CheckInMapAction::fromCheckIn($checkInDto) : null,
-			$isMapActionAvailable && CheckInMapAction::hasPoint($checkInDto) ? CheckInMapAction::BLOCK_ID : null,
-		);
-
-		$builderResult = self::applyBlocks($blocks, new Builder($chat))->build();
-		$blocksBuilder = $builderResult->getBlocksBuilder();
-		if (!$builderResult->isSuccess() || $blocksBuilder === null)
-		{
-			self::log(
-				'blocks were not built',
-				$context + ['errorCodes' => self::toErrorCodes($builderResult), 'fallback' => 'plainMessage'],
+			$isMapActionAvailable = $this->isMapActionAvailable();
+			$hasMapActionToWrite = $isMapActionAvailable && CheckInMapAction::hasPoint($checkInDto);
+			$blocks = CheckInBlocksComposer::compose(
+				$checkInDto->description,
+				$checkInDto->address,
+				(string)$checkInDto->snapshotUrl,
+				self::toChatFileIds($plan->galleryFileIds, $copies),
+				self::toChatFileIds($plan->fileBlockFileIds, $copies),
+				$isMapActionAvailable ? CheckInMapAction::fromCheckIn($checkInDto) : null,
+				$hasMapActionToWrite ? CheckInMapAction::BLOCK_ID : null,
 			);
-			$this->discardAttachmentCopies($chat, array_values($copies), $userId);
 
-			return $this->sendPlainMessage($checkInDto, $dialogId, $userId, $allowedFileIds);
+			$builderResult = self::applyBlocks($blocks, new Builder($chat))->build();
+			$blocksBuilder = $builderResult->getBlocksBuilder();
+			if (!$builderResult->isSuccess() || $blocksBuilder === null)
+			{
+				self::log(
+					'blocks were not built',
+					$context + ['errorCodes' => self::toErrorCodes($builderResult), 'fallback' => 'plainMessage'],
+				);
+			}
+			else
+			{
+				$message = (new Message())
+					->setContextUser($userId)
+					->setBlocksBuilder($blocksBuilder)
+				;
+				if ($beginSend !== null && !$beginSend())
+				{
+					return null;
+				}
+
+				$sendStarted = true;
+				$sendResult = $chat->sendMessage($message);
+			}
+		}
+		finally
+		{
+			if (!$sendStarted && $copies !== [])
+			{
+				$this->discardAttachmentCopies($chat, array_values($copies), $userId);
+			}
 		}
 
-		$message = (new Message())
-			->setContextUser($userId)
-			->setBlocksBuilder($blocksBuilder)
-		;
+		if ($sendResult === null)
+		{
+			return $this->sendPlainMessage($checkInDto, $dialogId, $userId, $allowedFileIds, $beginSend);
+		}
 
-		$sendResult = $chat->sendMessage($message);
 		if (!$sendResult->isSuccess())
 		{
 			self::log(
@@ -155,6 +194,11 @@ class CheckInBlocksMessageSender
 			$this->discardAttachmentCopies($chat, array_values($copies), $userId);
 
 			return $this->sendPlainMessage($checkInDto, $dialogId, $userId, $allowedFileIds);
+		}
+
+		if ($hasMapActionToWrite)
+		{
+			$this->completeSending($sendResult, $context + ['chatId' => $chatId]);
 		}
 
 		$fallbackFileIds = array_merge($plan->fallbackFileIds, $notCopiedFileIds);
@@ -168,6 +212,27 @@ class CheckInBlocksMessageSender
 		}
 
 		return $sendResult->getMessageId();
+	}
+
+	/**
+	 * @param array<string, int|string> $context
+	 */
+	private function completeSending(SendResult $sendResult, array $context): void
+	{
+		try
+		{
+			$sendResult->getPromise()?->wait();
+		}
+		catch (\Throwable $exception)
+		{
+			self::log('sending was not completed', $context + ['errorCodes' => $exception::class]);
+			$this->logException($exception);
+		}
+	}
+
+	protected function logException(\Throwable $exception): void
+	{
+		Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 	}
 
 	protected function resolveChat(string $dialogId, int $userId): ?Chat
@@ -185,10 +250,17 @@ class CheckInBlocksMessageSender
 
 	/**
 	 * @param list<int> $fileIds
+	 * @param (\Closure(): bool)|null $beginSend
 	 */
-	protected function sendPlainMessage(CheckInDto $checkInDto, string $dialogId, int $userId, array $fileIds): ?int
+	protected function sendPlainMessage(
+		CheckInDto $checkInDto,
+		string $dialogId,
+		int $userId,
+		array $fileIds,
+		?\Closure $beginSend = null,
+	): ?int
 	{
-		$messageId = MessageService::sendPlainToDialog($checkInDto, $dialogId, $userId, $fileIds);
+		$messageId = MessageService::sendPlainToDialog($checkInDto, $dialogId, $userId, $fileIds, $beginSend);
 
 		return $messageId > 0 ? $messageId : null;
 	}
@@ -237,7 +309,9 @@ class CheckInBlocksMessageSender
 
 	private static function isFileBlockAvailable(): bool
 	{
+		// @phpstan-ignore function.alreadyNarrowedType (the im of the portal may predate the method)
 		return method_exists(Builder::class, 'addFileBlock')
+			// @phpstan-ignore function.alreadyNarrowedType (the im of the portal may predate the method)
 			&& method_exists(Features::class, 'isMessageFileAudioBlockAvailable')
 			&& Features::isMessageFileAudioBlockAvailable();
 	}

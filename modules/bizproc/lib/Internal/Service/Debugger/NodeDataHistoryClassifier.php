@@ -21,6 +21,7 @@ final class NodeDataHistoryClassifier
 	private const BATCH_SIZE = 100;
 	private const CACHE_TTL = 3600;
 	private static array $classifications = [];
+	private static int $revisionReads = 0;
 
 	public function hasUnprovenNodeData(DebugSession $session): bool
 	{
@@ -84,8 +85,18 @@ final class NodeDataHistoryClassifier
 		self::$classifications[$id] = ['revision' => $revision, 'hasNodeData' => $hasNodeData];
 	}
 
+	/**
+	 * @internal How many times a revision has been read in this hit: a writer of the traces compares the counts
+	 * taken around its change to tell whether anything could have classified the history the change left half done.
+	 */
+	public static function countRevisionReads(): int
+	{
+		return self::$revisionReads;
+	}
+
 	private static function readRevision(int $sessionId): ?string
 	{
+		self::$revisionReads++;
 		$row = DebugSessionTable::query()->setSelect(['METADATA'])->where('ID', $sessionId)->fetch();
 		if (!$row)
 		{

@@ -3,6 +3,7 @@
 namespace Bitrix\CatalogMobile\InventoryControl\DataProvider\DocumentProducts\Product;
 
 use Bitrix\Catalog\v2\IoC\ServiceContainer;
+use Bitrix\Catalog\v2\Sku\BaseSku;
 use Bitrix\Catalog\VatTable;
 use Bitrix\Main\Loader;
 use Bitrix\CatalogMobile\InventoryControl\DataProvider\DocumentProducts\Document;
@@ -14,6 +15,14 @@ Loader::includeModule('currency');
 
 final class CompletePrices implements Enricher
 {
+	/**
+	 * @param BaseSku|null $variation a variation the caller has already read; the record it belongs to
+	 *                                takes it as it is instead of reading the same variation again.
+	 */
+	public function __construct(private readonly ?BaseSku $variation = null)
+	{
+	}
+
 	/**
 	 * @param DocumentProductRecord[] $records
 	 * @return DocumentProductRecord[]
@@ -30,7 +39,11 @@ final class CompletePrices implements Enricher
 			$purchasingPrice = 0.0;
 			$sellPrice = 0.0;
 			$repositoryFacade = ServiceContainer::getRepositoryFacade();
-			if ($repositoryFacade && $record->productId)
+			if ($this->variation && (int)$this->variation->getId() === (int)$record->productId)
+			{
+				$sku = $this->variation;
+			}
+			elseif ($repositoryFacade && $record->productId)
 			{
 				$sku = $repositoryFacade->loadVariation($record->productId);
 			}

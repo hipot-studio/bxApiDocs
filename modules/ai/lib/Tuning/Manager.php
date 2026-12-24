@@ -306,7 +306,7 @@ class Manager
 		if (!$externalConfig->isEmpty())
 		{
 			$savedConfig = static::getTuningStorage();
-			$newConfig = $externalConfig->toArray();
+			$newConfig = $externalConfig->toArray() + $savedConfig;
 			Config::setOptionsValue(self::CONFIG_EXTERNAL_CODE, json_encode($newConfig));
 
 			try

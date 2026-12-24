@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Volume;
 use Bitrix\Disk;
 use Bitrix\Disk\Volume;
 use Bitrix\Main\Application;
+use Bitrix\Main\ORM\Data\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Disk\Internals\VolumeTable;
 
@@ -74,10 +75,16 @@ class Task
 	 */
 	public function fixState()
 	{
+		return $this->saveState()?->isSuccess() ?? false;
+	}
+
+	/** @internal */
+	public function saveState(): ?Result
+	{
 		$connection = Application::getConnection();
 		if (!$connection->lock('volume', 10))
 		{
-			return false;
+			return null;
 		}
 
 		if ($this->getId() > 0)
@@ -126,7 +133,7 @@ class Task
 
 		$connection->unlock('volume');
 
-		return $result->isSuccess();
+		return $result;
 	}
 
 	/**

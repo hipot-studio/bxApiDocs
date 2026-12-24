@@ -60,6 +60,7 @@ class ScheduledMessage extends Controller
 		?int $draftRevision = null,
 		?string $inReplyTo = null,
 		bool $saveAsTemplate = false,
+		array $largeAttachments = [],
 	): array
 	{
 		if (!$this->ensureFeatureAvailable())
@@ -82,6 +83,7 @@ class ScheduledMessage extends Controller
 				'SUBJECT' => $subject,
 				'BODY' => $body,
 				'ATTACHMENTS' => $this->mapAttachmentsToStorage($attachments),
+				'LARGE_ATTACHMENTS' => $largeAttachments,
 				'SCHEDULED_AT' => $dateTime,
 				'AUTHOR_TIMEZONE_ID' => $timezoneId,
 				'IN_REPLY_TO' => $inReplyTo,
@@ -152,6 +154,9 @@ class ScheduledMessage extends Controller
 		array $attachments = [],
 		?array $existingAttachmentIds = null,
 		?string $inReplyTo = null,
+		?array $largeAttachments = null,
+		?int $draftId = null,
+		?int $draftRevision = null,
 	): array
 	{
 		if (!$this->ensureFeatureAvailable())
@@ -181,6 +186,15 @@ class ScheduledMessage extends Controller
 		if ($existingAttachmentIds !== null)
 		{
 			$data['EXISTING_ATTACHMENT_IDS'] = $existingAttachmentIds;
+		}
+		if ($largeAttachments !== null)
+		{
+			$data['LARGE_ATTACHMENTS'] = $largeAttachments;
+		}
+		if ($draftId !== null && $draftRevision !== null)
+		{
+			$data['DRAFT_ID'] = $draftId;
+			$data['DRAFT_REVISION'] = $draftRevision;
 		}
 		$result = $this->getService()->update($this->getUserId(), $id, $revision, $data);
 

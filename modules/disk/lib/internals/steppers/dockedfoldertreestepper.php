@@ -9,6 +9,7 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderTreeBuilder;
 use Bitrix\Disk\Internal\Service\DockedUpload\QueueChangeProjector;
@@ -555,6 +556,8 @@ final class DockedFolderTreeStepper extends Stepper
 		}
 		if ($completed)
 		{
+			AuditUploadQueueRecorder::recordFinished($queueId, (int)$queue->getUserId(), 'completed');
+
 			// The guarded UPDATE moved the row; the entity was read before it, so bring it
 			// in line before the projection composes the display layer against it.
 			$queue->setStatus(QueueStatus::Completed);

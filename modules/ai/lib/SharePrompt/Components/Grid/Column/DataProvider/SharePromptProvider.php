@@ -2,6 +2,7 @@
 
 namespace Bitrix\AI\SharePrompt\Components\Grid\Column\DataProvider;
 
+use Bitrix\AI\Integration\Ui\CopilotWestRenaming;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Grid\Column\DataProvider;
 
@@ -48,7 +49,7 @@ class SharePromptProvider extends DataProvider
 
 			$this->createColumn('IS_DELETED')
 				->setDefault(true)
-				->setName(Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED')),
+				->setName($this->getDeletedColumnName()),
 
 			$this->createColumn('EDITOR')
 				->setDefault(true)
@@ -60,5 +61,15 @@ class SharePromptProvider extends DataProvider
 				->setName(Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DATE_MODIFY'))
 				->setSort('DATE_MODIFY'),
 		];
+	}
+
+	private function getDeletedColumnName(): ?string
+	{
+		$renaming = CopilotWestRenaming::getInstance();
+
+		return $renaming->isRenamed()
+			? Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED_WEST', $renaming->getNameReplace())
+			: Loc::getMessage('PROMPT_LIBRARY_GRID_COLUMN_DELETED')
+		;
 	}
 }

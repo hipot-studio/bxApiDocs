@@ -31,4 +31,12 @@ class CopilotNameProxy extends BaseService
 			&& (new CopilotNameService())->isAgentRenamed()
 		;
 	}
+
+	public function isWestRenamed(): bool
+	{
+		return static::isAvailable()
+			&& method_exists(CopilotNameService::class, 'isWestRenamed')
+			&& (new CopilotNameService())->isWestRenamed()
+		;
+	}
 }

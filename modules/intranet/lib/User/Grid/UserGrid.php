@@ -6,17 +6,19 @@ use Bitrix\Intranet\Entity;
 use Bitrix\Intranet\Internal\Integration\Humanresources\UserDepartmentProvider;
 use Bitrix\Intranet\Internal\Integration\Humanresources\UserQueryModifier;
 use Bitrix\Intranet\Internal\Integration\Socialservices\UserQueryModifier as SocialservicesUserQueryModifier;
+use Bitrix\Intranet\Internal\Integration\StaffTrack\EmployeeOfficeFilter;
 use Bitrix\Intranet\Service\ServiceContainer;
 use Bitrix\Intranet\User\Filter\ExtranetUserSettings;
 use Bitrix\Intranet\User\Filter\IntranetUserSettings;
 use Bitrix\Intranet\User\Filter\Provider\PhoneUserDataProvider;
+use Bitrix\Intranet\User\Filter\Provider\StaffTrackOfficeDataProvider;
+use Bitrix\Intranet\User\Filter\Provider\UserDataProvider;
 use Bitrix\Intranet\User\Filter\UserFilter;
 use Bitrix\Intranet\User\Grid\Column\Provider\DataProviderFactory;
 use Bitrix\Intranet\User\Grid\Row\Assembler\UserRowAssembler;
 use Bitrix\Intranet\User\Grid\Settings\UserSettings;
 use Bitrix\Intranet\UserTable;
 use Bitrix\Main\Filter\Filter;
-use Bitrix\Main\Filter\UserDataProvider;
 use Bitrix\Main\Grid\Column\Columns;
 use Bitrix\Main\Grid\Grid;
 use Bitrix\Main\Grid\Pagination\PaginationFactory;
@@ -136,7 +138,10 @@ final class UserGrid extends Grid
 			$this->getSettings()->setFilterFields($result);
 		}
 
-		return $this->getSettings()->getFilterFields();
+		return EmployeeOfficeFilter::applyToOrmFilter(
+			$this->getSettings()->getFilterFields(),
+			$this->getSettings()->getCurrentUserId(),
+		);
 	}
 
 	protected function createFilter(): ?Filter
@@ -156,6 +161,7 @@ final class UserGrid extends Grid
 			new \Bitrix\Intranet\User\Filter\Provider\StringUserDataProvider($filterSettings),
 			new \Bitrix\Intranet\User\Filter\Provider\DateUserDataProvider($filterSettings),
 			new PhoneUserDataProvider($filterSettings),
+			new StaffTrackOfficeDataProvider($filterSettings),
 		];
 
 		if (ModuleManager::isModuleInstalled('extranet'))

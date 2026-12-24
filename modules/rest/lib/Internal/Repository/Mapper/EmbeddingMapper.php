@@ -12,6 +12,8 @@ use Bitrix\Rest\Internal\Entity\Application\Embedding\Embedding;
 use Bitrix\Rest\Internal\Entity\Application\Embedding\EmbeddingCollection;
 use Bitrix\Rest\Internal\Entity\Application\Embedding\EmbeddingLanguage;
 use Bitrix\Rest\Internal\Entity\Application\Embedding\EmbeddingLanguageCollection;
+use Bitrix\Rest\Lang;
+use Bitrix\Rest\PlacementTable;
 
 class EmbeddingMapper
 {
@@ -42,6 +44,65 @@ class EmbeddingMapper
 		}
 
 		return $embedding;
+	}
+
+	public function convertToOrm(Embedding $embedding): EO_Placement
+	{
+		$ormModel = $embedding->getId()
+			? EO_Placement::wakeUp($embedding->getId())
+			: PlacementTable::createObject()
+		;
+
+		$languages = [];
+		foreach ($embedding->getLanguages() as $language)
+		{
+			$languages[$language->getLanguageId()] = [
+				'TITLE' => trim((string)$language->getTitle()),
+				'COMMENT' => trim((string)$language->getDescription()),
+				'GROUP_NAME' => trim((string)$language->getGroupName()),
+			];
+		}
+		$legacyColumns = Lang::mergeFromLangAll(['LANG_ALL' => $languages]);
+
+		$ormModel
+			->setPlacementHandler($embedding->getHandler())
+			->setTitle($legacyColumns['TITLE'] ?? '')
+			->setComment($legacyColumns['COMMENT'] ?? '')
+			->setGroupName($legacyColumns['GROUP_NAME'] ?? '')
+		;
+
+		$options = $embedding->getOptions();
+		if ($options !== null && ($options !== [] || !$embedding->getId()))
+		{
+			$ormModel->setOptions($options);
+		}
+
+		if ($embedding->getUserId() !== null)
+		{
+			$ormModel->setUserId($embedding->getUserId());
+		}
+
+		if ($embedding->getIconId())
+		{
+			$ormModel->setIconId($embedding->getIconId());
+		}
+
+		if (!$embedding->getId())
+		{
+			$ormModel
+				->setPlacement($embedding->getPlacement())
+				->setModuleId($embedding->getModuleId())
+				->setEntityType($embedding->getEntityType())
+				->setEntityId($embedding->getEntityId())
+			;
+
+			if ($embedding->getAppId() !== null)
+			{
+				$ormModel->setAppId($embedding->getAppId());
+			}
+		}
+
+		return $ormModel;
 	}
 
 	public function convertCollectionFromOrm(EO_Placement_Collection $ormCollection): EmbeddingCollection

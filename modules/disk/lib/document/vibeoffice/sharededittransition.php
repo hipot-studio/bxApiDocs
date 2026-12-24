@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\Document\Vibeoffice\Clients\LegacyRecoveryClientInterface;
+use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClient;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Clients\RetainedRetirementClientInterface;
@@ -12,6 +13,7 @@ use Bitrix\Disk\Document\Vibeoffice\Clients\SavedStateClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DiagnosticContext;
 use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
 use Bitrix\Disk\Document\Vibeoffice\Logging\WebhookRefusalLogLimiter;
+use Bitrix\Disk\Document\Vibeoffice\Open\OpenDefect;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignatureStatus;
 use Bitrix\Disk\File;
 use Bitrix\Main\Application;
@@ -27,20 +29,28 @@ final class SharedEditTransition
 
 	private LoggerInterface $logger;
 	private ?array $verifiedRetirementPlatform = null;
+	private array $observed = [];
+	private bool $deferred = false;
+	private ?string $observedAuthority = null;
 
 	public function __construct(
 		private readonly DocumentStateRepository $repository = new DocumentStateRepository(),
 		?LoggerInterface $logger = null,
 		private ?WebhookRefusalLogLimiter $refusalLogLimiter = null,
+		private readonly bool $forOpenOperation = false,
 	)
 	{
 		$this->logger = $logger ?? LoggerProvider::get('disk.vibeoffice.state');
 	}
 
 	/** Preparation may request saves, but never holds the final file row or a document mutex. */
-	public function prepare(int $realObjectId, OpeningBudget $budget, ?array $access = null): Result
+	public function prepare(
+		int $realObjectId, OpeningBudget $budget, ?array $access = null, ?\Closure $revalidate = null,
+	): Result
 	{
 		$this->verifiedRetirementPlatform = null;
+		$this->observed = [];
+		$this->observedAuthority = null;
 		if (DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock()
 			|| $budget->remainingMs() <= 0)
 		{
@@ -89,6 +99,10 @@ final class SharedEditTransition
 					&& !$this->isSettled($state, $census['localDebt'][$key] ?? false,
 						$census['localOpenTrace'][$key] ?? false, $budget, $verifyRetirementPlatform))
 				{
+					if ($this->forOpenOperation)
+					{
+						$this->observed[$key] = $this->repository->observeDeferredTransition($state, $file);
+					}
 					$pending[$key] = $state;
 				}
 			}
@@ -97,91 +111,39 @@ final class SharedEditTransition
 			{
 				return $budget->remainingMs() > 0 ? new Result() : $this->refuse('budget_expired');
 			}
-			$client ??= ProtocolClientFactory::create();
-			$needsSync = false;
-			$historical = [];
-			$canRetire = $client instanceof RetainedRetirementClientInterface && $client->isTrustedTransport();
-			foreach ($pending as $key => $state)
+			if ($this->forOpenOperation)
 			{
-				if ($budget->remainingMs() <= 0)
+				$this->observedAuthority = $this->repository->retirementAuthority()['authority'] ?? null;
+			}
+			$client ??= ProtocolClientFactory::create();
+			$missingReceipts = [];
+			try
+			{
+				$probed = $this->probePendingKeys(
+					$file, $pending, $census, $client, $budget, $revalidate !== null, $missingReceipts,
+				);
+			}
+			catch (OpeningBudgetExpired)
+			{
+				$probed = $this->refuse('budget_expired');
+			}
+			if ($missingReceipts !== [])
+			{
+				$stored = $this->repository->storeMissingLegacyRetirements(
+					$realObjectId, $missingReceipts, $budget, $revalidate,
+				);
+				if (!$stored->isSuccess())
 				{
-					return $this->refuse('budget_expired', $key);
-				}
-				if ($state === null && !$canRetire)
-				{
-					return $this->refuse('state_unknown', $key);
-				}
-				if ($state !== null && $client instanceof LegacyRecoveryClientInterface && $client->isTrustedTransport()
-					&& $this->repository->isEmptyLegacyEditState(
-						$state, $census['localOpenTrace'][$key] ?? false, $budget,
-					)
-					&& ($scope = $this->repository->retirementAuthority()) !== null)
-				{
-					if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
-					{
-						return $this->refuse('budget_expired', $key);
-					}
-					$retired = $client->retireAbsent(
-						$key, $budget->deadlineForOpen() - self::RETIREMENT_WRITE_RESERVE_MS / 1000,
-					);
-					$receipt = $retired->isSuccess() ? $retired->getData() : [];
-					$platformId = $receipt['platformInstanceId'] ?? null;
-					$expectedPlatform = $this->retirementPlatform($scope);
-					if (($receipt['host_doc_key'] ?? null) === $key && ($receipt['settled_absent'] ?? null) === true
-						&& SignatureStatus::isPlatformInstanceId($platformId)
-						&& ($expectedPlatform === null || $platformId === $expectedPlatform))
-					{
-						$stored = $this->repository->storeAbsentRetirement(
-							$state, $scope['authority'], $platformId, $budget,
-						);
-						if (!$stored->isSuccess())
-						{
-							return $this->refuse('retirement_proof_failed', $key, $stored);
-						}
-						$this->verifiedRetirementPlatform = ['authority' => $scope['authority'], 'id' => $platformId];
-						continue;
-					}
-				}
-				if ($budget->remainingMs() <= 0)
-				{
-					return $this->refuse('budget_expired', $key);
-				}
-				$requested = $client->forcesaveWithinDeadline($key, null, $budget->deadlineForOpen());
-				if ($requested->isSuccess())
-				{
-					$needsSync = true;
-				}
-				else
-				{
-					if ($canRetire && (
-						$this->isVerifiedRefusal($requested, 410, 'document_key_retired')
-						|| $this->isVerifiedRefusal($requested, 404, 'not_found')
-					))
-					{
-						$historical[$key] = false;
-						continue;
-					}
-					if (!$this->isVerifiedRefusal($requested, 409, 'not_active'))
-					{
-						return $this->refuse('forcesave_refused', $key, $requested);
-					}
-					if ($state === null)
-					{
-						$historical[$key] = true;
-						continue;
-					}
-					$settled = $this->settleInactivePlacement($client, $state, $budget, $canRetire);
-					if (($settled->getData()['historicalConfirmation'] ?? false) === true)
-					{
-						$historical[$key] = true;
-						continue;
-					}
-					if (!$settled->isSuccess())
-					{
-						return $settled;
-					}
+					return $stored->getErrorCollection()->getErrorByCode('vibeoffice_access_denied') !== null
+						? $stored
+						: $this->refuse('retirement_proof_failed', array_key_first($missingReceipts), $stored);
 				}
 			}
+			if (!$probed->isSuccess())
+			{
+				return $probed;
+			}
+			['needsSync' => $needsSync, 'historical' => $historical] = $probed->getData();
 			$key = null;
 			$seconds = $budget->remainingMs() / 1000;
 			if ($needsSync && $seconds > 0)
@@ -200,66 +162,9 @@ final class SharedEditTransition
 			}
 			if ($historical !== [] && $client instanceof RetainedRetirementClientInterface)
 			{
-				$confirmation = new HistoricalEditConfirmation($this->repository);
-				$freshFile = File::loadById($realObjectId);
-				$offer = $freshFile === null
-					? null
-					: $confirmation->offer($freshFile, $historical, $census, $client, $budget, $access);
-
-				$unprovenKey = $offer?->getData()['unprovenKey'] ?? null;
-				if ($unprovenKey !== null)
+				if ($this->forOpenOperation)
 				{
-					$offer->setData([]);
-				}
-				$isUnavailable = $offer?->getErrorCollection()->getErrorByCode(
-					HistoricalEditConfirmation::ERROR_UNAVAILABLE,
-				) !== null;
-				$preserveOffer = $unprovenKey !== null || $isUnavailable;
-				try
-				{
-					if ($preserveOffer && $budget->remainingMs() <= 0)
-					{
-						return $offer;
-					}
-					// A final callback may settle some or all of these keys during the platform probes.
-					$unsettled = $historical;
-					$fresh = $this->repository->getOldEditCensus($realObjectId, $budget);
-					$verified = $this->verifyStates($fresh, $budget, $unsettled);
-					if ($preserveOffer && $budget->remainingMs() <= 0)
-					{
-						return $offer;
-					}
-					if ($verified->isSuccess() && $unsettled === [])
-					{
-						return $verified;
-					}
-					if ($unprovenKey !== null)
-					{
-						$state = $fresh['states'][$unprovenKey] ?? null;
-						$stillUnsettled = array_key_exists($unprovenKey, $fresh['states']) && ($state === null
-							|| (SharedSessionScope::version($state) === 0 && !$this->isSettled(
-								$state, $fresh['localDebt'][$unprovenKey] ?? false,
-								$fresh['localOpenTrace'][$unprovenKey] ?? false, $budget,
-							)));
-						if ($stillUnsettled || $budget->remainingMs() <= 0)
-						{
-							return $offer;
-						}
-					}
-				}
-				catch (OpeningBudgetExpired $exception)
-				{
-					if ($preserveOffer)
-					{
-						return $offer;
-					}
-					throw $exception;
-				}
-
-				if ($offer !== null && ($isUnavailable
-					|| ($unprovenKey === null && $verified->isSuccess() && $unsettled === $historical)))
-				{
-					return $offer;
+					return $this->historicalReadiness($realObjectId, $historical, $client, $budget);
 				}
 
 				return $this->refuse('not_settled', array_key_first($historical));
@@ -279,6 +184,358 @@ final class SharedEditTransition
 		{
 			$pool->useMasterOnly(false);
 		}
+	}
+
+	/** Called only by the new opening, before its first shared marker and outside the admission transaction. */
+	public function prepareForAdmission(int $objectId, OpeningBudget $budget, array $access, \Closure $revalidate): Result
+	{
+		if (!$this->forOpenOperation)
+		{
+			return $this->prepare($objectId, $budget, $access);
+		}
+		$attempted = [];
+		do
+		{
+			$result = $this->prepare($objectId, $budget, $access, $revalidate);
+			$data = $result->getData();
+			if ($result->isSuccess() || !($data['terminal'] ?? false) || empty($data['keys']))
+			{
+				return $result;
+			}
+			foreach ($data['keys'] as $key)
+			{
+				$expected = $this->observed[$key] ?? null;
+				if ($expected === null || isset($attempted[$key]))
+				{
+					return $this->refuse($expected === null ? 'deferred_record_missing' : 'not_settled', $key);
+				}
+				$attempted[$key] = true;
+				$stored = $this->deferObserved($key, $data['stage'], $budget, $expected, $revalidate);
+				if (!$stored->isSuccess())
+				{
+					return $stored;
+				}
+			}
+			// A real callback or another opener may have won. Only a fresh census can settle this transition.
+		}
+		while ($budget->remainingMs() > 0);
+
+		return $this->refuse('budget_expired');
+	}
+
+	/** Probe only the complete legacy rows observed while holding the view admission lock. */
+	public function prepareForView(int $objectId, OpeningBudget $budget, \Closure $revalidate): Result
+	{
+		if (!$this->forOpenOperation || $this->observed === [] || $budget->remainingMs() <= 0
+			|| DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock())
+		{
+			return $this->busy();
+		}
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$client = ProtocolClientFactory::create();
+			if (!$client instanceof RetainedRetirementClientInterface)
+			{
+				return $this->refuse('readiness_failed');
+			}
+			$historical = array_fill_keys(array_keys($this->observed), true);
+			$result = $this->historicalReadiness($objectId, $historical, $client, $budget, allStages: true);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+			foreach ($result->getData()['stages'] ?? [] as $key => $stage)
+			{
+				$stored = $this->deferObserved($key, $stage, $budget, $this->observed[$key], $revalidate);
+				if (!$stored->isSuccess())
+				{
+					return $stored;
+				}
+			}
+			return new Result();
+		}
+		catch (OpeningBudgetExpired)
+		{
+			return $this->refuse('budget_expired');
+		}
+		catch (\Throwable)
+		{
+			return $this->refuse('readiness_failed');
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private function deferObserved(string $key, string $stage, OpeningBudget $budget, array $expected, \Closure $revalidate): Result
+	{
+		if (in_array($stage, ['historical_confirmation', 'close_unproven'], true))
+		{
+			$expected['retirementAuthority'] = $this->observedAuthority;
+		}
+		$stored = $this->repository->storeDeferredTransition($key, $stage, $budget, $expected, $revalidate);
+		if (!$stored->isSuccess() && $stored->getErrorCollection()->getErrorByCode('vibeoffice_access_denied') === null)
+		{
+			return $this->refuse('not_settled', $key);
+		}
+		if (in_array($stored->getData()['outcome'] ?? null, ['stored', 'already_deferred'], true))
+		{
+			$this->deferred = true;
+		}
+		return $stored;
+	}
+
+	public function missingFile(): Result
+	{
+		return $this->forOpenOperation ? $this->classified('file_missing', []) : $this->busy();
+	}
+
+	public function withDeferredDefect(Result $result): Result
+	{
+		return $this->deferred
+			? $result->setData($result->getData() + ['defect' => OpenDefect::DeferredRecord->value])
+			: $result;
+	}
+
+	/** Collect verified platform receipts outside the file transaction. */
+	private function probePendingKeys(
+		File $file,
+		array $pending,
+		array $census,
+		ProtocolClientInterface $client,
+		OpeningBudget $openingBudget,
+		bool $canRevalidate,
+		array &$missingReceipts,
+	): Result
+	{
+		$needsSync = false;
+		$historical = [];
+		$canRetire = $client instanceof RetainedRetirementClientInterface && $client->isTrustedTransport();
+		$budget = $openingBudget;
+		foreach ($pending as $key => $state)
+		{
+			if ($budget->remainingMs() <= 0)
+			{
+				return $this->refuse('budget_expired', $key);
+			}
+			if ($state === null && !$canRetire)
+			{
+				return $this->refuse('state_unknown', $key);
+			}
+			if ($state !== null && $client instanceof LegacyRecoveryClientInterface && $client->isTrustedTransport()
+				&& $this->repository->isEmptyLegacyEditState(
+					$state, $census['localOpenTrace'][$key] ?? false, $budget,
+				)
+				&& ($scope = $this->repository->retirementAuthority()) !== null)
+			{
+				if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
+				{
+					return $this->refuse('budget_expired', $key);
+				}
+				$retired = $client->retireAbsent(
+					$key, $budget->deadlineForOpen() - self::RETIREMENT_WRITE_RESERVE_MS / 1000,
+				);
+				$receipt = $retired->isSuccess() ? $retired->getData() : [];
+				$platformId = $receipt['platformInstanceId'] ?? null;
+				$expectedPlatform = $this->retirementPlatform($scope);
+				if (($receipt['host_doc_key'] ?? null) === $key && ($receipt['settled_absent'] ?? null) === true
+					&& SignatureStatus::isPlatformInstanceId($platformId)
+					&& ($expectedPlatform === null || $platformId === $expectedPlatform))
+				{
+					$stored = $this->repository->storeAbsentRetirement(
+						$state, $scope['authority'], $platformId, $budget,
+					);
+					if (!$stored->isSuccess())
+					{
+						return $this->refuse('retirement_proof_failed', $key, $stored);
+					}
+					$this->verifiedRetirementPlatform = ['authority' => $scope['authority'], 'id' => $platformId];
+					continue;
+				}
+			}
+			if ($budget->remainingMs() <= 0)
+			{
+				return $this->refuse('budget_expired', $key);
+			}
+			$missingScope = $state === null && $canRevalidate && $canRetire
+				&& $client instanceof LegacyRecoveryClientInterface ? $this->repository->retirementAuthority() : null;
+			$missingSource = $missingScope === null
+				? null
+				: $this->repository->observeMissingLegacyRetirement($key, $file, $census, $budget);
+			$requested = $client->forcesaveWithinDeadline($key, null, $budget->deadlineForOpen());
+			if ($missingSource !== null && $this->isVerifiedRefusal($requested, 404, 'not_found'))
+			{
+				$absence = $this->retireMissingLegacy($key, $client, $openingBudget, $missingScope);
+				if (!$absence->isSuccess())
+				{
+					return $absence;
+				}
+				if ($missingReceipts === [])
+				{
+					// Keep time to persist verified receipts even if a later probe refuses or times out.
+					$budget = $budget->limitedTo(max(0, $budget->remainingMs() - self::RETIREMENT_WRITE_RESERVE_MS));
+				}
+				$platformId = $absence->getData()['platformId'];
+				$missingReceipts[$key] = ['source' => $missingSource, 'scope' => $missingScope, 'platformId' => $platformId];
+				$this->verifiedRetirementPlatform = ['authority' => $missingScope['authority'], 'id' => $platformId];
+				continue;
+			}
+			if ($requested->isSuccess())
+			{
+				$needsSync = true;
+			}
+			else
+			{
+				if ($canRetire && (
+					$this->isVerifiedRefusal($requested, 410, 'document_key_retired')
+					|| $this->isVerifiedRefusal($requested, 404, 'not_found')
+				))
+				{
+					$historical[$key] = false;
+					continue;
+				}
+				if (!$this->isVerifiedRefusal($requested, 409, 'not_active'))
+				{
+					return $this->refuse('forcesave_refused', $key, $requested);
+				}
+				if ($state === null)
+				{
+					$historical[$key] = true;
+					continue;
+				}
+				$settled = $this->settleInactivePlacement($client, $state, $budget, $canRetire);
+				if (($settled->getData()['historicalConfirmation'] ?? false) === true)
+				{
+					$historical[$key] = true;
+					continue;
+				}
+				if (!$settled->isSuccess())
+				{
+					return $settled;
+				}
+			}
+		}
+		return (new Result())->setData(['needsSync' => $needsSync, 'historical' => $historical]);
+	}
+
+	private function retireMissingLegacy(
+		string $key,
+		RetainedRetirementClientInterface&LegacyRecoveryClientInterface $client,
+		OpeningBudget $budget,
+		array $scope,
+	): Result
+	{
+		if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
+		{
+			return $this->refuse('budget_expired', $key);
+		}
+		$deadline = $budget->deadlineForOpen() - self::RETIREMENT_WRITE_RESERVE_MS / 1000;
+		$readiness = $client->getRetirementReadiness($key, $deadline);
+		if (!$readiness->isSuccess())
+		{
+			return $this->refuse('readiness_failed', $key);
+		}
+		$readiness = ProtocolClient::validateRetirementReadiness($key, $readiness->getData());
+		if (!$readiness->isSuccess())
+		{
+			return $this->refuse('readiness_invalid', $key);
+		}
+		$data = $readiness->getData();
+		if ($data['state'] !== 'ready' || $data['closed_outcome_unknown'] !== null)
+		{
+			return $this->refuse('not_settled', $key);
+		}
+		if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
+		{
+			return $this->refuse('budget_expired', $key);
+		}
+		$retired = $client->retireAbsent($key, $deadline);
+		$receipt = $retired->isSuccess() ? $retired->getData() : [];
+		$platformId = $receipt['platformInstanceId'] ?? null;
+		$expectedPlatform = $this->retirementPlatform($scope);
+		if (($receipt['host_doc_key'] ?? null) !== $key || ($receipt['settled_absent'] ?? null) !== true
+			|| !SignatureStatus::isPlatformInstanceId($platformId)
+			|| ($expectedPlatform !== null && $platformId !== $expectedPlatform))
+		{
+			return $this->refuse('not_settled', $key);
+		}
+		return (new Result())->setData(['platformId' => $platformId]);
+	}
+
+	private function historicalReadiness(
+		int $objectId,
+		array $historical,
+		RetainedRetirementClientInterface $client,
+		OpeningBudget $budget,
+		bool $allStages = false,
+	): Result
+	{
+		if ($this->observedAuthority === null || !$client->isTrustedTransport())
+		{
+			return $this->refuse('readiness_failed');
+		}
+		$stages = [];
+		foreach ($historical as $key => $_)
+		{
+			if ($budget->remainingMs() <= 0)
+			{
+				return $this->refuse('budget_expired', $key);
+			}
+			try
+			{
+				$response = $client->getRetirementReadiness($key, $budget->deadlineForOpen());
+			}
+			catch (\Throwable)
+			{
+				return $this->refuse('readiness_failed', $key);
+			}
+			if ($response->isSuccess())
+			{
+				$response = ProtocolClient::validateRetirementReadiness($key, $response->getData());
+			}
+			if (!$response->isSuccess())
+			{
+				$invalid = $response->getErrorCollection()->getErrorByCode('vibeoffice_retirement_readiness_invalid') !== null;
+				$stages[$key] = $invalid ? 'readiness_invalid' : 'readiness_failed';
+				continue;
+			}
+			$state = $response->getData()['state'];
+			$stages[$key] = $state === 'ready' ? 'historical_confirmation' : $state;
+		}
+		$census = $this->repository->getOldEditCensus($objectId, $budget);
+		$verified = $this->verifyStates($census, $budget, $historical);
+		if (!$verified->isSuccess() || $budget->remainingMs() <= 0)
+		{
+			return $this->refuse('not_settled');
+		}
+		$pending = array_intersect_key($stages, $historical);
+		if ($pending === [])
+		{
+			return $verified;
+		}
+		foreach ($pending as $key => $stage)
+		{
+			if (!TerminalProof::isDeferredStage($stage))
+			{
+				return $this->refuse($stage, $key);
+			}
+		}
+		if ($allStages)
+		{
+			return (new Result())->setData(['stages' => $pending]);
+		}
+		$stage = reset($pending);
+		return $this->classified($stage, array_keys($pending, $stage, true));
+	}
+
+	private function classified(string $stage, array $keys): Result
+	{
+		$fileMissing = $stage === 'file_missing';
+		$result = $fileMissing ? (new Result())->addError(new Error('The file is unavailable.', 'file_missing')) : $this->busy();
+		return $result->setData(['stage' => $stage, 'terminal' => $fileMissing || TerminalProof::isDeferredStage($stage), 'keys' => $keys]);
 	}
 
 	/**
@@ -380,9 +637,10 @@ final class SharedEditTransition
 	}
 
 	/** The caller owns the final real file row. This method neither commits nor takes a named lock. */
-	public function verifyLocked(File $file, ?OpeningBudget $budget = null): Result
+	public function verifyLocked(File $file, ?OpeningBudget $budget = null, ?Open\EntryAdmission $view = null): Result
 	{
-		if (!DocumentStateRepository::hasOpenTransaction() || $file->isDeleted()
+		if (!DocumentStateRepository::hasOpenTransaction()
+			|| ($file->isDeleted() && (!$view?->isUnifiedObjectView() || (int)$view->file->getRealObjectId() !== (int)$file->getId()))
 			|| !$this->hasRemainingBudget($budget))
 		{
 			return $this->busy();
@@ -399,7 +657,35 @@ final class SharedEditTransition
 				return $this->busy();
 			}
 
-			return $this->verifyStates($this->repository->getOldEditCensus($objectId, $budget), $budget);
+			$census = $this->repository->getOldEditCensus($objectId, $budget);
+			if ($view === null || !$this->forOpenOperation)
+			{
+				return $this->verifyStates($census, $budget);
+			}
+
+			$historical = array_fill_keys(array_keys($census['states']), true);
+			$verified = $this->verifyStates($census, $budget, $historical);
+			if (!$verified->isSuccess() || $historical === [])
+			{
+				return $verified;
+			}
+			$observed = [];
+			foreach ($historical as $key => $_)
+			{
+				$state = $census['states'][$key];
+				if ($state === null || ($census['localDebt'][$key] ?? false) || !$this->hasRemainingBudget($budget))
+				{
+					return $this->busy();
+				}
+				$observed[$key] = $this->repository->observeDeferredTransition($state, $file);
+				if ($observed[$key] === null)
+				{
+					return $this->busy();
+				}
+			}
+			$this->observed = $observed;
+			$this->observedAuthority = $this->repository->retirementAuthority()['authority'] ?? null;
+			return $this->busy()->setData(['viewReadinessRequired' => true]);
 		}
 		catch (\Throwable)
 		{
@@ -467,6 +753,15 @@ final class SharedEditTransition
 		if (!is_array($proof))
 		{
 			return false;
+		}
+		if ($this->forOpenOperation && ($proof['kind'] ?? null) === 'transition_deferred')
+		{
+			$valid = $this->repository->canReuseDeferredTransition($state, $localDebt, $budget);
+			if ($valid)
+			{
+				$this->deferred = true;
+			}
+			return $valid;
 		}
 		if (TerminalProof::matchesRetiredAbsenceState($proof, $state))
 		{
@@ -545,6 +840,10 @@ final class SharedEditTransition
 		?\Throwable $exception = null,
 	): Result
 	{
+		if ($this->forOpenOperation)
+		{
+			return $this->classified($stage, $key === null ? [] : [$key]);
+		}
 		try
 		{
 			$this->refusalLogLimiter ??= new WebhookRefusalLogLimiter(
@@ -575,6 +874,10 @@ final class SharedEditTransition
 
 	private function log(string $level, array $context): void
 	{
+		if ($this->forOpenOperation)
+		{
+			return;
+		}
 		try
 		{
 			$this->logger->log($level, 'vibeoffice state', ['operation' => 'transition'] + $context);

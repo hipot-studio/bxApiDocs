@@ -4,6 +4,7 @@
 namespace Bitrix\Disk;
 
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
 use Bitrix\Disk\Internals\Entity\ModelSynchronizer;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -318,9 +319,50 @@ final class FolderLink extends Folder
 	 */
 	public function deleteTree($deletedBy, bool $bypassDeletionRestriction = false)
 	{
+		// the snapshots of the desktop client leave out the links covered by another one, at any level; the covered
+		// ones are taken before the share of the link takes its rights away
+		$storage = $this->getStorage();
+		$coverage = new FolderLinkCoverage();
+		$coveredBefore = $storage
+			? $coverage->findLinksCoveredWith(
+				(int)$storage->getId(),
+				(int)$this->getId(),
+				(int)$this->getRealObjectId(),
+				self::getCoverageSecurityContext($storage),
+			)
+			: []
+		;
+
 		$this->declineSharingOfTheLink($deletedBy);
 
-		return parent::deleteNonRecursive($deletedBy);
+		$success = parent::deleteNonRecursive($deletedBy);
+		if ($success && $storage && $coveredBefore)
+		{
+			$broughtBack = $coverage->bringBackLinksCoveredBy(
+				(int)$storage->getId(),
+				(int)$this->getId(),
+				$coveredBefore,
+				self::getCoverageSecurityContext($storage),
+			);
+			if ($broughtBack)
+			{
+				Driver::getInstance()->cleanCacheTreeBitrixDisk([(int)$storage->getId()]);
+			}
+		}
+
+		return $success;
+	}
+
+	/**
+	 * A new context each call: the rights read before a change are not kept for the reading after it.
+	 */
+	private static function getCoverageSecurityContext(Storage $storage): SecurityContext
+	{
+		// the storage keeps its contexts with the operations read: a context of the proxy type is a new one
+		return $storage->getProxyType() instanceof ProxyType\User
+			? $storage->getProxyType()->getSecurityContextByUser((int)$storage->getEntityId())
+			: Driver::getInstance()->getFakeSecurityContext()
+		;
 	}
 
 	/**

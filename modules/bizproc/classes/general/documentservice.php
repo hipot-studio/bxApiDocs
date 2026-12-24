@@ -16,7 +16,6 @@ class CBPDocumentService extends CBPRuntimeService
 	private $documentTypesCache = [];
 	private $documentFieldsCache = [];
 	private $typesMapCache = [];
-	private ?string $lastAddDocumentFieldError = null;
 
 	private $tzFlag;
 
@@ -506,53 +505,21 @@ class CBPDocumentService extends CBPRuntimeService
 
 	public function addDocumentField($parameterDocumentType, $arFields)
 	{
-		$this->lastAddDocumentFieldError = null;
-
 		[$moduleId, $entity, $documentType] = CBPHelper::ParseDocumentId($parameterDocumentType);
 
 		if ($this->isCallable($moduleId, $entity, 'AddDocumentField'))
 		{
-			$fields = $arFields;
-			$result = $this->callArray($entity, 'AddDocumentField', [$documentType, &$fields]);
+			$result = $this->call($entity, 'AddDocumentField', $documentType, $arFields);
 			if ($result)
 			{
 				$k = $moduleId."@".$entity."@".$documentType;
 				unset($this->documentFieldsCache[$k]);
-			}
-			else
-			{
-				$this->lastAddDocumentFieldError = $this->getAddDocumentFieldError($moduleId, $entity, $fields);
 			}
 
 			return $result;
 		}
 
 		return false;
-	}
-
-	public function getLastAddDocumentFieldError(): ?string
-	{
-		return $this->lastAddDocumentFieldError;
-	}
-
-	private function getAddDocumentFieldError(string $moduleId, string $entity, array $fields): ?string
-	{
-		$error = $fields['ERROR'] ?? null;
-		if (is_string($error) && $error !== '')
-		{
-			return $error;
-		}
-
-		if ($this->isCallable($moduleId, $entity, 'GetLastAddDocumentFieldError'))
-		{
-			$error = $this->call($entity, 'GetLastAddDocumentFieldError');
-			if (is_string($error) && $error !== '')
-			{
-				return $error;
-			}
-		}
-
-		return null;
 	}
 
 	public function updateDocumentField($parameterDocumentType, $arFields)

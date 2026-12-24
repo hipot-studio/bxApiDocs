@@ -35,7 +35,7 @@ class HrDepartmentRepository implements DepartmentRepositoryContract
 	/**
 	 * @throws LoaderException
 	 */
-	public function __construct()
+	public function __construct(private readonly bool $allowTeams = false)
 	{
 		if (!Loader::includeModule('humanresources'))
 		{
@@ -143,8 +143,10 @@ class HrDepartmentRepository implements DepartmentRepositoryContract
 			return new DepartmentCollection();
 		}
 
-		$nodes = Container::getNodeRepository()
-			->findAllByIds($ids);
+		$nodes = \Bitrix\HumanResources\Public\Service\Container::getNodeService()->findAllByIds(
+			nodeIds: $ids,
+			nodeTypes: $this->allowTeams ? [NodeEntityType::DEPARTMENT, NodeEntityType::TEAM] : [NodeEntityType::DEPARTMENT],
+		);
 
 		return $this->departmentRepository->createDepartmentCollectionFromNodeCollection($nodes);
 	}

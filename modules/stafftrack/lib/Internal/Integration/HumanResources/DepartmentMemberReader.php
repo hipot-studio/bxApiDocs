@@ -46,6 +46,24 @@ class DepartmentMemberReader
 	}
 
 	/**
+	 * @return int[]
+	 */
+	public function readDirectUserIdsPage(int $departmentId, int $limit, int $offset): array
+	{
+		$rows = $this->createBuilder([$departmentId], true)
+			->prepareQuery()
+			->setSelect(['ENTITY_ID'])
+			->setDistinct()
+			->setOrder(['ENTITY_ID' => 'ASC'])
+			->setLimit($limit)
+			->setOffset($offset)
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $row): int => (int)$row['ENTITY_ID'], $rows);
+	}
+
+	/**
 	 * @param int[] $departmentIds
 	 */
 	private function createBuilder(array $departmentIds, bool $isFlat): NodeMemberDataBuilder

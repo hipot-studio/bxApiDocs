@@ -8,4 +8,8 @@ use Bitrix\Main\Config\Feature\AbstractFlag;
 
 final class GetStructureDataNodeFlag extends AbstractFlag
 {
+	public function enabledByDefault(): bool
+	{
+		return true;
+	}
 }

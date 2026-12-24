@@ -6,6 +6,9 @@ namespace Bitrix\Mail\Integration\MailService;
 
 final class ReadyMailbox
 {
+	private bool $issuedOwnerStated = false;
+	private ?string $issuedOwner = null;
+
 	public function __construct(
 		private readonly string $operationId,
 		private readonly int $mailboxId,
@@ -30,6 +33,30 @@ final class ReadyMailbox
 	public function migratorService(): string
 	{
 		return $this->migratorService;
+	}
+
+	/**
+	 * The same kit with the owner Mailhost named in the answer of the issue: the identifier of the user of
+	 * the portal as a string, or null where the mailbox was bound to nobody. A kit of a switched mailbox
+	 * applies new secrets only for the owner it names.
+	 */
+	public function withIssuedOwner(?string $portalUserId): self
+	{
+		$kit = clone $this;
+		$kit->issuedOwnerStated = true;
+		$kit->issuedOwner = $portalUserId;
+
+		return $kit;
+	}
+
+	public function isIssuedOwnerStated(): bool
+	{
+		return $this->issuedOwnerStated;
+	}
+
+	public function issuedOwner(): ?string
+	{
+		return $this->issuedOwner;
 	}
 
 	/**

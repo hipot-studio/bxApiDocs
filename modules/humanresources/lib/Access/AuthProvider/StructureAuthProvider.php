@@ -11,6 +11,7 @@ use Bitrix\HumanResources\Builder\Structure\NodeDataBuilder;
 use Bitrix\HumanResources\Builder\Structure\NodeMemberDataBuilder;
 use Bitrix\HumanResources\Enum\DepthLevel;
 use Bitrix\HumanResources\Enum\Direction;
+use Bitrix\HumanResources\Enum\NodeActiveFilter;
 use Bitrix\HumanResources\Item\Node;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\HumanResources\Type\AccessCodeType;
@@ -336,8 +337,11 @@ class StructureAuthProvider extends CAuthProvider
 							NodeEntityType::TEAM,
 							NodeEntityType::DEPARTMENT,
 						]),
+						structureId: $this->structureId,
 						direction: Direction::CHILD,
 						depthLevel: DepthLevel::FULL,
+						// codes are recalculated after the node is saved, the subtree may be inactive by then
+						active: NodeActiveFilter::ALL,
 					),
 					withVirtualUsers: true,
 				),

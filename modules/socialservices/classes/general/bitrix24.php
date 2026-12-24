@@ -3,6 +3,9 @@
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Bitrix\Socialservices\UserTable;
 use Bitrix\Main\Web\Uri;
+use Bitrix\Main\Web\HttpClient;
+use Bitrix\Main\Web\Json;
+use Bitrix\Main\Security\Random;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -92,7 +95,7 @@ class CSocServBitrixOAuth extends CSocServAuth
 					empty($accessToken)
 					|| (
 						(intval($arOauth["OATOKEN_EXPIRES"]) > 0)
-						&& (intval($arOauth["OATOKEN_EXPIRES"] < intval(time())))
+						&& (intval($arOauth["OATOKEN_EXPIRES"] < time()))
 					)
 				)
 				{
@@ -135,7 +138,6 @@ class CSocServBitrixOAuth extends CSocServAuth
 		else
 		{
 			$redirect_uri = (string)(new Uri('/bitrix/tools/oauth/bitrix24.php'))->toAbsolute();
-			$userId = intval($_REQUEST['uid']);
 			$appID = trim(COption::GetOptionString("socialservices", "bitrix24_gadget_appid", ''));
 			$appSecret = trim(COption::GetOptionString("socialservices", "bitrix24_gadget_appsecret", ''));
 			$portalURI = $_REQUEST['domain'];
@@ -275,7 +277,7 @@ class CBitrixOAuthInterface extends CSocServOAuthTransport
 			return false;
 		}
 
-		$httpClient = new \Bitrix\Main\Web\HttpClient(array(
+		$httpClient = new HttpClient(array(
 			"socketTimeout" => $this->httpTimeout
 		));
 
@@ -287,7 +289,7 @@ class CBitrixOAuthInterface extends CSocServOAuthTransport
 			'&scope='.$this->getScopeEncode().
 			'&grant_type=authorization_code');
 
-		$arResult = \Bitrix\Main\Web\Json::decode($result);
+		$arResult = Json::decode($result);
 
 		if(isset($arResult["access_token"]) && $arResult["access_token"] <> '')
 		{
@@ -312,7 +314,7 @@ class CBitrixOAuthInterface extends CSocServOAuthTransport
 
 	public function getNewAccessToken($refreshToken, $userId = 0, $save = false, $scope = array())
 	{
-		if($this->appID == false || $this->appSecret == false)
+		if(!$this->appID || !$this->appSecret)
 		{
 			return false;
 		}
@@ -322,7 +324,7 @@ class CBitrixOAuthInterface extends CSocServOAuthTransport
 			$this->addScope($scope);
 		}
 
-		$httpClient = new \Bitrix\Main\Web\HttpClient(array(
+		$httpClient = new HttpClient(array(
 			"socketTimeout" => $this->httpTimeout
 		));
 
@@ -333,7 +335,7 @@ class CBitrixOAuthInterface extends CSocServOAuthTransport
 			"&refresh_token=".$refreshToken.
 			'&scope='.$this->getScopeEncode());
 
-		$arResult = \Bitrix\Main\Web\Json::decode($result);
+		$arResult = Json::decode($result);
 
 		if(isset($arResult["access_token"]) && $arResult["access_token"] <> '')
 		{
@@ -437,14 +439,14 @@ class CBitrixPHPAppTransport
 
 	protected function prepareAnswer($result)
 	{
-		return \Bitrix\Main\Web\Json::decode($result);
+		return Json::decode($result);
 	}
 
 	protected function prepareRequest($params)
 	{
 		if(is_array($params))
 		{
-			$params = CHTTP::PrepareData($params);
+			$params = http_build_query($params);
 		}
 
 		return $params;
@@ -452,7 +454,7 @@ class CBitrixPHPAppTransport
 
 	public function call($methodName, $additionalParams = '')
 	{
-		$httpClient = new \Bitrix\Main\Web\HttpClient(array(
+		$httpClient = new HttpClient(array(
 			"socketTimeout" => $this->httpTimeout
 		));
 
@@ -465,7 +467,7 @@ class CBitrixPHPAppTransport
 	{
 		if($this->signatureKey)
 		{
-			$state = RandString(32);
+			$state = Random::getString(32, true);
 
 			$result = $this->call($methodName, 'state=' . $state . "&" . static::prepareRequest($additionalParams));
 
@@ -517,13 +519,13 @@ class CBitrixPHPAppTransport
 			foreach($actions as $query_key => $arCmd)
 			{
 				[$cmd, $arParams] = array_values($arCmd);
-				$arBatch['cmd'][$query_key] = $cmd.'?'.CHTTP::PrepareData($arParams);
+				$arBatch['cmd'][$query_key] =  $cmd . '?' . static::prepareRequest($arParams);
 			}
 		}
 		$arBatch['auth'] = $this->access_token;
 		$batch_url = '/rest/batch';
 
-		$httpClient = new \Bitrix\Main\Web\HttpClient();
+		$httpClient = new HttpClient();
 		$result = $httpClient->post($this->portalURI.$batch_url, $arBatch);
 
 		return $this->prepareAnswer($result);

@@ -8,6 +8,7 @@ use Bitrix\Main;
 abstract class Base
 {
 	protected int $id;
+	protected bool $readErrorsThrown = false;
 
 	/**
 	 * @param int $id source id
@@ -15,6 +16,17 @@ abstract class Base
 	public function __construct(int $id)
 	{
 		$this->id = $id;
+	}
+
+	/**
+	 * A caller that must tell a failed read from an empty table gets the read error;
+	 * the interface preview keeps showing an empty table.
+	 */
+	public function throwReadErrors(): static
+	{
+		$this->readErrorsThrown = true;
+
+		return $this;
 	}
 
 	/**

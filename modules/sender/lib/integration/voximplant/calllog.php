@@ -10,6 +10,7 @@ namespace Bitrix\Sender\Integration\VoxImplant;
 use Bitrix\Main\Entity;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type;
+use Bitrix\Sender\Internals\Model\Posting\RecipientTable;
 
 Loc::loadMessages(__FILE__);
 
@@ -32,6 +33,8 @@ Loc::loadMessages(__FILE__);
  */
 class CallLogTable extends Entity\DataManager
 {
+	public const MAX_CALL_TIMEOUT = 900;
+
 	/**
 	 * Get recipient id by call id.
 	 *
@@ -44,22 +47,34 @@ class CallLogTable extends Entity\DataManager
 	}
 
 	/**
-	 * Get actual call count.
+	 * Get count of calls that may still be in progress.
+	 * The call timeout applies only to calls of the given message,
+	 * calls of other messages are counted within the maximal timeout.
 	 *
+	 * @param int $callTimeout Seconds after start when a call without result is considered finished.
+	 * @param string|null $messageId Message ID the call timeout belongs to.
 	 * @return int
 	 */
-	public static function getActualCallCount()
+	public static function getActualCallCount(int $callTimeout = self::MAX_CALL_TIMEOUT, ?string $messageId = null)
 	{
-		return static::getCount(
-			array('>DATE_INSERT' => static::getFilterCurrentDate()),
-			array('ttl' => 900)
-		);
+		$filter = array('>DATE_INSERT' => static::getFilterCurrentDate());
+		if ($messageId && $callTimeout < self::MAX_CALL_TIMEOUT)
+		{
+			$filter[] = array(
+				'LOGIC' => 'OR',
+				'>DATE_INSERT' => static::getFilterCurrentDate($callTimeout),
+				'!=RECIPIENT.POSTING.LETTER.MESSAGE_ID' => $messageId,
+				'=RECIPIENT.POSTING.LETTER.MESSAGE_ID' => null,
+			);
+		}
+
+		return static::getCount($filter);
 	}
 
-	protected static function getFilterCurrentDate()
+	protected static function getFilterCurrentDate(int $callTimeout = self::MAX_CALL_TIMEOUT)
 	{
 		$dateTime = new Type\DateTime();
-		return $dateTime->add('-15 minutes');
+		return $dateTime->add("-{$callTimeout} seconds");
 	}
 
 	/**
@@ -114,6 +129,10 @@ class CallLogTable extends Entity\DataManager
 				'data_type' => 'datetime',
 				'required' => true,
 				'default_value' => new Type\DateTime(),
+			),
+			'RECIPIENT' => array(
+				'data_type' => RecipientTable::class,
+				'reference' => array('=this.RECIPIENT_ID' => 'ref.ID'),
 			),
 		);
 	}

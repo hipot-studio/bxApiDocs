@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\BIConnector\Internal\ChartAnalysis;
 
-use Bitrix\AiAssistant\Service\GuardService;
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Model\DashboardAccessItem;
@@ -19,7 +18,6 @@ use Bitrix\BIConnector\Public\Dto\ChartAnalysisAvailability;
 use Bitrix\BIConnector\Superset\MarketAccessManager;
 use Bitrix\BIConnector\Superset\Selfhost\SupersetHostMode;
 use Bitrix\Intranet\Settings\Tools\ToolsManager;
-use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 
 final class ChartAnalysisAvailabilityService
@@ -56,17 +54,7 @@ final class ChartAnalysisAvailabilityService
 		$this->isBuilderEnabled = $isBuilderEnabled ?? static fn(): bool => Feature::isBuilderEnabled();
 		$this->isBiReady = $isBiReady ?? static fn(): bool => SupersetInitializer::isSupersetReady();
 		$this->isBitrixGptAvailable = $isBitrixGptAvailable ?? static fn(): bool => BitrixGptChat::isAvailable();
-		$this->isAgreementAccepted = $isAgreementAccepted ?? static function(): bool {
-			if (!Loader::includeModule('aiassistant'))
-			{
-				return false;
-			}
-
-			// The guard answers "accepted" outside the by zone, so only by without the agreement is refused.
-			$guard = ServiceLocator::getInstance()->get(GuardService::class);
-
-			return $guard instanceof GuardService && $guard->isAgreementAccepted();
-		};
+		$this->isAgreementAccepted = $isAgreementAccepted ?? static fn(): bool => Feature::isAiAvailable();
 		$this->canView = $canView ?? static fn(int $userId, Model\Dashboard $dashboard): bool =>
 			AccessController::getInstance($userId)->check(
 				ActionDictionary::ACTION_BIC_DASHBOARD_VIEW,

@@ -45,6 +45,48 @@ class EmailWithCounterFieldAssembler extends JsExtensionFieldAssembler
 		$serviceName = $rawValue['SERVICE_NAME'] ?? '';
 		$count = $rawValue['COUNTERS']['EMAIL']['value'] ?? 0;
 		$isOverLimit = $rawValue['COUNTERS']['EMAIL']['isOverLimit'] ?? false;
+		$mailboxId = (int)($rawValue['ID'] ?? 0);
+		$senderPage = $rawValue['SMTP_SENDERS'] ?? [];
+		$senders = [];
+		if ($mailboxId > 0 && is_array($senderPage['items'] ?? null))
+		{
+			foreach (array_slice($senderPage['items'], 0, 20) as $sender)
+			{
+				$senderId = (int)($sender['senderId'] ?? 0);
+				if ($senderId <= 0 || !is_string($sender['email'] ?? null))
+				{
+					continue;
+				}
+				$settingsUrl = $sender['settingsUrl'] ?? null;
+				$expectedUrl = ActionFieldAssembler::getSettingsUrl($mailboxId);
+				$senders[] = [
+					'senderId' => $senderId,
+					'email' => $sender['email'],
+					'reasons' => array_values(array_intersect(
+						(array)($sender['reasons'] ?? []),
+						['OWNER_MISSING', 'OWNER_INACTIVE', 'MAILBOX_INACTIVE', 'SMTP_AUTH_FAILED', 'SMTP_AUTH_PENDING'],
+					)),
+					'authEvidence' => [
+						'status' => in_array($sender['authEvidence']['status'] ?? null, ['failed', 'pending'], true)
+							? $sender['authEvidence']['status'] : 'unknown',
+						'source' => ($sender['authEvidence']['source'] ?? null) === 'settings_check'
+							? 'settings_check' : null,
+						'checkedAt' => is_string($sender['authEvidence']['checkedAt'] ?? null)
+							? $sender['authEvidence']['checkedAt'] : null,
+					],
+					'settingsUrl' => $settingsUrl === $expectedUrl ? $settingsUrl : null,
+				];
+			}
+		}
+		$labels = [];
+		foreach ([
+			'OWNER_MISSING', 'OWNER_INACTIVE', 'MAILBOX_INACTIVE', 'SMTP_AUTH_FAILED',
+			'SMTP_AUTH_PENDING', 'AUTH_UNKNOWN', 'AUTH_SOURCE_UNKNOWN', 'AUTH_SOURCE_SETTINGS_CHECK',
+			'AUTH_SOURCE_SETTINGS_CHECK_AT', 'EDIT_ACTION', 'DELETE_ACTION', 'STATE_NORMAL',
+		] as $key)
+		{
+			$labels[$key] = (string)Loc::getMessage('MAIL_MAILBOX_SMTP_GRID_' . $key);
+		}
 
 		return [
 			'email' => $email,
@@ -52,6 +94,14 @@ class EmailWithCounterFieldAssembler extends JsExtensionFieldAssembler
 			'count' => (int)$count,
 			'isOverLimit' => $isOverLimit,
 			'counterHintText' => Loc::getMessage('MAIL_MAILBOX_LIST_ROW_FIELDS_COUNTER_HINT'),
+			'mailboxId' => $mailboxId,
+			'smtpSenders' => [
+				'items' => $senders,
+				'hasMore' => ($senderPage['hasMore'] ?? false) === true,
+				'nextCursor' => is_string($senderPage['nextCursor'] ?? null)
+					? $senderPage['nextCursor'] : null,
+			],
+			'smtpLabels' => $labels,
 		];
 	}
 

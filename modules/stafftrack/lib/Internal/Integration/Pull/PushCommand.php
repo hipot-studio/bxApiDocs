@@ -10,4 +10,6 @@ enum PushCommand: string
 	case OFFICE_UPDATE = 'office_update';
 	case OFFICE_DELETE = 'office_delete';
 	case OFFICE_ACCESS_UPDATE = 'office_access_update';
+	case DELIVERY_RUNS_CHANGED = 'delivery_runs_changed';
+	case WEB_PRESENCE_AUTO_START = 'web_presence_auto_start';
 }

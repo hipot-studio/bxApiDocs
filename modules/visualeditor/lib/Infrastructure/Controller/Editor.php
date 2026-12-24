@@ -4,8 +4,6 @@ namespace Bitrix\VisualEditor\Infrastructure\Controller;
 
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Controller;
-use Bitrix\Main\Error;
-use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
 use Bitrix\VisualEditor\Internal\UseCase\ListFiles;
 use Bitrix\VisualEditor\Internal\UseCase\ReadFile;
@@ -92,8 +90,7 @@ final class Editor extends Controller
 		}
 		if (!is_array($decoded) || !str_starts_with(ltrim($context), '{'))
 		{
-			Loc::loadMessages(dirname(__DIR__, 2) . '/Internal/Service/Editor/ChangeSetApplier.php');
-			$this->addError(new Error(Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'), 'write-rejected'));
+			$this->addError(UploadImage::createUploadError());
 
 			return null;
 		}

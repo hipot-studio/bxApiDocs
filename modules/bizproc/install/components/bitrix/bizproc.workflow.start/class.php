@@ -414,7 +414,11 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			'<AUTO_EXECUTE' => CBPDocumentEventType::Automation,
 		];
 
-		if (!$triggerType || !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
+		if ($triggerType && !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
+		{
+			return null;
+		}
+		if (!$triggerType)
 		{
 			$filter['DOCUMENT_TYPE'] = $complexDocumentType;
 		}
@@ -439,9 +443,19 @@ class BizprocWorkflowStart extends \CBitrixComponent
 
 	private function isManualStartTriggerOf(int $templateId, array $complexDocumentType, string $triggerType): bool
 	{
-		$this->manualStartAvailability ??= new ManualStartTemplateAvailabilityService();
+		$this->manualStartAvailability ??= new ManualStartTemplateAvailabilityService(
+			$this->getCurrentUserId(), $this->getManualStartSurface()->value,
+		);
 
-		return $this->manualStartAvailability->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType);
+		$documentId = $this->getComplexDocumentIdOrNull();
+		$categoryId = $documentId === null ? null
+			: CBPRuntime::getRuntime()->getDocumentService()->getDocumentCategoryId($documentId);
+
+		return $this->manualStartAvailability->isManualStartTriggerOf(
+			$templateId, $complexDocumentType, $triggerType,
+			$this->getCurrentUserId(), $this->getManualStartSurface()->value,
+			$categoryId === null ? null : (string)$categoryId,
+		);
 	}
 
 	private function startParametersAction(int $templateId, array $complexDocumentType, array $complexDocumentId): void
@@ -1110,7 +1124,9 @@ class BizprocWorkflowStart extends \CBitrixComponent
 
 	private function getManualStartAccess(): ManualStartAccessService
 	{
-		return $this->manualStartAccess ??= new ManualStartAccessService();
+		return $this->manualStartAccess ??= new ManualStartAccessService(
+			new ManualStartTemplateAvailabilityService($this->getCurrentUserId(), $this->getManualStartSurface()->value),
+		);
 	}
 
 	private function getManualStartContext(): ContextDto

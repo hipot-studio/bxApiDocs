@@ -464,7 +464,7 @@ final class MaintenanceAgent
 		while (true)
 		{
 			$query = DeliveryTable::query()
-				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
+				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'EVENT', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
 				->where('STATUS', DeliveryTable::STATUS_DONE)
 				->where(Query::filter()->logic('or')->whereNull('OUTCOME')
 					->where('OUTCOME', DeliveryTable::OUTCOME_APPLIED)
@@ -489,7 +489,7 @@ final class MaintenanceAgent
 					return false;
 				}
 				$lastId = (int)$row['ID'];
-				if ($this->isUnappliedOutcome($row) && !$this->hasNewerAppliedSnapshot($row))
+				if ($this->isUnappliedOutcome($row) && !$this->canCollectUnappliedOutcome($row))
 				{
 					$this->skipped['openObligations']++;
 					$fileId = (int)$row['STAGED_FILE_ID'];
@@ -581,7 +581,7 @@ final class MaintenanceAgent
 		{
 			return;
 		}
-		if ($this->isUnappliedOutcome($fresh) && !$this->hasNewerAppliedSnapshot($fresh))
+		if ($this->isUnappliedOutcome($fresh) && !$this->canCollectUnappliedOutcome($fresh))
 		{
 			$this->skipped['openObligations']++;
 
@@ -679,7 +679,7 @@ final class MaintenanceAgent
 		while (true)
 		{
 			$query = DeliveryTable::query()
-				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
+				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'EVENT', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
 				->where('STATUS', DeliveryTable::STATUS_DONE)
 				->where(Query::filter()->logic('or')->whereNull('OUTCOME')
 					->where('OUTCOME', DeliveryTable::OUTCOME_APPLIED)
@@ -703,7 +703,7 @@ final class MaintenanceAgent
 					return false;
 				}
 				$lastId = (int)$row['ID'];
-				if ($this->isUnappliedOutcome($row) && !$this->hasNewerAppliedSnapshot($row))
+				if ($this->isUnappliedOutcome($row) && !$this->canCollectUnappliedOutcome($row))
 				{
 					if ((int)($row['STAGED_FILE_ID'] ?? 0) <= 0)
 					{
@@ -722,12 +722,13 @@ final class MaintenanceAgent
 					$deleted = false;
 					$locked = DocumentStateRepository::runUnderDocumentLock(
 						(string)$row['HOST_DOC_KEY'],
-						function () use ($lastId, &$deleted): void {
+						function () use ($lastId, $threshold, &$deleted): void {
 							$fresh = DeliveryTable::getById($lastId)->fetch();
 							$deleted = $fresh && !$this->isProtectedKey((string)$fresh['HOST_DOC_KEY'])
 								&& $fresh['STATUS'] === DeliveryTable::STATUS_DONE
+								&& $fresh['PROCESSED_TIME'] && $fresh['PROCESSED_TIME']->getTimestamp() < $threshold->getTimestamp()
 								&& $this->isUnappliedOutcome($fresh)
-								&& $this->hasNewerAppliedSnapshot($fresh)
+								&& $this->canCollectUnappliedOutcome($fresh)
 								&& (int)$fresh['STAGED_FILE_ID'] <= 0
 								&& $this->rowIsDeleted(DeliveryTable::delete($lastId), 'delivery', $lastId);
 						},
@@ -1241,6 +1242,18 @@ final class MaintenanceAgent
 			&& in_array($row['OUTCOME'] ?? null, [DeliveryTable::OUTCOME_REFUSED, DeliveryTable::OUTCOME_IGNORED], true);
 	}
 
+	private function isClosedPlatformLoss(array $row): bool
+	{
+		return $row['EVENT'] === \Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor::EVENT_SAVED
+			&& $row['REASON'] === DeliveryTable::REASON_PLATFORM_LOST && $row['OUTCOME'] === DeliveryTable::OUTCOME_IGNORED
+			&& is_string($row['HOST_DOC_KEY']) && $row['HOST_DOC_KEY'] !== '' && (int)$row['SNAPSHOT_SEQ'] > 0;
+	}
+
+	private function canCollectUnappliedOutcome(array $row): bool
+	{
+		return $this->isClosedPlatformLoss($row) || $this->hasNewerAppliedSnapshot($row);
+	}
+
 	private function hasNewerAppliedSnapshot(array $row): bool
 	{
 		$key = (string)($row['HOST_DOC_KEY'] ?? '');
@@ -1586,7 +1599,9 @@ final class MaintenanceAgent
 			if ($row['EVENT'] === \Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor::EVENT_SAVED)
 			{
 				$applied = $row['OUTCOME'] === DeliveryTable::OUTCOME_APPLIED && (int)$row['RESULT_OBJECT_ID'] > 0;
-				if ((!$applied && !($this->isUnappliedOutcome($row) && $this->hasNewerAppliedSnapshot($row)))
+				$lost = $this->isClosedPlatformLoss($row) && $row['HOST_DOC_KEY'] === $state['HOST_DOC_KEY']
+					&& $repository->matchesDeliveryNamespace($state, $row);
+				if ((!$applied && !$lost && !($this->isUnappliedOutcome($row) && $this->hasNewerAppliedSnapshot($row)))
 					|| ($applied && (int)$row['NOTIFIED'] !== 1 && !DeliveryTable::isSavedNotificationSkipped($row))) { return null; }
 			}
 		}

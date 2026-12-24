@@ -57,9 +57,22 @@ class RuleConditionRegistry
 	 */
 	public function normalizeValue(RuleConditionType $type, string $value): string
 	{
-		$value = trim($value);
+		$value = $this->trimValue($value);
+		if ($type === RuleConditionType::SenderDomain)
+		{
+			return $this->trimValue(ltrim($value, '@'));
+		}
 
 		return $this->getValueType($type) === self::VALUE_TYPE_BOOL ? mb_strtoupper($value) : $value;
+	}
+
+	private function trimValue(string $value): string
+	{
+		return preg_replace(
+			'/^[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]+|[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]+$/u',
+			'',
+			$value,
+		) ?? '';
 	}
 
 	public function isValueValid(RuleConditionType $type, string $value): bool

@@ -17,6 +17,7 @@ use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\ObjectPathTable;
 use Bitrix\Disk\Security\SecurityContext;
+use Bitrix\Disk\User;
 use Bitrix\Disk\Version;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
@@ -166,6 +167,7 @@ class OpeningContextFactory
 			attachedObject: $attached,
 			allowsEditing: !$attached->isSpecificVersion(),
 			isViewMode: false,
+			contentPasswordProtected: $this->isAttachedContentPasswordProtected($attached, $file),
 		));
 	}
 
@@ -201,6 +203,7 @@ class OpeningContextFactory
 			name: (string)$version->getName(),
 			versionId: (int)$version->getId(),
 			offersRevisionLink: $offersRevisionLink,
+			contentPasswordProtected: $version->isPasswordProtected(),
 		));
 	}
 
@@ -235,6 +238,7 @@ class OpeningContextFactory
 			versionId: (int)$attachedObject->getVersionId() ?: null,
 			attachedObject: $attachedObject,
 			allowsEditing: !$attachedObject->isSpecificVersion(),
+			contentPasswordProtected: $this->isAttachedContentPasswordProtected($attachedObject, $file),
 		));
 	}
 
@@ -284,6 +288,7 @@ class OpeningContextFactory
 				hasPublicLinkAccess: $accessLevel->canRead(),
 				shortLinkOpening: $shortLinkOpening,
 				readiness: $readiness,
+				contentPasswordProtected: ($pinnedVersion ?? $file)->isPasswordProtected(),
 			);
 		});
 	}
@@ -334,6 +339,7 @@ class OpeningContextFactory
 		bool $isViewMode = true,
 		?Readiness $readiness = null,
 		bool $offersRename = false,
+		?bool $contentPasswordProtected = null,
 	): OpeningContext
 	{
 		// The storage is asked for the rights of the object only where the surface offers them at all.
@@ -369,6 +375,7 @@ class OpeningContextFactory
 			shortLinkOpening: $shortLinkOpening,
 			offersRevisionLink: $offersRevisionLink,
 			editsInPlace: $editsInPlace,
+			contentPasswordProtected: $contentPasswordProtected ?? $file->isPasswordProtected(),
 		);
 	}
 
@@ -407,6 +414,7 @@ class OpeningContextFactory
 			versionId: (int)$version->getId(),
 			name: (string)$version->getName(),
 			downloadUrl: $downloadUrl,
+			contentPasswordProtected: $version->isPasswordProtected(),
 		);
 	}
 
@@ -470,7 +478,7 @@ class OpeningContextFactory
 		}
 
 		$securityContext = $this->getSecurityContext($file, $userId);
-		$isStaffShortOpening = $this->isStaffShortOpening($shortLinkOpening, $userId, $accessType);
+		$isStaffShortOpening = $this->isStaffShortOpening($shortLinkOpening, $userId, $accessType, $externalLink);
 		$rights = $isStaffShortOpening
 			? $shortLinkOpening->getEffectiveAccessLevel($userId) ?? UnifiedLinkAccessLevel::Denied
 			: $this->resolveRights(
@@ -521,6 +529,12 @@ class OpeningContextFactory
 			// pays for it at most once more - and only when the header asks about the transition.
 			editRefusal: static fn(): ?Error => $documentSession->findEditingRefusal(),
 			shortLinkOpening: $shortLinkOpening,
+			// The revision of the session is read only when the header asks about the content.
+			contentPasswordProtected: fn(): bool => $this->isSessionContentPasswordProtected(
+				$documentSession,
+				$file,
+				$shortLinkOpening,
+			),
 		);
 	}
 
@@ -533,11 +547,18 @@ class OpeningContextFactory
 		?ShortLinkOpening $shortLinkOpening,
 		int $userId,
 		string $accessType,
+		?ExternalLink $externalLink,
 	): bool
 	{
 		return $shortLinkOpening !== null
 			&& $userId > 0
-			&& $accessType === OpeningContext::ACCESS_TYPE_INTERNAL
+			&& (
+				$accessType === OpeningContext::ACCESS_TYPE_INTERNAL
+				|| (
+					(int)$externalLink?->getId() === (int)$shortLinkOpening->getExternalLink()->getId()
+					&& User::loadById($userId)?->isIntranetUser()
+				)
+			)
 		;
 	}
 
@@ -583,6 +604,11 @@ class OpeningContextFactory
 			editorService: $editorService,
 			externalLink: $externalLink,
 			hasPublicLinkAccess: true,
+			// The revision of the session is read only when the header asks about the content.
+			contentPasswordProtected: fn(): bool => $this->isSessionContentPasswordProtected(
+				$documentSession,
+				$file,
+			),
 		);
 	}
 
@@ -622,6 +648,45 @@ class OpeningContextFactory
 		])->fetch();
 
 		return $path !== false;
+	}
+
+	/**
+	 * The revision the session serves decides it - the model keeps the loaded revision, which the shell
+	 * names the page by anyway. A short opening pinned to that very revision has already loaded and checked
+	 * it, so it is not read again. A revision that is gone protects nothing.
+	 */
+	private function isSessionContentPasswordProtected(
+		Models\DocumentSession $documentSession,
+		File $file,
+		?ShortLinkOpening $shortLinkOpening = null,
+	): bool
+	{
+		if (!$documentSession->isVersion())
+		{
+			return $file->isPasswordProtected();
+		}
+
+		$pinnedVersion = $shortLinkOpening?->getVersion();
+		if ($pinnedVersion !== null && (int)$pinnedVersion->getId() === (int)$documentSession->getVersionId())
+		{
+			return $pinnedVersion->isPasswordProtected();
+		}
+
+		return (bool)$documentSession->getVersion()?->isPasswordProtected();
+	}
+
+	/**
+	 * An attachment of a concrete revision serves that revision, already loaded for the name of the opening
+	 * {@see AttachedObject::getName()}.
+	 */
+	private function isAttachedContentPasswordProtected(AttachedObject $attachedObject, File $file): bool
+	{
+		if (!$attachedObject->isSpecificVersion())
+		{
+			return $file->isPasswordProtected();
+		}
+
+		return (bool)$attachedObject->getVersion()?->isPasswordProtected();
 	}
 
 	private function hasPublicLinkAccess(

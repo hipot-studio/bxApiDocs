@@ -26,4 +26,22 @@ final class GetVersionDifferencesResponse extends Result
 
 		return $this;
 	}
+
+	/**
+	 * @return TemplateChangeEntry[]
+	 */
+	public function getTemplateDifferences(): array
+	{
+		return $this->data['templateDifferences'] ?? [];
+	}
+
+	/**
+	 * @param TemplateChangeEntry[] $differences
+	 */
+	public function setTemplateDifferences(array $differences): static
+	{
+		$this->data['templateDifferences'] = $differences;
+
+		return $this;
+	}
 }

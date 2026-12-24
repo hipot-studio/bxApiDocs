@@ -14,8 +14,7 @@ use Bitrix\Main\ORM\Query\Query;
 /**
  * Whether a template of a document type is offered in a category of the document, the way the start list
  * shows it by default: the section of the template is of that category or of none, and the template either
- * lies in the section of the document type or is set to be shown in the category. A template outside the
- * section with no such setting is not shown, and neither is one whose setting is "N".
+ * lies in the section of the document type or has no explicit "N" setting for the category.
  *
  * The start list and the answer "is there a template to start" share it, so the start button cannot promise
  * a template the list then leaves out.
@@ -24,7 +23,7 @@ final class StartListCategoryCondition
 {
 	/**
 	 * @param string|null $documentSection the section of the document type, "crm|DEAL"; null leaves the
-	 * template to the setting of the category alone
+	 * template to the category visibility condition alone
 	 */
 	public function apply(
 		Query $query,
@@ -86,6 +85,10 @@ final class StartListCategoryCondition
 			),
 		);
 
-		return Query::filter()->whereNot($settingsAlias . '.VALUE', 'N');
+		return Query::filter()
+			->logic('or')
+			->whereNull($settingsAlias . '.VALUE')
+			->whereNot($settingsAlias . '.VALUE', 'N')
+		;
 	}
 }

@@ -101,11 +101,16 @@ final class DiagnosticContext
 		{
 			$traceId = (new TimeSigner())->unsign($token, self::OPEN_ERROR_TRACE_SALT . $userId);
 
-			return preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $traceId) === 1 ? $traceId : null;
+			return self::isTraceId($traceId) ? $traceId : null;
 		}
 		catch (\Throwable)
 		{
 			return null;
 		}
+	}
+
+	public static function isTraceId(string $traceId): bool
+	{
+		return preg_match('/\A(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\z/', $traceId) === 1;
 	}
 }

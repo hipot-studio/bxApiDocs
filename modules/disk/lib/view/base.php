@@ -450,6 +450,14 @@ class Base
 			];
 		}
 
+		// Checked after the cheap refusals: unchecked content is read for it (a cloud one by its head only).
+		if (File::getContentEncryptionResolver()->refusesConversion($file))
+		{
+			return [
+				'status' => self::TRANSFORM_STATUS_NOT_ALLOWED,
+			];
+		}
+
 		$data = null;
 		if (!TransformerManager::checkTransformationAttempts($file))
 		{

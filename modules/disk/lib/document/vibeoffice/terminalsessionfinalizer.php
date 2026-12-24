@@ -116,7 +116,7 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 	}
 
 	/**
-	 * Internal receipt: snapshot fields, kind, selection, refused, nullable openToken and optional preserveLocalSession.
+	 * Internal receipt: snapshot, kind, selection, refused, openToken, preserveLocalSession and replacementRefusal.
 	 * A VIEW receipt must come from this attempt's manager-owned row, after preparation/open failed.
 	 */
 	public function releaseRefusedCapacityAttempt(array $receipt): Result
@@ -202,7 +202,9 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 				{
 					// The refusal proves the outcome only when no send of the token is left without its answer;
 					// an attempt still owing one stays pending and keeps its session as a live claim.
-					$cancel = $registry->cancelDefinitiveOpen($receipt['openToken']);
+					$cancel = $registry->cancelDefinitiveOpen(
+						$receipt['openToken'], replacementRefusal: $receipt['replacementRefusal'] ?? null,
+					);
 					if (!$cancel->isSuccess() && !self::isUnresolvedOpen($cancel))
 					{
 						return (new Result())->addErrors($cancel->getErrors());
@@ -269,6 +271,10 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 			&& in_array($receipt['selection'] ?? null, ['new', 'reused'], true)
 			&& is_bool($receipt['refused'] ?? null)
 			&& (!array_key_exists('preserveLocalSession', $receipt) || is_bool($receipt['preserveLocalSession']))
+			&& (($receipt['replacementRefusal'] ?? null) === null || (
+				$receipt['replacementRefusal'] instanceof Open\OpenReason && $receipt['kind'] === 'EDIT'
+				&& ($receipt['preserveLocalSession'] ?? false) === true
+			))
 			&& array_key_exists('openToken', $receipt)
 			&& ($receipt['openToken'] === null || (is_string($receipt['openToken'])
 				&& preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/Di',

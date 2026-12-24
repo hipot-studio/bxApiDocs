@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Internal\Service\Catalog\Preview;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Web\Uri;
 use Bitrix\Vibecodeconnector\Internal\Dto\Catalog\Preview\CatalogItemPreview;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
@@ -38,18 +39,18 @@ class CatalogItemPreviewService
 		return $this->getPreview($catalogItemId, $userId) !== null;
 	}
 
-	public function getPreview(int $catalogItemId, int $userId): ?CatalogItemPreview
+	public function getPreview(int $catalogItemId, int $userId, ?string $sourceUrl = null): ?CatalogItemPreview
 	{
-		$key = $catalogItemId . '|' . $userId;
+		$key = $catalogItemId . '|' . $userId . '|' . ($sourceUrl ?? '');
 		if (array_key_exists($key, $this->previewMemo))
 		{
 			return $this->previewMemo[$key];
 		}
 
-		return $this->previewMemo[$key] = $this->buildPreview($catalogItemId, $userId);
+		return $this->previewMemo[$key] = $this->buildPreview($catalogItemId, $userId, $sourceUrl);
 	}
 
-	private function buildPreview(int $catalogItemId, int $userId): ?CatalogItemPreview
+	private function buildPreview(int $catalogItemId, int $userId, ?string $sourceUrl): ?CatalogItemPreview
 	{
 		$item = $this->loadItemForPreview($catalogItemId, $userId);
 		if ($item === null)
@@ -59,12 +60,24 @@ class CatalogItemPreviewService
 
 		$domain = $this->imGate->getPublicDomain();
 		$ownerId = $item->getOwnerId();
+		$sourceUri = new Uri($sourceUrl ?? '');
+		$viewUri = new Uri($item->getViewUrl() ?? '');
+		$hasSourcePage = $sourceUrl !== null && (
+			rtrim($sourceUri->getPath(), '/') !== rtrim($viewUri->getPath(), '/')
+			|| $sourceUri->getQuery() !== $viewUri->getQuery()
+			|| $sourceUri->getFragment() !== $viewUri->getFragment()
+		);
+		$pageUrl = $domain . self::PAGE_PATH_PREFIX . $catalogItemId . '/';
+		if ($hasSourcePage)
+		{
+			$pageUrl .= '?targetUrl=' . rawurlencode($sourceUrl);
+		}
 
 		return new CatalogItemPreview(
 			title: $item->getTitle(),
 			description: $this->resolveDescription($item),
 			color: $item->getColor(),
-			pageUrl: $domain . self::PAGE_PATH_PREFIX . (int)$item->getId() . '/',
+			pageUrl: $pageUrl,
 			iconUrl: $this->resolveIconUrl($item, $domain),
 			authorName: $this->imGate->getUserName($ownerId),
 			authorAvatarUrl: $this->toAbsoluteUrl($this->imGate->getUserAvatarPath($ownerId), $domain),

@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Intranet;
+use Bitrix\Intranet\Enum\UserRole;
 use Bitrix\Intranet\Internal\Integration\Timeman\WorkTime;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Intranet\User\Widget\Content;
@@ -15,17 +16,27 @@ class IntranetAvatarWidget extends \CBitrixComponent
 	public function executeComponent()
 	{
 		$user = new Intranet\User();
+		$userId = $user->getId();
 
 		$this->arResult['skeleton'] = (new Intranet\User\Widget())->getSkeletonConfiguration();
 		$this->arResult['avatar'] = Uri::urnEncode((new Intranet\User\Widget\Content\Main($user))->getUserPhotoSrc());
-		$this->arResult['userRole'] = $user->getUserRole()->value;
-		$this->arResult['userId'] = $user->getId();
+		$userRole = $user->getUserRole();
+		$this->arResult['userRole'] = $userRole->value;
+		$this->arResult['userId'] = $userId;
 		$this->arResult['signDocumentsCounter'] = Content\Tool\MyDocuments::getCount();
 		$this->arResult['signDocumentsPullEventName'] = Content\Tool\MyDocuments::getCounterEventName();
 		$this->arResult['verifyPhoneCounter'] = Content\Tool\Security::hasPhoneConfirmationCounter();
 		$this->arResult['hasLostDevice'] = Content\Tool\Security::hasLostDevice();
 		$this->arResult['verifyPhonePullEventName'] = Content\Tool\Security::getPullEventName();
-		$this->arResult['workTimeData'] = $this->getWorkTimeData($user->getId());
+		$this->arResult['workTimeData'] = $this->getWorkTimeData($userId);
+		$this->arResult['annualSummaryCloseHint'] = null;
+
+		if ($userId > 0 && in_array($userRole, [UserRole::ADMIN, UserRole::INTRANET], true))
+		{
+			$option = \CUserOptions::GetOption('intranet', 'annual_summary_close_hint_2026', [], $userId);
+			$seen = is_array($option) && ($option['seen'] ?? null) === 'Y';
+			$this->arResult['annualSummaryCloseHint'] = $seen ? 'seen' : 'unseen';
+		}
 
 		$this->includeComponentTemplate();
 	}

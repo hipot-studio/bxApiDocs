@@ -4,6 +4,7 @@ namespace Bitrix\Timeman\Service\Agent;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Timeman\Form\Worktime\WorktimeRecordForm;
 use Bitrix\Timeman\Helper\TimeHelper;
+use Bitrix\Timeman\Integration\StaffTrack\CheckIn;
 use Bitrix\Timeman\Repository\Worktime\WorktimeRepository;
 use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\Service\Worktime\WorktimeService;
@@ -29,29 +30,64 @@ class AutoCloseWorktimeAgent
 			->closeRecord($recordId);
 	}
 
-	public function closeRecord($recordId)
+	public static function runPlannedCloseRecord(int $recordId): string
+	{
+		return DependencyManager::getInstance()
+			->getAutoCloseWorktimeAgent()
+			->closeRecord($recordId, true);
+	}
+
+	public function closeRecord($recordId, bool $hasPlan = false)
 	{
 		$record = $this->worktimeRepository->findByIdWith($recordId, ['SCHEDULE', 'SHIFT']);
-		if (!$record || $record->getRecordedStopTimestamp() > 0 ||
-			!$record->obtainSchedule() || !$record->obtainSchedule()->isAutoClosing())
-		{
-			return '';
-		}
-		$manager = DependencyManager::getInstance()
-			->buildWorktimeRecordManager(
-				$record,
-				$record->obtainSchedule(),
-				$record->obtainShift()
-			);
-		$recordStopUtcTimestamp = $manager->buildStopTimestampForAutoClose();
-		if ($recordStopUtcTimestamp === null)
+		$schedule = $record?->obtainSchedule();
+		if (!$record || $record->getRecordedStopTimestamp() > 0 || !$schedule?->isAutoClosing())
 		{
 			return '';
 		}
 
-		if ($recordStopUtcTimestamp <= $record->getActualStartTimestamp())
+		$checkInStartEnabled = CheckIn::isCheckInStartEnabled();
+		$plan = null;
+		if ($hasPlan)
+		{
+			$plan = $this->worktimeRepository->findAutoClosePlans([(int)$recordId])[(int)$recordId] ?? null;
+			if ($plan === null)
+			{
+				return '';
+			}
+		}
+
+		$recordedStart = (int)$record->get('RECORDED_START_TIMESTAMP');
+		$recordStopUtcTimestamp = $plan->stopAt ?? null;
+		// A manual start correction can move the start past the saved closing time.
+		if ($plan !== null && $plan->stopAt <= $recordedStart)
+		{
+			$recordStopUtcTimestamp = $plan->shiftDuration !== null ? $recordedStart + $plan->shiftDuration : null;
+		}
+		if ($recordStopUtcTimestamp === null)
+		{
+			$recordStopUtcTimestamp = DependencyManager::getInstance()
+				->buildWorktimeRecordManager($record, $schedule, $record->obtainShift())
+				->buildStopTimestampForAutoClose();
+		}
+		if (
+			$recordStopUtcTimestamp === null
+			|| $recordStopUtcTimestamp <= $record->getActualStartTimestamp()
+			|| ($plan !== null && $recordStopUtcTimestamp <= $recordedStart)
+		)
 		{
 			return '';
+		}
+
+		$nextExec = max($recordStopUtcTimestamp, $plan->runAt ?? 0);
+		$delay = $nextExec - TimeHelper::getInstance()->getUtcNowTimestamp();
+		if (($plan !== null || !$checkInStartEnabled) && $delay > 0)
+		{
+			global $pPERIOD;
+			$pPERIOD = $delay;
+			$callback = $hasPlan ? 'runPlannedCloseRecord' : 'runCloseRecord';
+
+			return self::class . '::' . $callback . "('" . (int)$recordId . "');";
 		}
 
 		// The exact stop instant is carried through recordedStopTimestamp on the trusted system path, so
@@ -60,28 +96,26 @@ class AutoCloseWorktimeAgent
 		// must NOT redefine the stop moment: on a fall-back the local time is ambiguous and rebuilding from
 		// wall-time could pick the other occurrence and shift the stop by an hour.
 		$recordStop = (new \DateTime('@' . (int)$recordStopUtcTimestamp))
-			->setTimezone(TimeHelper::getInstance()->getUserDateTimeZone($record->getUserId()));
+			->setTimezone($plan->timeZone ?? TimeHelper::getInstance()->getUserDateTimeZone($record->getUserId()));
 		$recordForm = WorktimeRecordForm::createWithEventForm();
 		$recordForm->recordedStopTimestamp = $recordStopUtcTimestamp;
 		$recordForm->recordedStopSeconds = TimeHelper::getInstance()->getSecondsFromDateTime($recordStop);
 		$recordForm->recordedStopDateFormatted = \Bitrix\Main\Type\Date::createFromPhp($recordStop)->toString();
 		$recordForm->userId = $record->getUserId();
 		$recordForm->isSystem = true;
-		// STOP_OFFSET is no longer forced to START_OFFSET: stopWork() derives it date-aware (ALG-02) at the
-		// stop instant from the employee's real IANA zone. Day continuity holds because both ends live in
-		// the same IANA zone (resolveEffectiveTimeZoneId); on a DST boundary inside the day STOP_OFFSET
-		// legitimately differs from START_OFFSET. This relies on DURATION being elapsed-based (ALG-03).
+		if ($plan !== null)
+		{
+			$recordForm->stopOffset = $recordStop->getOffset();
+			$recordForm->isPlannedAutoClose = true;
+		}
 
-		if (\Bitrix\Timeman\Integration\Stafftrack\CheckIn::isCheckInStartEnabled())
+		if ($checkInStartEnabled)
 		{
 			$recordForm->getFirstEventForm()->reason = Loc::getMessage('TIMEMAN_CHECK_IN_CLOSE_DAY_REASON');
 		}
 
 		$result = $this->worktimeService->stopWorktime($recordForm);
-		if (
-			\Bitrix\Timeman\Integration\Stafftrack\CheckIn::isCheckInStartEnabled()
-			&& $result->isSuccess()
-		)
+		if ($checkInStartEnabled && $result->isSuccess())
 		{
 			$reportData = [];
 			$queryObject = \CTimeManReport::getList(

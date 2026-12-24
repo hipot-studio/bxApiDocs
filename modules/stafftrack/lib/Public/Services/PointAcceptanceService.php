@@ -337,7 +337,7 @@ class PointAcceptanceService
 	{
 		$description = $point->description === null ? null : Emoji::encode($point->description);
 
-		return $this->key($userId, $timestamp, $point->entityType, $description);
+		return $this->key($userId, $timestamp, $point->entityType, $description, $point->officeId);
 	}
 
 	private function keyOfStored(int $userId, array $row): string
@@ -347,12 +347,13 @@ class PointAcceptanceService
 			$row['DATE_CREATE'] instanceof DateTime ? $row['DATE_CREATE']->getTimestamp() : 0,
 			(int)$row['ENTITY_TYPE'],
 			$row['DESCRIPTION'] === null ? null : (string)$row['DESCRIPTION'],
+			isset($row['OFFICE_ID']) ? (int)$row['OFFICE_ID'] : null,
 		);
 	}
 
-	private function key(int $userId, int $timestamp, int $entityType, ?string $description): string
+	private function key(int $userId, int $timestamp, int $entityType, ?string $description, ?int $officeId): string
 	{
-		return (string)json_encode([$userId, $timestamp, $entityType, $description]);
+		return (string)json_encode([$userId, $timestamp, $entityType, $description, $officeId]);
 	}
 
 	/**
@@ -420,7 +421,8 @@ class PointAcceptanceService
 
 			if ($budget <= 0)
 			{
-				$states[$position]['code'] = self::CODE_DAILY_QUOTA_EXCEEDED;
+				$state['code'] = self::CODE_DAILY_QUOTA_EXCEEDED;
+				$states[$position] = $state;
 			}
 			else
 			{
@@ -612,7 +614,9 @@ class PointAcceptanceService
 				continue;
 			}
 
-			$states[$position]['code'] = null;
+			$state = $states[$position];
+			$state['code'] = null;
+			$states[$position] = $state;
 			$admitted[] = $timestamp;
 		}
 	}

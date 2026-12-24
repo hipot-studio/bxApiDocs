@@ -7,7 +7,7 @@ use Bitrix\CrmMobile\Kanban\ItemCounter;
 final class CountersResult
 {
 	/**
-	 * @param ItemCounter[] $counters
+	 * @param array[] $counters data from ItemCounter
 	 * @param int $activityCounterTotal
 	 * @param array|null $indicator data from \Bitrix\CrmMobile\Kanban\ItemIndicator::getIndicators
 	 */

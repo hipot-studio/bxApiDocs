@@ -9,6 +9,7 @@ use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\Service\NodeSettingsService;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
+use Bitrix\StaffTrack\Internal\Service\Office\DayStart\DayStartAdmission;
 use Bitrix\StaffTrack\Provider\OptionProvider;
 use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
@@ -105,8 +106,76 @@ class CheckInOnboardingProvider
 		WorkDayService::enableWorkShiftOption();
 
 		$userId = (int)CurrentUser::get()->getId();
+		if ($this->isAutoStartOfferable())
+		{
+			(new NodeSettingsService())->enableDayAutoStart($userId);
+		}
+
 		$this->enableByUser($userId);
 		$this->enableForDepartments($userId);
+	}
+
+	/**
+	 * Whether the automatic start of the work day may be offered to a head to switch on: the slide of the mobile
+	 * tour, the item of the web banner, the window "New" and the onboarding that switches everything on at once. The
+	 * switched off check-in withdraws the offer, though the switch of the settings stays there locked.
+	 */
+	public function isAutoStartOfferable(): bool
+	{
+		return $this->getDayStartAdmission()->isOfferable();
+	}
+
+	/**
+	 * The window "New" of the mobile check-in, which offers the automatic start to a head the tour will not be shown
+	 * to again: the client remembers the tour as shown, or the head switched the onboarding on already - the same
+	 * mark that closes the tour of a head in {@see canShowMobileOnboardingFor}. A head the tour is still owed to gets
+	 * the slide of the tour instead. The window is offered while the automatic start may be switched on and is off in
+	 * a department the head manages, and once; the web banner ({@see getShouldShow}) has no part in it.
+	 *
+	 * The marks of the user are read first, the structure of the company last.
+	 */
+	public function shouldShowAutoStartPromo(int $userId, bool $tourRemembered): bool
+	{
+		if ($userId <= 0 || $this->isAutoStartPromoShown($userId))
+		{
+			return false;
+		}
+
+		if (!$tourRemembered && !$this->isEnabledByUser($userId))
+		{
+			return false;
+		}
+
+		if (!$this->isAutoStartOfferable())
+		{
+			return false;
+		}
+
+		if (!DepartmentProvider::isHeadOrDeputyOfDepartment($userId))
+		{
+			return false;
+		}
+
+		return !(new NodeSettingsService())->isDayAutoStartEnabledInSettings($userId);
+	}
+
+	/**
+	 * Remembers that the window "New" was shown, in the options of the user: once per person, not per device.
+	 */
+	public function markAutoStartPromoShown(int $userId): void
+	{
+		$this->optionService->save($userId, Option::AUTO_START_PROMO_SHOWN, 'Y');
+		$this->optionProvider->invalidateCache($userId);
+	}
+
+	protected function getDayStartAdmission(): DayStartAdmission
+	{
+		return new DayStartAdmission();
+	}
+
+	private function isAutoStartPromoShown(int $userId): bool
+	{
+		return $this->getOptionValue($userId, Option::AUTO_START_PROMO_SHOWN) === 'Y';
 	}
 
 	private function isEnabledByUser(int $userId): bool

@@ -5,6 +5,8 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Grid\Options as GridOptions;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ORM\Fields\DatetimeField;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UI\Filter\Options as FilterOptions;
@@ -14,6 +16,7 @@ use Bitrix\Sender\Access\Map\MailingAction;
 use Bitrix\Sender\Dispatch;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Integration;
+use Bitrix\Sender\Internals\Model\LetterTable;
 use Bitrix\Sender\Internals\PrettyDate;
 use Bitrix\Sender\Message;
 use Bitrix\Sender\Stat\Statistics;
@@ -33,6 +36,7 @@ if (!Bitrix\Main\Loader::includeModule('sender'))
 }
 
 Loc::loadMessages(__FILE__);
+Loc::loadMessages(dirname(__DIR__) . '/sender.letter.stat/templates/.default/template.php');
 
 class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComponent
 {
@@ -218,6 +222,17 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 			)
 		);
 
+		$selectParameters['runtime'][] = $this->getPlannedSendTimeField();
+		$selectParameters['select'][] = 'PLANNED_SEND_TIME';
+		if (isset($selectParameters['order']['HAS_PLANNED_SEND']))
+		{
+			$selectParameters['runtime'][] = new ExpressionField(
+				'HAS_PLANNED_SEND',
+				'CASE WHEN %s IS NULL THEN 0 ELSE 1 END',
+				['PLANNED_SEND_TIME'],
+			);
+		}
+
 		if ($isExportMode)
 		{
 			unset($selectParameters['offset']);
@@ -327,14 +342,14 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 					'datePause' => $this->formatDate($letter->getState()->getDatePause()),
 					'dateSent' => $this->formatDate($letter->getState()->getDateSent()),
 					'dateCreate' => $this->formatDate($letter->getState()->getDateCreate()),
-					'datePlannedSend' => $this->formatDate($letter->getState()->getPlannedDateSend()),
+					'datePlannedSend' => $this->formatDate($item['PLANNED_SEND_TIME']),
 					'isSending' => $letter->getState()->isSending(),
 					'isPlanned' => $letter->getState()->isPlanned(),
 					'isPaused' => $letter->getState()->isPaused(),
 					'isFinished' => $letter->getState()->isFinished(),
 					'isStopped' => $letter->getState()->isStopped(),
 					'isSent' => $letter->getState()->isSent(),
-					'wasStartedSending' => $letter->getState()->wasStartedSending(),
+					'wasStartedSending' => $this->wasStartedSending($letter),
 					'canSend' => $letter->getState()->canSend(),
 					'canPause' => $letter->getState()->canPause(),
 					'canStop' => $letter->getState()->canStop(),
@@ -363,13 +378,9 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 
 			$this->arResult['ROWS'][] = $item;
 		}
-		$this->getExportGridColumns();
 		if ($isExportMode)
 		{
-			\Bitrix\Sender\Internals\DataExport::toCsv(
-				$this->getExportGridColumns(),
-				$this->arResult['ROWS']
-			);
+			$this->exportLetters($this->arResult['ROWS']);
 		}
 		$nav->setRecordCount($nav->getOffset() + count($this->arResult['ROWS'] ?? []) + 1);
 
@@ -470,6 +481,22 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 		return (int)$fromDay->diff($toDay)->format('%r%a');
 	}
 
+	private function getPlannedSendTimeField(): ExpressionField
+	{
+		$planned = LetterTable::STATUS_PLAN;
+		$waiting = LetterTable::STATUS_WAIT;
+
+		return (new ExpressionField(
+			'PLANNED_SEND_TIME',
+			"CASE WHEN %s = '{$planned}' OR (%s = '{$waiting}' AND %s = 'Y' AND %s = 'N'"
+				. " AND (%s IS NULL OR %s > %s)) THEN %s ELSE NULL END",
+			[
+				'STATUS', 'STATUS', 'REITERATE', 'IS_TRIGGER',
+				'LAST_EXECUTED', 'AUTO_SEND_TIME', 'LAST_EXECUTED', 'AUTO_SEND_TIME',
+			],
+		))->configureValueType(DatetimeField::class);
+	}
+
 	protected function formatDate(\Bitrix\Main\Type\DateTime $dateTime = null)
 	{
 		if (!$dateTime)
@@ -480,12 +507,21 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 		return PrettyDate::formatDateTime($dateTime);
 	}
 
+	private function wasStartedSending(Entity\Letter $letter): bool
+	{
+		$state = $letter->getState();
+
+		return $state->wasStartedSending()
+			&& !($state->isWaiting() && $letter->isReiterate() && !$letter->get('LAST_EXECUTED'))
+		;
+	}
+
 	/**
 	 * The sum of segment counters is not deduplicated, so the count is shown as approximate.
 	 */
 	protected function setEstimatedCount(array &$item, Entity\Letter $letter, array $counters): void
 	{
-		if ($letter->getState()->wasStartedSending())
+		if ($this->wasStartedSending($letter))
 		{
 			return;
 		}
@@ -599,6 +635,12 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 			return $defaultSort;
 		}
 
+		if ($by === 'DATE_UPDATE')
+		{
+			// Keep the Actions column's saved grid sort key.
+			return ['HAS_PLANNED_SEND' => 'DESC', 'PLANNED_SEND_TIME' => $order, 'ID' => 'DESC'];
+		}
+
 		return array($by => $order);
 	}
 
@@ -676,10 +718,11 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 		{
 			if ($option->getShowInList())
 			{
+				$code = $option->getCode();
 				$list[] = [
-					"id" => $option->getCode(),
+					"id" => $code,
 					"name" => $option->getName(),
-					"default" => false,
+					"default" => $code === 'EMAIL_FROM',
 				];
 			}
 		}
@@ -850,6 +893,22 @@ class SenderLetterListComponent extends Bitrix\Sender\Internals\CommonSenderComp
 	{
 		parent::executeComponent();
 		parent::prepareResultAndTemplate();
+	}
+
+	protected function exportLetters(array $rows): void
+	{
+		$columns = $this->getExportGridColumns();
+		$emptyRow = array_fill_keys(array_column($columns, 'id'), '');
+
+		\Bitrix\Sender\Internals\DataExport::toCsv($columns, $rows, static function (array $row) use ($emptyRow) {
+			$sender = trim((string)($row['EMAIL_FROM'] ?? ''));
+			if (preg_match('/^[\s\p{Z}\p{Cf}]*[=+@＝＋－＠-]/u', $sender) === 1)
+			{
+				$row['EMAIL_FROM'] = "'" . $sender;
+			}
+
+			return $row + $emptyRow;
+		});
 	}
 
 	protected function getExportGridColumns()

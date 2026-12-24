@@ -99,6 +99,9 @@ final class SavedSnapshotCompletion
 		$data = [
 			'ownerLedgerId' => (int)$delivery['ID'],
 			'notified' => (int)$delivery['NOTIFIED'] === 1,
+			'copyReason' => in_array($delivery['REASON'], [
+				DeliveryTable::REASON_FORGOTTEN_COPY, DeliveryTable::REASON_STALE_SESSION_COPY,
+			], true) || ($delivery['SOURCE'] ?? null) === 'forgotten' ? CopyReason::StaleSession : CopyReason::ChangedOutside,
 		];
 		if (DeliveryTable::isSavedNotificationSkipped($delivery))
 		{

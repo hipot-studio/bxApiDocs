@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Infrastructure\Rest\Action\Builder;
 
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderAccessDeniedException;
 use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderRestExceptionFactory;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\SignedBiRead;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dataset\WriteDatasetOperations;
@@ -47,7 +48,7 @@ trait BuilderOperationSupport
 			throw new BuilderAccessDeniedException();
 		}
 
-		return new Actor($userId, Channel::Rest);
+		return new Actor($userId, Channel::Rest, SignedBiRead::isPrivateRestRequest());
 	}
 
 	/**

@@ -4,6 +4,7 @@ namespace Bitrix\Timeman\Service\Worktime\Action;
 use Bitrix\Timeman\Helper\TimeHelper;
 use Bitrix\Timeman\Model\Schedule\Schedule;
 use Bitrix\Timeman\Model\Schedule\Shift\Shift;
+use Bitrix\Timeman\Model\Worktime\Record\AutoClosePlan;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
 
 class WorktimeRecordManager
@@ -27,7 +28,13 @@ class WorktimeRecordManager
 	/** @var ShiftsManager */
 	private $shiftsManager;
 
-	public function __construct(WorktimeRecord $record, ?Schedule $schedule, ?Shift $shift, \DateTime $currentDateTime, ShiftsManager $shiftsManager)
+	public function __construct(
+		WorktimeRecord $record,
+		?Schedule $schedule,
+		?Shift $shift,
+		\DateTime $currentDateTime,
+		ShiftsManager $shiftsManager
+	)
 	{
 		$this->record = $record;
 		$this->shift = $shift;
@@ -311,6 +318,114 @@ class WorktimeRecordManager
 		}
 
 		return $this->record->getRecordedStartTimestamp() + $shift->getDuration();
+	}
+
+	public static function planClosingAtShiftEnd(WorktimeRecord $record, Schedule $schedule, ?Shift $shift): ?AutoClosePlan
+	{
+		$timeZone = TimeHelper::getInstance()->getUserDateTimeZone((int)$record->get('USER_ID'));
+		$start = (new \DateTime('@' . (int)$record->get('RECORDED_START_TIMESTAMP')))->setTimezone($timeZone);
+		$closing = self::calculateScheduledClosing($record, $schedule, $shift, $start);
+		$latestStart = max($start->getTimestamp(), (int)$record->get('ACTUAL_START_TIMESTAMP'));
+		if ($closing === null || $closing['stopAt'] <= $latestStart)
+		{
+			return null;
+		}
+
+		$midnight = $start->setTime(0, 0)->add(new \DateInterval('P1D'))->getTimestamp();
+
+		return new AutoClosePlan(
+			$closing['stopAt'],
+			max($closing['stopAt'], $midnight),
+			$timeZone,
+			$closing['shiftDuration'],
+		);
+	}
+
+	/**
+	 * The previous day's shift must be scheduled for that weekday and its start window must include the record start.
+	 * When the end is not after the later of the recorded and actual starts, the day is closed by "start + duration".
+	 *
+	 * @return array{stopAt: int, shiftDuration: int}|null
+	 */
+	private static function calculateScheduledClosing(
+		WorktimeRecord $record,
+		Schedule $schedule,
+		?Shift $shift,
+		\DateTime $recordStartDateTime,
+	): ?array
+	{
+		$attachedShift = $shift ?? $schedule->obtainShiftByPrimary((int)$record->get('SHIFT_ID'));
+		if (!$attachedShift?->isActive())
+		{
+			$attachedShift = null;
+		}
+
+		$timeHelper = TimeHelper::getInstance();
+		$timeZone = $recordStartDateTime->getTimezone();
+		$recordDay = $timeHelper->getDayOfWeek($recordStartDateTime);
+		$previousDateTime = clone $recordStartDateTime;
+		$previousDateTime->sub(new \DateInterval('P1D'));
+		$previousDay = $timeHelper->getDayOfWeek($previousDateTime);
+		$attachedOnRecordDay = $attachedShift?->isForWeekDay($recordDay) ?? false;
+		$useAttachedShift = $attachedOnRecordDay || $attachedShift?->isForWeekDay($previousDay);
+		$shift = $useAttachedShift ? $attachedShift : self::findScheduleShiftForAutoClose($schedule, $previousDay);
+		$shiftWithDate = $shift && $shift->isForWeekDay($previousDay)
+			? new ShiftWithDate($shift, $schedule, $previousDateTime, timeZone: $timeZone)
+			: null;
+		$recordedStart = (int)$record->get('RECORDED_START_TIMESTAMP');
+		$latestStart = max($recordedStart, (int)$record->get('ACTUAL_START_TIMESTAMP'));
+		// A start window can extend past the end of the previous shift.
+		if (
+			!$shiftWithDate
+			|| !$shiftWithDate->isEligibleToStart($recordStartDateTime)
+			|| (!$useAttachedShift && $shiftWithDate->getDateTimeEnd()->getTimestamp() <= $latestStart)
+		)
+		{
+			$shift = $attachedOnRecordDay ? $attachedShift : self::findScheduleShiftForAutoClose($schedule, $recordDay);
+			$shiftWithDate = $shift
+				? new ShiftWithDate($shift, $schedule, $recordStartDateTime, timeZone: $timeZone)
+				: null;
+			if (
+				$attachedShift !== null
+				&& !$attachedOnRecordDay
+				&& ($shiftWithDate === null || $shiftWithDate->getDateTimeEnd()->getTimestamp() <= $latestStart)
+				&& self::isEarlyStartBeforeNextDayShift($attachedShift, $schedule, $recordStartDateTime)
+			)
+			{
+				$duration = (int)$attachedShift->getDuration();
+
+				return ['stopAt' => $recordedStart + $duration, 'shiftDuration' => $duration];
+			}
+			if ($shiftWithDate === null)
+			{
+				return null;
+			}
+		}
+
+		$shiftEnd = $shiftWithDate->getDateTimeEnd()->getTimestamp();
+		$duration = (int)$shiftWithDate->getShift()->getDuration();
+
+		return [
+			'stopAt' => $shiftEnd <= $latestStart ? $recordedStart + $duration : $shiftEnd,
+			'shiftDuration' => $duration,
+		];
+	}
+
+	private static function isEarlyStartBeforeNextDayShift(Shift $shift, Schedule $schedule, \DateTime $start): bool
+	{
+		$nextDay = (clone $start)->add(new \DateInterval('P1D'));
+		return $shift->isForWeekDay(TimeHelper::getInstance()->getDayOfWeek($nextDay))
+			&& (new ShiftWithDate($shift, $schedule, $nextDay, timeZone: $start->getTimezone()))->isEligibleToStart($start);
+	}
+
+	private static function findScheduleShiftForAutoClose(Schedule $schedule, int $weekDay): ?Shift
+	{
+		if ($schedule->has('ID') && !$schedule->has('SHIFTS') && !$schedule->has('ALL_SHIFTS'))
+		{
+			$schedule->fill(['SHIFTS']);
+		}
+
+		return $schedule->getShiftByWeekDay($weekDay);
 	}
 
 	private function buildShiftEndTimestampForAutoClose(Shift $shift): int

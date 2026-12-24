@@ -41,7 +41,7 @@ class OfficePresenceTable extends DataManager
 		return 'b_stafftrack_office_presence';
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('USER_ID'))

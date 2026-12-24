@@ -10,6 +10,6 @@ final class SignatureImagesFeature extends AbstractFlag
 {
 	public function enabledByDefault(): bool
 	{
-		return false;
+		return true;
 	}
 }

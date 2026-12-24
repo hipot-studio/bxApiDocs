@@ -42,6 +42,12 @@ use Bitrix\Main\SystemException;
  */
 class NodeRepository implements Contract\Repository\NodeRepository
 {
+	/**
+	 * Updated fields of a node that access codes of its members depend on.
+	 * @see StructureAuthProvider::UpdateCodes
+	 */
+	private const ACCESS_CODES_FIELDS = ['parentId', 'type', 'active'];
+
 	protected readonly Contract\Util\CacheManager $cacheManager;
 	protected readonly EventSenderService $eventSenderService;
 	private readonly StructureAuthProvider $structureAuthProvider;
@@ -292,6 +298,8 @@ class NodeRepository implements Contract\Repository\NodeRepository
 		if (!empty($updatedField))
 		{
 			$nodeEntity = NodeTable::getById($nodeCache->id)->fetchObject();
+			// the caller may pass GLOBAL_ACTIVE as is, without a change of the ACTIVE flag
+			$isGlobalActiveChanged = $nodeEntity->getGlobalActive() !== $nodeCache->globalActive;
 
 			$result = $this->mapItemToModel($nodeEntity, $nodeCache)
 				->save()
@@ -309,7 +317,14 @@ class NodeRepository implements Contract\Repository\NodeRepository
 				'node' => $nodeCache,
 				'fields' => $updatedField,
 			]);
-			$this->structureAuthProvider->recalculateCodesForNode($node);
+
+			if (
+				$isGlobalActiveChanged
+				|| array_intersect_key($updatedField, array_flip(self::ACCESS_CODES_FIELDS)) !== []
+			)
+			{
+				$this->structureAuthProvider->recalculateCodesForNode($node);
+			}
 		}
 
 		return $node;

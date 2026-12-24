@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Public\Command\Auth;
 
 use \Bitrix\Main;
+use Bitrix\Rest\Public\Dto\Auth\AdmissionDto;
 
 class AuthorizeUserCommand extends Main\Command\AbstractCommand
 {
@@ -13,6 +14,7 @@ class AuthorizeUserCommand extends Main\Command\AbstractCommand
 		public readonly ?string $applicationType,
 		public readonly ?int $applicationId,
 		public readonly ?Main\Type\DateTime $timePeriod = null,
+		public readonly ?AdmissionDto $admission = null,
 	)
 	{
 	}
@@ -38,6 +40,7 @@ class AuthorizeUserCommand extends Main\Command\AbstractCommand
 			'userId' => $this->userId,
 			'applicationType' => $this->applicationType,
 			'applicationId' => $this->applicationId,
+			'admission' => $this->admission?->toArray(),
 		];
 	}
 }

@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Service\Message;
 
 use Bitrix\Mail\Helper\LicenseManager;
+use Bitrix\Mail\Internal\Integration\Crm\OutgoingRecipientBinder;
 use Bitrix\Mail\Internal\Service\LargeAttachment\LargeAttachmentService;
+use Bitrix\Mail\Internals\MailContactTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactTouchService;
+use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
@@ -24,6 +28,23 @@ final class SendMessageService
 	public const ERROR_MAILBOX_UNAVAILABLE = 'mailbox_unavailable';
 	public const ERROR_SEND_FAILED = 'send_failed';
 	public const ERROR_INVALID_HEADER = 'invalid_header';
+
+	private readonly \Closure $sendMail;
+
+	/**
+	 * @param callable(array): Result|null $sendMail The transport of a letter sent without a mailbox.
+	 */
+	public function __construct(
+		?callable $sendMail = null,
+		private readonly ContactTouchService $contactTouchService = new ContactTouchService(),
+		private readonly OutgoingRecipientBinder $recipientBinder = new OutgoingRecipientBinder(),
+	)
+	{
+		$this->sendMail = $sendMail !== null
+			? \Closure::fromCallable($sendMail)
+			: $this->sendByKernel(...)
+		;
+	}
 
 	public function send(SendMessageCommand $command, ?callable $onQueued = null): Result
 	{
@@ -48,19 +69,13 @@ final class SendMessageService
 				$context->setSenderIdentity($command->senderIdentity);
 			}
 
-			$mailParams = array_merge($params, ['CONTEXT' => $context]);
-			if (method_exists(Mail::class, 'sendResult'))
+			$sendResult = ($this->sendMail)(array_merge($params, ['CONTEXT' => $context]));
+			if (!$sendResult->isSuccess())
 			{
-				$sendResult = Mail::sendResult($mailParams);
-				if (!$sendResult->isSuccess())
-				{
-					return $result->addErrors($sendResult->getErrors());
-				}
+				return $result->addErrors($sendResult->getErrors());
 			}
-			elseif (!Mail::send($mailParams))
-			{
-				return $result->addError(new Error('Failed to send email.', self::ERROR_SEND_FAILED));
-			}
+
+			$this->touchRecipients($command);
 
 			return $result->setData(['messageBindings' => []]);
 		}
@@ -90,7 +105,83 @@ final class SendMessageService
 			}
 		}
 
+		$this->bindToCrm($command);
+
 		return $result->setData(['messageBindings' => $messageBindings]);
+	}
+
+	private function sendByKernel(array $mailParams): Result
+	{
+		if (method_exists(Mail::class, 'sendResult'))
+		{
+			return Mail::sendResult($mailParams);
+		}
+
+		$result = new Result();
+		if (!Mail::send($mailParams))
+		{
+			$result->addError(new Error('Failed to send email.', self::ERROR_SEND_FAILED));
+		}
+
+		return $result;
+	}
+
+	/**
+	 * A letter sent through a mailbox is touched by the outgoing agent, when it actually leaves. A failure of
+	 * the touch is only logged: the letter is already sent.
+	 */
+	private function touchRecipients(SendMessageCommand $command): void
+	{
+		try
+		{
+			$result = $this->contactTouchService->touchSent($command->authorId, [
+				MailContactTable::ADDED_TYPE_TO => $command->recipients,
+				MailContactTable::ADDED_TYPE_CC => $command->cc,
+				MailContactTable::ADDED_TYPE_BCC => $command->bcc,
+			]);
+			$error = $result->isSuccess() ? null : $result->getErrors()[0]->getMessage();
+		}
+		catch (\Throwable $exception)
+		{
+			$error = $exception->getMessage();
+		}
+
+		if ($error !== null)
+		{
+			(new LoggerFactory())->createById('mail.AddressBook')?->error(
+				'Could not touch the recipients of the sent message {messageId}: {error}',
+				['messageId' => $command->messageId, 'error' => $error],
+			);
+		}
+	}
+
+	/**
+	 * Every send through a mailbox — at once, planned or behind the undo window — re-applies the CRM policy of
+	 * the mailbox to the copy it has just stored. The letter is already queued: a failure is only logged.
+	 */
+	private function bindToCrm(SendMessageCommand $command): void
+	{
+		try
+		{
+			$mailboxId = $command->mailbox?->getMailboxId() ?? 0;
+			if ($mailboxId <= 0)
+			{
+				return;
+			}
+
+			$this->recipientBinder->bindAfterSend(
+				$mailboxId,
+				$this->recipientBinder->findSentMessageId($mailboxId, $command->messageId),
+				['to' => $command->recipients, 'cc' => $command->cc, 'bcc' => $command->bcc],
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			(new LoggerFactory())->createById('mail.AddressBook')?->error(
+				'Could not bind the sent message {messageId} to CRM: {error}',
+				['messageId' => $command->messageId, 'error' => $exception->getMessage()],
+			);
+		}
 	}
 
 	public function validate(SendMessageCommand $command): Result

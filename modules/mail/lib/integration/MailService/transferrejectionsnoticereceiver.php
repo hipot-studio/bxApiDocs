@@ -21,7 +21,8 @@ use Throwable;
  *
  * The codes of the owner of a mailbox, the refusal owner_locked and the hint owner_mismatch
  * ({@see Notification::TRANSFER_REJECTION_HINT_CODES}), are taken by the rule of any code of a mailbox: for an address,
- * a group and the tail, never for a domain. A summary of hints alone is a valid one.
+ * a group and the tail, never for a domain. A summary of hints alone is a valid one. The refusal of a mailbox once
+ * handed over between organisations, mailbox_org_transfer_exists, follows the same rule of a code of a mailbox.
  *
  * The summary is delivered once im takes it for one suitable administrator at least, the answer counting the ones im
  * refused it for or threw for; not delivered is only the summary im took for nobody.

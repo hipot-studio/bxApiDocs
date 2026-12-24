@@ -23,30 +23,6 @@ final class RowRuleLinkRepository
 	}
 
 	/**
-	 * Whether any role links a rule to the table, whoever holds the role and whatever the rule is.
-	 *
-	 * @param string $tableCode
-	 *
-	 * @return bool
-	 */
-	public static function existsForTable(string $tableCode): bool
-	{
-		if ($tableCode === '')
-		{
-			return false;
-		}
-
-		$row = PermissionTable::query()
-			->setSelect(['ID'])
-			->where('PERMISSION_ID', PermissionDictionary::getTableRulePermissionId($tableCode))
-			->setLimit(1)
-			->fetch()
-		;
-
-		return $row !== false;
-	}
-
-	/**
 	 * @return string Subquery of the ids of every used rule, for a filter by `ID`.
 	 */
 	public static function getUsedRuleIdsSql(): string

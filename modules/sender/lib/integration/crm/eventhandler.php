@@ -151,7 +151,6 @@ class EventHandler
 			return "";
 		}
 
-		$entityTypeId = $entityId = null;
 		$batchData = [];
 		$idsToDelete = [];
 		self::lockTimelineQueue($letterId);
@@ -180,17 +179,8 @@ class EventHandler
 					continue;
 				}
 
-				$fields = Json::decode($row['FIELDS']);
-				if (isset($fields['CRM_ENTITY_TYPE_ID']) && $fields['CRM_ENTITY_TYPE_ID'])
-				{
-					$entityTypeId = $fields['CRM_ENTITY_TYPE_ID'];
-				}
-				if (isset($fields['CRM_ENTITY_ID']) && $fields['CRM_ENTITY_ID'])
-				{
-					$entityId = $fields['CRM_ENTITY_ID'];
-				}
-
-				if (!$entityTypeId || !$entityId)
+				$crmEntity = self::getCrmEntityByRecipientFields(Json::decode($row['FIELDS']));
+				if ($crmEntity === null)
 				{
 					$selector = self::getEntitySelectorByRecipient(
 						$row['CONTACT_TYPE_ID'],
@@ -199,7 +189,7 @@ class EventHandler
 				}
 				else
 				{
-					$selector = self::getEntitySelectorById($entityTypeId, $entityId);
+					$selector = self::getEntitySelectorById($crmEntity['typeId'], $crmEntity['id']);
 				}
 
 
@@ -235,6 +225,31 @@ class EventHandler
 		self::unlockTimelineQueue($letterId);
 
 		return TimeLineJob::getAgentName($letterId);
+	}
+
+	/**
+	 * CRM entity named by the recipient fields of one timeline queue row.
+	 *
+	 * @internal
+	 *
+	 * @param mixed $fields Decoded recipient fields.
+	 * @return array{typeId: int, id: int}|null Null when the row has to be looked up by its address.
+	 */
+	public static function getCrmEntityByRecipientFields($fields): ?array
+	{
+		if (!is_array($fields))
+		{
+			return null;
+		}
+
+		$typeId = (int)($fields['CRM_ENTITY_TYPE_ID'] ?? 0);
+		$id = (int)($fields['CRM_ENTITY_ID'] ?? 0);
+		if ($typeId <= 0 || $id <= 0)
+		{
+			return null;
+		}
+
+		return ['typeId' => $typeId, 'id' => $id];
 	}
 
 	protected static function addTimeLineEvent(ActualEntitySelector $selector, Entity\Base $letter, $recipient)

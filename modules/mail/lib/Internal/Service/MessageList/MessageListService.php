@@ -11,13 +11,12 @@ use Bitrix\Mail\Helper\Message\Loader\MessageLoader;
 use Bitrix\Mail\Internal\Service\Draft\DraftService;
 use Bitrix\Mail\Internal\Service\FolderRoleMap;
 use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
-use Bitrix\Mail\Internals\MailEntityOptionsTable;
+use Bitrix\Mail\Internal\Service\Message\Conversation\ConversationListCursor;
 use Bitrix\Mail\MessageView\AvatarManager;
 use Bitrix\Mail\Service\ScheduledMessage\ScheduledMessageService;
 use Bitrix\Main\Error;
 use Bitrix\Main\Grid\Options as GridOptions;
 use Bitrix\Main\Result;
-use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UI\PageNavigation;
 
 /**
@@ -30,6 +29,7 @@ use Bitrix\Main\UI\PageNavigation;
 class MessageListService
 {
 	public const ERROR_MAILBOX_NOT_FOUND = 'MAILBOX_NOT_FOUND';
+	public const ERROR_PAGE_OUT_OF_RANGE = 'PAGE_OUT_OF_RANGE';
 
 	/**
 	 * The last page the list answers for. The page number becomes the offset of a selection over the
@@ -49,6 +49,8 @@ class MessageListService
 
 	public function __construct(
 		private readonly FilterStateReader $filterStateReader = new FilterStateReader(),
+		private readonly ConversationPageSource $conversationPageSource = new ConversationPageSource(),
+		private readonly MessageListRowReader $rowReader = new MessageListRowReader(),
 		private readonly UndoSendProjectionPolicy $undoSendPolicy = new UndoSendProjectionPolicy(),
 		private readonly int $maxPage = self::MAX_PAGE,
 		private readonly int $maxPageSize = self::MAX_PAGE_SIZE,
@@ -63,8 +65,9 @@ class MessageListService
 	}
 
 	/**
-	 * @return Result Data: rows, projections, enableNextPage, pageLimitReached, page, hrefIds,
-	 *                filterApplied
+	 * @return Result Data: rows, projections, enableNextPage, pageLimitReached, page, hrefIds, filterApplied,
+	 *                labelFilterDropped, nextCursor; grouped and settings for grouped pages;
+	 *                restartFromFirstPage when a cursor was discarded
 	 */
 	public function getPage(ScreenContext $context): Result
 	{
@@ -83,6 +86,33 @@ class MessageListService
 		);
 		$dirsHelper = $mailboxHelper->getDirsHelper();
 		$filterState = $this->filterStateReader->read($context, $dirsHelper);
+		$dateLastOpening = $this->rowReader->readDateLastOpening($context->mailboxId);
+		$cursor = $context->pageCursor ?? $context->conversationCursor;
+		$flatCursor = $cursor === null ? null : FlatPageCursor::decode($cursor);
+		$restartGrouped = $cursor !== null && ($flatCursor !== null || $filterState->labelFilterDropped);
+
+		$groupedPage = $this->readGroupedPage(
+			$context,
+			$filterState,
+			$dirsHelper,
+			$navigation,
+			$dateLastOpening,
+			$cursor,
+			$restartGrouped,
+		);
+		if ($groupedPage !== null)
+		{
+			return $result->setData($groupedPage);
+		}
+
+		// A grouped cursor has no flat offset. A mode change restarts its selection below.
+		if (
+			$navigation->getCurrentPage() > $this->maxPage
+			&& ($cursor === null || !ConversationListCursor::isListCursor($cursor))
+		)
+		{
+			return $result->addError(new Error('The page is out of the list.', self::ERROR_PAGE_OUT_OF_RANGE));
+		}
 
 		$filter = new MessageFilter(
 			$context->getMailboxIdsForFilter(),
@@ -94,11 +124,71 @@ class MessageListService
 		$sectionFolderRoles = $this->readSectionFolderRoles($context);
 		$this->applyFavoritesFolderScopes($filter, $context, $sectionFolderRoles);
 
-		$items = MessageLoader::getMessageList($filter, $navigation);
+		$after = $flatCursor?->matchesFilter($filter) ? $flatCursor : null;
+		$restart = $cursor !== null && $after === null;
+		if ($restart)
+		{
+			$navigation->setCurrentPage(1);
+		}
 
-		return $result->setData(
-			$this->buildMessagePage($items, $navigation, $context, $filterState, $dirsHelper, $sectionFolderRoles),
+		$page = $this->buildMessagePage(
+			MessageLoader::getMessageListPage($filter, $navigation->getLimit(), $after, $navigation->getOffset()),
+			$navigation,
+			$context,
+			$filterState,
+			$dirsHelper,
+			$dateLastOpening,
+			$sectionFolderRoles,
 		);
+
+		return $result->setData($page + ($restart ? ['restartFromFirstPage' => true] : []));
+	}
+
+	private function readGroupedPage(
+		ScreenContext $context,
+		FilterState $filterState,
+		MailboxDirectoryHelper $dirsHelper,
+		PageNavigation $navigation,
+		int $dateLastOpening,
+		?string $cursor,
+		bool $restart,
+	): ?array
+	{
+		$groupedNavigation = $restart ? (clone $navigation)->setCurrentPage(1) : $navigation;
+		$groupedCursor = $restart ? null : $cursor;
+		$page = $this->conversationPageSource->getPage(
+			$context->withConversationCursor($groupedCursor),
+			$filterState,
+			$dirsHelper,
+			$groupedNavigation,
+			$dateLastOpening,
+		);
+
+		// A rejected grouped cursor can still leave the current selection eligible for grouping.
+		if ($page === null && $groupedCursor !== null)
+		{
+			$restart = true;
+			$groupedNavigation = (clone $navigation)->setCurrentPage(1);
+			$page = $this->conversationPageSource->getPage(
+				$context->withConversationCursor(null),
+				$filterState,
+				$dirsHelper,
+				$groupedNavigation,
+				$dateLastOpening,
+			);
+		}
+
+		if ($page === null)
+		{
+			return null;
+		}
+
+		return $page + [
+			'projections' => $this->buildUndoSendProjections($context, $filterState, $dirsHelper, $groupedNavigation),
+			'pageLimitReached' => false,
+			'filterApplied' => $filterState->applied,
+			'labelFilterDropped' => $filterState->labelFilterDropped,
+		] + ($restart ? ['restartFromFirstPage' => true] : []);
 	}
 
 	/**
@@ -144,45 +234,35 @@ class MessageListService
 		]);
 	}
 
+	/** @param array{items: array, lastKey: ?FlatPageCursor, hasMore: bool, lookaheadId: ?int} $page */
 	private function buildMessagePage(
-		array $items,
+		array $page,
 		PageNavigation $navigation,
 		ScreenContext $context,
 		FilterState $filterState,
 		MailboxDirectoryHelper $dirsHelper,
+		int $dateLastOpening,
 		?FolderRoleMap $sectionFolderRoles,
 	): array
 	{
-		$pageItems = $this->getVisiblePageItems($items, $navigation);
+		$pageItems = $page['items'];
 		$builder = new MessageRowBuilder(
 			context: $context,
 			currentDir: $filterState->currentDir,
 			avatarConfigs: $this->loadAvatarConfigs($pageItems, $context->userId),
-			dateLastOpening: $this->readDateLastOpening($context->mailboxId),
+			dateLastOpening: $dateLastOpening,
 			labelsByMailbox: (new LabelsPresenter())->load($pageItems, $context),
 		);
 
 		$rows = [];
 		$hrefIds = [];
-		$hasMore = false;
-		$limit = $navigation->getLimit();
 		// one record for the whole page: it depends on the folder of the list, not on the letter
 		$sliderOptions = $builder->buildSliderOptions();
 		$folderRoles = $this->readFolderRoles($context, $pageItems, $sectionFolderRoles);
 
-		foreach ($items as $item)
+		foreach ($pageItems as $item)
 		{
-			// hrefIds is one element longer than rows when a next page follows: the slider steps to the
-			// next message by that extra id
 			$hrefIds[] = (int)$item['MESSAGE_ID'];
-
-			if (count($rows) >= $limit)
-			{
-				$hasMore = true;
-
-				break;
-			}
-
 			$rows[] = $builder->build(
 				$item,
 				$this->resolveDirectoryFlags($item, $folderRoles, $dirsHelper),
@@ -190,18 +270,27 @@ class MessageListService
 			);
 		}
 
+		if ($page['lookaheadId'] !== null)
+		{
+			$hrefIds[] = $page['lookaheadId'];
+		}
+
 		$withinCeiling = $this->isWithinPageCeiling($navigation);
+		$hasMore = $page['hasMore'];
+		$enableNextPage = $hasMore && $withinCeiling;
 
 		return [
 			'rows' => $rows,
 			'projections' => $this->buildUndoSendProjections($context, $filterState, $dirsHelper, $navigation),
-			'enableNextPage' => $hasMore && $withinCeiling,
+			'enableNextPage' => $enableNextPage,
 			'pageLimitReached' => $hasMore && !$withinCeiling,
 			'page' => $navigation->getCurrentPage(),
 			'hrefIds' => $hrefIds,
 			// an empty list says one word about a folder out of letters and another about a search that
 			// found none; the screen cannot say which on behalf of the pages that follow it
 			'filterApplied' => $filterState->applied,
+			'labelFilterDropped' => $filterState->labelFilterDropped,
+			'nextCursor' => $enableNextPage ? $page['lastKey']?->encode() : null,
 		];
 	}
 
@@ -342,27 +431,7 @@ class MessageListService
 
 	private function loadAvatarConfigs(array $pageItems, int $userId): array
 	{
-		$messages = [];
-		foreach ($pageItems as $item)
-		{
-			$messages[] = [
-				'ID' => (int)($item['MESSAGE_ID'] ?? 0),
-				'MAILBOX_ID' => (int)($item['MAILBOX_ID'] ?? 0),
-				'__email' => (string)($item['MAILBOX_EMAIL'] ?? ''),
-				'__access_level' => 1,
-				'FIELD_FROM' => (string)($item['FIELD_FROM'] ?? ''),
-				'FIELD_TO' => (string)($item['FIELD_TO'] ?? ''),
-				'FIELD_CC' => (string)($item['FIELD_CC'] ?? ''),
-				'FIELD_BCC' => (string)($item['FIELD_BCC'] ?? ''),
-			];
-		}
-
-		return $this->createAvatarManager($userId)->getAvatarParamsFromMessagesHeaders($messages);
-	}
-
-	private function getVisiblePageItems(array $items, PageNavigation $navigation): array
-	{
-		return array_slice($items, 0, $navigation->getLimit());
+		return (new AvatarConfigLoader($this->createAvatarManager($userId)))->load($pageItems);
 	}
 
 	/**
@@ -372,21 +441,5 @@ class MessageListService
 	protected function createAvatarManager(int $userId): AvatarManager
 	{
 		return new AvatarManager($userId, resolveRecipientAvatars: true);
-	}
-
-	/** The screen rewrites this stamp on every render, so rows compare against the previous opening. */
-	private function readDateLastOpening(int $mailboxId): int
-	{
-		$row = MailEntityOptionsTable::getList([
-			'select' => ['DATE_INSERT'],
-			'filter' => [
-				'=MAILBOX_ID' => $mailboxId,
-				'=ENTITY_TYPE' => 'MAILBOX',
-				'=ENTITY_ID' => $mailboxId,
-				'=PROPERTY_NAME' => 'LAST_MAIL_OPENING',
-			],
-		])->fetch();
-
-		return (int)makeTimeStamp($row['DATE_INSERT'] ?? new DateTime());
 	}
 }

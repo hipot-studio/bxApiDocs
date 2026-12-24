@@ -21,8 +21,16 @@ Loc::loadMessages(__FILE__);
  */
 class Limiter implements Transport\iLimiter
 {
+	private const RING_TIMEOUT = 60;
+	private const CALL_TIMEOUT_MARGIN = 30;
+	private const MIN_CALL_TIMEOUT = 120;
+
 	/** @var array $parameters Parameters. */
 	private $parameters = array();
+
+	private ?int $callTimeout = null;
+
+	private ?string $messageId = null;
 
 	/**
 	 * Limiter constructor.
@@ -49,7 +57,55 @@ class Limiter implements Transport\iLimiter
 	 */
 	public function getCurrent()
 	{
-		return CallLogTable::getActualCallCount();
+		return CallLogTable::getActualCallCount($this->getCallTimeout(), $this->messageId);
+	}
+
+	/**
+	 * Set expected length of the spoken message, so a call slot is released
+	 * even if the call result event never comes.
+	 *
+	 * @param int $seconds Message duration in seconds.
+	 * @return $this
+	 */
+	public function withCallDuration(int $seconds): self
+	{
+		$timeout = self::RING_TIMEOUT + max(0, $seconds) + self::CALL_TIMEOUT_MARGIN;
+		$this->callTimeout = min(max($timeout, self::MIN_CALL_TIMEOUT), CallLogTable::MAX_CALL_TIMEOUT);
+
+		return $this;
+	}
+
+	/**
+	 * Set message whose calls are released by the call timeout.
+	 *
+	 * @param string|null $messageId Message ID.
+	 * @return $this
+	 */
+	public function withMessageId(?string $messageId): self
+	{
+		$this->messageId = $messageId ?: null;
+
+		return $this;
+	}
+
+	public function getMessageId(): ?string
+	{
+		return $this->messageId;
+	}
+
+	public function hasCallTimeout(): bool
+	{
+		return $this->callTimeout !== null;
+	}
+
+	/**
+	 * Get seconds after call start when the call slot is considered free.
+	 *
+	 * @return int
+	 */
+	public function getCallTimeout(): int
+	{
+		return $this->callTimeout ?? CallLogTable::MAX_CALL_TIMEOUT;
 	}
 
 	/**

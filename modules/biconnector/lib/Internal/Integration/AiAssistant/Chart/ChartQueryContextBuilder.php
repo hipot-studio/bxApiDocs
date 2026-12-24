@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart;
 
+use Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter\DateTime;
 use Bitrix\Main\Web\Json;
 
 /**
@@ -84,7 +85,7 @@ final class ChartQueryContextBuilder
 			$query['orderby'] = [[$byMetric ?? (string)$params['x_axis_sort'], $ascending]];
 		}
 
-		$query['time_range'] = $params['time_range'] ?? 'No filter';
+		$query['time_range'] = $params['time_range'] ?? DateTime::NO_TIME_RANGE;
 		if ($periodColumn && $temporalColumn !== '')
 		{
 			$query['granularity'] = $temporalColumn;

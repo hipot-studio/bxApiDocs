@@ -710,7 +710,7 @@ class BackfillService
 		$now = time();
 		$previous = (int)$mailbox['SYNC_LOCK'];
 
-		if ($now - $previous < Helper\Mailbox::getTimeout())
+		if ($now - $previous < Helper\Mailbox::getSyncLockLease())
 		{
 			return null;
 		}
@@ -720,7 +720,7 @@ class BackfillService
 			'UPDATE b_mail_mailbox SET SYNC_LOCK = %u WHERE ID = %u AND (SYNC_LOCK IS NULL OR SYNC_LOCK < %u)',
 			$now,
 			(int)$mailbox['ID'],
-			$now - Helper\Mailbox::getTimeout(),
+			$now - Helper\Mailbox::getSyncLockLease(),
 		));
 
 		return $connection->getAffectedRowsCount() > 0

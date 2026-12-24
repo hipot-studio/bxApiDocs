@@ -11,10 +11,14 @@ use Bitrix\Disk\Document\CloudImport;
 use Bitrix\Disk\Document\Contract\CloudImportInterface;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Document\GoogleHandler;
+use Bitrix\Disk\Document\GooglePickerConfiguration;
+use Bitrix\Disk\Document\GooglePickerTokenValidator;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
+use Bitrix\Disk\FilePicker\External\PickerOAuth;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Access\ConvertedPreviewRequest;
+use Bitrix\Disk\Internal\Access\PasswordProtectedPreviewRequest;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
 use Bitrix\Disk\Internal\Access\ShowOriginalPolicy;
 use Bitrix\Disk\Internal\Service\Storage\AvailableStorageService;
@@ -410,10 +414,10 @@ class Controller extends Internals\Controller
 			$this->sendJsonErrorResponse();
 		}
 
-		$cloudImport = CloudImport\Entry::load(array(
-			'ID' => $this->request->getPost('cloudImportId'),
-			'USER_ID' => $this->getUser()->getId(),
-		));
+		$cloudImport = CloudImport\Entry::loadForLegacyImport(
+			$this->request->getPost('cloudImportId'),
+			(int)$this->getUser()->getId(),
+		);
 		if(!$cloudImport)
 		{
 			$this->errorCollection->addOne(new Error('Could not find cloud import', self::ERROR_COULD_NOT_FIND_CLOUD_IMPORT));
@@ -472,10 +476,11 @@ class Controller extends Internals\Controller
 		{
 			$this->sendJsonErrorResponse();
 		}
-		$cloudImport = CloudImport\Entry::load(array(
-			'ID' => $this->request->getPost('cloudImportId'),
-			'USER_ID' => $this->getUser()->getId(),
-		), array('TMP_FILE'));
+		$cloudImport = CloudImport\Entry::loadForLegacyImport(
+			$this->request->getPost('cloudImportId'),
+			(int)$this->getUser()->getId(),
+			['TMP_FILE'],
+		);
 		if(!$cloudImport)
 		{
 			$this->errorCollection->addOne(new Error('Could not find cloud import', self::ERROR_COULD_NOT_FIND_CLOUD_IMPORT));
@@ -538,10 +543,11 @@ class Controller extends Internals\Controller
 		{
 			$this->sendJsonErrorResponse();
 		}
-		$cloudImport = CloudImport\Entry::load(array(
-			'ID' => $this->request->getPost('cloudImportId'),
-			'USER_ID' => $this->getUser()->getId(),
-		), array('TMP_FILE'));
+		$cloudImport = CloudImport\Entry::loadForLegacyImport(
+			$this->request->getPost('cloudImportId'),
+			(int)$this->getUser()->getId(),
+			['TMP_FILE'],
+		);
 		if(!$cloudImport)
 		{
 			$this->errorCollection->addOne(new Error('Could not find cloud import', self::ERROR_COULD_NOT_FIND_CLOUD_IMPORT));
@@ -979,29 +985,59 @@ class Controller extends Internals\Controller
 
 		if (!$documentHandler->queryAccessToken()->hasAccessToken() || $documentHandler->isRequiredAuthorization())
 		{
-			$this->sendNeedAuth($documentHandler->getUrlForAuthorizeInTokenService('opener'));
+			$this->sendNeedAuth($this->getGooglePickerAuthorizationUrl($documentHandler));
+		}
+
+		if ($documentHandler instanceof GoogleHandler)
+		{
+			$compatible = (new GooglePickerTokenValidator())->validate(
+				(string)$documentHandler->getAccessToken(),
+				(string)$documentHandler->getClientId(),
+			);
+			if ($compatible === null)
+			{
+				$this->errorCollection[] = new Error(
+					Loc::getMessage('DISK_UF_CONTROLLER_ERROR_COULD_NOT_WORK_WITH_TOKEN_SERVICE_B24', [
+						'#NAME#' => $documentHandler::getName(),
+					]),
+					self::ERROR_COULD_NOT_WORK_WITH_TOKEN_SERVICE,
+				);
+				$this->sendJsonErrorResponse();
+			}
+			if ($compatible === false)
+			{
+				$this->sendNeedAuth($this->getGooglePickerAuthorizationUrl($documentHandler));
+			}
 		}
 
 		if (!$documentHandler->listFolder('/', '') && $documentHandler->isRequiredAuthorization())
 		{
-			$this->sendNeedAuth($documentHandler->getUrlForAuthorizeInTokenService('opener'));
+			$this->sendNeedAuth($this->getGooglePickerAuthorizationUrl($documentHandler));
 		}
 
 		$this->sendJsonSuccessResponse([
 		   'clientId' => $documentHandler->getClientId(),
 		   'apiKey' => $documentHandler->getApiKey(),
 		   'appId' => $documentHandler->getAppId(),
-		   'accessToken' => $documentHandler->queryAccessToken()->getAccessToken(),
+		   'accessToken' => $documentHandler->getAccessToken(),
 	   ]);
+	}
+
+	private function getGooglePickerAuthorizationUrl(DocumentHandler $handler): string
+	{
+		if ($handler instanceof GoogleHandler && \CSocServGoogleProxyOAuth::isProxyAuth())
+		{
+			return PickerOAuth::start(
+				(int)$handler->getUserId(), 'GoogleOAuth', $handler, true,
+			);
+		}
+
+		return (string)$handler->getUrlForAuthorizeInTokenService('opener');
 	}
 
 	protected function getGooglePickerConfigurationError(DocumentHandler $documentHandler): ?Error
 	{
-		$isConfigured =
-			trim((string)$documentHandler->getAppId()) !== ''
-			&& trim((string)$documentHandler->getApiKey()) !== ''
-		;
-		if ($isConfigured)
+		if (GooglePickerConfiguration::isComplete($documentHandler))
 		{
 			return null;
 		}
@@ -1434,6 +1470,9 @@ class Controller extends Internals\Controller
 			$fileName = $version->getName();
 			$fileData = $version->getFile();
 		}
+
+		// The viewer asks for a preview by the download address as well: PreviewManager answers it first.
+		(new PasswordProtectedPreviewRequest())->answer($file, $version ?: null);
 
 		$isImage = TypeFile::isImage($fileData['ORIGINAL_NAME']) || TypeFile::isImage($fileName);
 		$isImage = $isImage && !TypeFile::shouldTreatImageAsFile($fileData);

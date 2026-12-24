@@ -4,6 +4,8 @@ namespace Bitrix\Mail\Helper\Mailbox;
 use COption;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Mail\Internals\MailEntityOptionsTable;
+use Bitrix\Mail\Internal\Service\Mailbox\SettingsWriteCoordinator;
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Mail\Helper;
 
@@ -11,6 +13,11 @@ class MailboxSyncManager
 {
 	private $userId;
 	private $mailCheckInterval;
+
+	/** @var array<int, array> Sync state of the mailboxes of a user, read once per hit. */
+	private static array $syncStateCache = [];
+
+	private const RECOVERY_LOGGER_ID = 'mail.MailboxSyncManager';
 
 	const MIN_INTERVAL_BETWEEN_CONNECTION_ATTEMPTS = 300;
 	const MAX_CONNECTION_ATTEMPTS_BEFORE_UNAVAILABLE = 3;
@@ -120,6 +127,122 @@ class MailboxSyncManager
 
 		$transitionResult = (new ProblemMailboxStateService())->setSyncStatus($mailboxId, $isSuccess, $timestamp);
 		$this->sendMailboxGridButtonRefreshIfNeeded($mailboxId, $transitionResult);
+	}
+
+	/**
+	 * Takes the mailbox out of the state of a failed connection after its OAuth authorization was
+	 * renewed and checked over IMAP, once the new UID is committed. Only the connection attempts
+	 * and the problem status go: whether the mail is in sync is for the next pass to say.
+	 *
+	 * Owns the transaction: call only after the settings commit, with no caller transaction.
+	 *
+	 * The mailbox must still belong to the user of this manager and still carry the UID the
+	 * recovery is for; a concurrent change of either leaves the state alone. A failure is told
+	 * by a fixed code, never by the exception, which can carry the credentials of the mailbox.
+	 */
+	public function recoverAfterReauthorization(int $mailboxId, string $oauthUid): bool
+	{
+		$connection = Application::getConnection();
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		$transactionStarted = false;
+		try
+		{
+			$connection->startTransaction();
+			$transactionStarted = true;
+			// Keep exception details out of logs instead of using the coordinator-owned transaction.
+			$locked = (new SettingsWriteCoordinator())->lockWithinTransaction($mailboxId);
+			$mailbox = $locked->isSuccess() ? $locked->getData()['mailbox'] : null;
+			$password = $mailbox ? SettingsWriteCoordinator::decodeStoredField(
+				MailboxTable::class, 'PASSWORD', $mailbox['PASSWORD'],
+			) : null;
+			$meta = $mailbox ? Helper\OAuth::parseMeta((string)$password) : null;
+			if (
+				!$mailbox
+				|| (int)$mailbox['USER_ID'] !== (int)$this->userId
+				|| ($meta['key'] ?? null) !== $oauthUid
+			)
+			{
+				$transactionStarted = false;
+				$connection->rollbackTransaction();
+				$this->logRecoveryFailure($mailboxId, 'reauthorization_state_changed');
+
+				return false;
+			}
+
+			$transitionResult = (new ProblemMailboxStateService())->clearConnectionProblem($mailboxId);
+			if (!$transitionResult['cleared'])
+			{
+				$transactionStarted = false;
+				$connection->rollbackTransaction();
+				$this->logRecoveryFailure($mailboxId, 'reauthorization_state_not_cleared');
+
+				return false;
+			}
+			$connection->commitTransaction();
+			$transactionStarted = false;
+			self::cleanSyncStateCache((int)$this->userId);
+			$this->sendMailboxGridButtonRefreshIfNeeded($mailboxId, $transitionResult);
+
+			return true;
+		}
+		catch (\Throwable)
+		{
+			if ($transactionStarted)
+			{
+				try
+				{
+					$connection->rollbackTransaction();
+				}
+				catch (\Throwable)
+				{
+					$this->logRecoveryFailure($mailboxId, 'reauthorization_recovery_rollback_failed');
+				}
+			}
+			$this->logRecoveryFailure($mailboxId, 'reauthorization_recovery_failed');
+
+			return false;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	/**
+	 * Forgets the sync state read for the mailboxes of the user in this hit.
+	 */
+	public static function cleanSyncStateCache(int $userId): void
+	{
+		unset(self::$syncStateCache[$userId]);
+	}
+
+	private function logRecoveryFailure(int $mailboxId, string $failureKind): void
+	{
+		(new \Bitrix\Main\Diag\LoggerFactory())->createById(self::RECOVERY_LOGGER_ID)?->error(
+			'Mailbox recovery after reauthorization failed. failureKind={failureKind}, mailboxId={mailboxId}',
+			[
+				'failureKind' => $failureKind,
+				'mailboxId' => $mailboxId,
+			],
+		);
+	}
+
+	/**
+	 * The outcome of a pass; a state the mailbox recorded since the pass started is left as it is.
+	 *
+	 * @param int $startedAt When the pass recorded its start ({@see setSyncStartedData()}).
+	 */
+	public function setSyncStatusOfPass(int $mailboxId, bool $isSuccess, int $startedAt, ?int $time = null): void
+	{
+		$timestamp = $this->buildTimeForSyncStatus($time);
+
+		$transitionResult = (new ProblemMailboxStateService())
+			->setSyncStatusOfPass($mailboxId, $isSuccess, $startedAt, $timestamp);
+		if ($transitionResult !== null)
+		{
+			$this->sendMailboxGridButtonRefreshIfNeeded($mailboxId, $transitionResult);
+		}
 	}
 
 	public function registerFailedConnection(int $mailboxId): void
@@ -299,7 +422,7 @@ class MailboxSyncManager
 	 */
 	private function loadMailboxSyncState(int $userId): array
 	{
-		static $cache = [];
+		$cache = &self::$syncStateCache;
 
 		if (isset($cache[$userId]))
 		{

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Grid\AiAgents\Visibility;
 
+use Bitrix\Bizproc\Public\Feature\AiAgent\BiDashboardAgentFlag;
 use Bitrix\Main\Application;
 
 class HiddenAiAgentsRegistry
@@ -13,11 +14,17 @@ class HiddenAiAgentsRegistry
 	 */
 	private function getMap(): array
 	{
-		return [
+		$map = [
 			'bitrix_ai_day_planner'  => AiAgentVisibility::hiddenEverywhere(),
 			'bitrix_booking_ai_call' => AiAgentVisibility::hiddenEverywhere(),
 			'bitrix_crm_call_assessment' => AiAgentVisibility::hiddenEverywhere(),
 		];
+		if (!BiDashboardAgentFlag::isEnabledForPortal())
+		{
+			$map['bitrix_ai_bi_dashboard'] = AiAgentVisibility::hiddenEverywhere();
+		}
+
+		return $map;
 	}
 
 	/**

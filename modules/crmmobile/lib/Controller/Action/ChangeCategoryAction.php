@@ -11,7 +11,7 @@ class ChangeCategoryAction extends Action
 {
 	use PublicErrorsTrait;
 
-	public function run(array $ids, string $entityType, int $categoryId)
+	public function run(array $ids, string $entityType, int $categoryId): ?array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -25,6 +25,8 @@ class ChangeCategoryAction extends Action
 			$errors = $this->markErrorsAsPublic($result->getErrors());
 			$this->addErrors($errors);
 		}
+
+		return null;
 	}
 
 	private function change(array $ids, string $entityType, int $categoryId): Result

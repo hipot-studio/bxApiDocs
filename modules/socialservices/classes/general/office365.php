@@ -42,7 +42,7 @@ class CSocServOffice365OAuth extends CSocServAuth
 			array("office365_appid", GetMessage("socserv_office365_client_id"), "", Array("text", 40)),
 			array("office365_appsecret", GetMessage("socserv_office365_client_secret"), "", Array("text", 40)),
 			array("office365_tenant", GetMessage("socserv_office365_tenant"), "", Array("text", 40)),
-			array("note"=>GetMessage("socserv_office365_form_note", array(
+			array("note"=>GetMessage("socserv_office365_form_note_MSGVER_1", array(
 				'#URL#'	=>	$this->getEntityOAuth()->getRedirectUri(),
 				'#MAIL_URL#'	=> (string)(new Uri('/bitrix/tools/mail_oauth.php'))->toAbsolute()))),
 		);

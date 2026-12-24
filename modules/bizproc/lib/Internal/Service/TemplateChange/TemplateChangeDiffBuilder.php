@@ -4,12 +4,18 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TemplateChange;
 
+use Bitrix\Bizproc\Activity\Dto\NodePorts;
+use Bitrix\Bizproc\Activity\ExpressionLabelDictionaryBuilder;
 use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeEntry;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeElementType;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeKind;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeOperation;
 use Bitrix\Bizproc\Internal\AI\Agent\Generator\AgentConfig\ComplexActivityRules;
 use Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider;
+use Bitrix\Bizproc\Internal\Service\DocumentField\FieldValueFormatter;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
+use Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes;
+use Bitrix\Main\Localization\Loc;
 
 final class TemplateChangeDiffBuilder
 {
@@ -17,9 +23,16 @@ final class TemplateChangeDiffBuilder
 
 	private const DOCUMENT_TYPE_FIELDS = ['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'];
 
-	private const RULES_DERIVED_BLOCK_KEYS = ['Children', 'ReturnProperties'];
+	private const MARKS = ['updated', 'published', 'unsavedSettings'];
 
-	private const RULES_DERIVED_PROPERTIES = [
+	private const NODE_ELEMENT_KIND = 'node';
+	private const OWN_ELEMENT_KINDS = ['trigger', 'frame', 'pool', 'templateBlock'];
+
+	private const NOT_SETTING_PROPERTIES = ['Title', 'EditorComment', ComplexActivityRules::PROPERTY];
+
+	public const RULES_DERIVED_BLOCK_KEYS = ['Children', 'ReturnProperties'];
+
+	public const RULES_DERIVED_PROPERTIES = [
 		'InputNames',
 		'OutputNames',
 		'Links',
@@ -45,52 +58,150 @@ final class TemplateChangeDiffBuilder
 			'paths' => [['Properties', 'EditorComment']],
 			'valuePath' => null,
 		],
-		[
-			'elementType' => TemplateChangeElementType::Block,
-			'kind' => TemplateChangeKind::Moved,
-			'paths' => [['Node', 'position'], ['Node', 'dimensions']],
-			'valuePath' => null,
-		],
 	];
+
+	private const POSITION_PATH = ['Node', 'position'];
+	private const DIMENSIONS_PATH = ['Node', 'dimensions'];
+	private const DIMENSIONS_KEY = 'dimensions';
 
 	private const NAMED_FIELDS = [
 		'NAME' => TemplateChangeElementType::TemplateName,
 		'DESCRIPTION' => TemplateChangeElementType::TemplateDescription,
 	];
 
-	private const SECTIONS = [
-		'PARAMETERS' => TemplateChangeElementType::Parameter,
-		'VARIABLES' => TemplateChangeElementType::Variable,
-		'CONSTANTS' => TemplateChangeElementType::Constant,
+	private const AUTO_EXECUTE_LABELS = [
+		\CBPDocumentEventType::Create => 'BPCGDOC_AUTO_EXECUTE_CREATE',
+		\CBPDocumentEventType::Edit => 'BPCGDOC_AUTO_EXECUTE_EDIT',
+		\CBPDocumentEventType::Delete => 'BPCGDOC_AUTO_EXECUTE_DELETE',
 	];
 
 	/**
 	 * @param int|null $valueLengthLimit null keeps old and new values whole
+	 * @param array|null $labels labels kept with the snapshot of the next state, see {@see collectLabels()}
+	 * @param array|null $previousLabels labels kept with the snapshot of the previous state; null when both
+	 *     states are told by $labels
 	 * @return TemplateChangeEntry[]
 	 */
 	public static function buildDiff(
 		array $prevState,
 		array $nextState,
-		?int $valueLengthLimit = TemplateChangeEntry::TEXT_LENGTH_LIMIT,
+		?int $valueLengthLimit = TemplateChangeEntry::VALUE_LENGTH_LIMIT,
+		?array $labels = null,
+		?array $previousLabels = null,
 	): array
 	{
 		$documentType = self::readDocumentType($nextState);
 		$descriptors = new ActivitySettingDescriptors($documentType);
+		$documentFields = new DocumentFieldSettings($documentType);
+		$values = new HistoryValueFormatter($documentType, $labels, $previousLabels);
+		$values->prefetchUsersOnDemand([$prevState, $nextState]);
+		$conditions = new ConditionTextFormatter(
+			$documentFields,
+			$values,
+			(new ExpressionLabelDictionaryBuilder())->buildDeferredDictionary(
+				static fn(): array => [
+					$nextState + $prevState,
+					[...self::walkActivities(self::readArray($prevState, 'TEMPLATE')),
+						...self::walkActivities(self::readArray($nextState, 'TEMPLATE'))],
+				],
+			),
+		);
 		[$prevState, $nextState] = (new ActivitySettingsHistoryNormalizer())->normalize(
 			$prevState, $nextState, $descriptors,
 		);
 
-		return [
-			...self::diffNamedFields($prevState, $nextState, $valueLengthLimit),
+		$nextTemplate = self::readArray($nextState, 'TEMPLATE');
+		$processData = (new ProcessDataDiffBuilder($values, $valueLengthLimit))->diff($prevState, $nextState);
+		$settingTitles = new ActivitySettingTitles($documentType, $descriptors);
+		$rules = new RulesDiffBuilder($conditions);
+		$parts = new BlockPartsDiffBuilder($conditions, $values);
+		$connections = new ConnectionDiffBuilder();
+
+		$diffCanvas = static fn(array $prevTemplate, array $nextTemplate): array => [
 			...self::diffBlocks(
-				self::readArray($prevState, 'TEMPLATE'),
-				self::readArray($nextState, 'TEMPLATE'),
-				new ActivitySettingTitles($documentType, $descriptors),
-				new DocumentFieldSettings($documentType),
+				$prevTemplate,
+				$nextTemplate,
+				$settingTitles,
+				$documentFields,
+				$descriptors,
+				$values,
+				$conditions,
+				$rules,
+				$parts,
 				$valueLengthLimit,
 			),
-			...self::diffSections($prevState, $nextState),
+			...$connections->diff($prevTemplate, $nextTemplate),
 		];
+
+		return [
+			...self::diffNamedFields($prevState, $nextState, $valueLengthLimit),
+			...self::diffTemplateLevel($prevState, $nextState, $values),
+			...(new TemplateBlocksDiffBuilder($valueLengthLimit))->diff(
+				$processData->rewrittenPrevTemplate,
+				$nextTemplate,
+				$diffCanvas,
+			),
+			...$processData->entries,
+		];
+	}
+
+	/**
+	 * @return array{users: array<int, string>, options: array<string, string>}
+	 */
+	public static function collectLabels(array $state): array
+	{
+		$documentType = self::readDocumentType($state);
+		$descriptors = new ActivitySettingDescriptors($documentType);
+		$documentFields = new DocumentFieldSettings($documentType);
+		$settingTitles = new ActivitySettingTitles($documentType, $descriptors);
+		$values = new HistoryValueFormatter($documentType);
+		FieldValueFormatter::prefetchUsers($state);
+
+		$template = self::readArray($state, 'TEMPLATE');
+		$blocks = array_values(self::indexBlocksById($template));
+		foreach ($template[0][NodesToTemplate::ELEMENT_PROPERTIES]['TemplateBlocks'] ?? [] as $definition)
+		{
+			if (is_array($definition))
+			{
+				array_push($blocks, ...array_values(self::indexBlocksById([$definition])));
+			}
+		}
+
+		foreach ($blocks as $block)
+		{
+			$hostDocumentType = $documentFields->hostDocumentType($block);
+			$hostValues = $values->forDocumentType($hostDocumentType);
+			foreach (self::readSettingActivities($block) as $prefix => $activity)
+			{
+				$settings = self::readSettings(
+					$activity, $settingTitles, $documentFields, $descriptors, $hostDocumentType, (string)$prefix,
+				);
+				foreach ($settings as $setting)
+				{
+					self::formatSetting($setting, $hostValues);
+				}
+			}
+		}
+
+		foreach (['PARAMETERS', 'VARIABLES', 'CONSTANTS'] as $section)
+		{
+			foreach (self::readArray($state, $section) as $key => $element)
+			{
+				if (is_array($element) && isset($element['Default']))
+				{
+					$values->format(
+						$element['Default'],
+						[
+							'type' => $element['Type'] ?? null,
+							'options' => $element['Options'] ?? null,
+							'field' => ProcessDataDiffBuilder::fieldOf($section, (string)$key),
+						],
+					);
+				}
+			}
+		}
+
+		return $values->getUsedLabels();
 	}
 
 	private static function readDocumentType(array $state): array
@@ -124,11 +235,68 @@ final class TemplateChangeDiffBuilder
 	}
 
 	/**
-	 * The editor rewrites these marks on every save, so a comparison keeping them reports untouched blocks.
+	 * The editor rewrites the marks on every save and the loading converter the fields of the node and the shape
+	 * of its ports, so a comparison keeping them reports untouched blocks.
 	 */
 	public static function withoutMarks(array $block): array
 	{
-		unset($block['Node']['node']['updated'], $block['Node']['node']['published']);
+		foreach ([...self::MARKS, ...TemplateToNodes::SERVER_NODE_FIELDS] as $field)
+		{
+			unset($block['Node']['node'][$field]);
+		}
+		if (($block['Node']['node'] ?? null) === [])
+		{
+			unset($block['Node']['node']);
+		}
+
+		$ports = $block['Node']['ports'] ?? null;
+		if (is_array($ports))
+		{
+			$block['Node']['ports'] = NodePorts::fromArray($ports)->toArray();
+		}
+
+		return $block;
+	}
+
+	/**
+	 * @return array{0: array, 1: array}
+	 */
+	private static function withoutRulesNoise(array $prevBlock, array $nextBlock): array
+	{
+		$prevBlock = self::withoutRulesServiceData($prevBlock);
+		$nextBlock = self::withoutRulesServiceData($nextBlock);
+
+		$prevRules = self::readRules($prevBlock);
+		$nextRules = self::readRules($nextBlock);
+		if (is_array($prevRules) && is_array($nextRules))
+		{
+			[$prevRules, $nextRules] = RulesHistoryNormalizer::withoutSharedEmptyValues($prevRules, $nextRules);
+			$prevBlock[NodesToTemplate::ELEMENT_PROPERTIES][ComplexActivityRules::PROPERTY] = $prevRules;
+			$nextBlock[NodesToTemplate::ELEMENT_PROPERTIES][ComplexActivityRules::PROPERTY] = $nextRules;
+		}
+
+		return [$prevBlock, $nextBlock];
+	}
+
+	/**
+	 * Whatever the rules are rebuilt into is left out even when the rules are equal: data written by the canvas
+	 * before the rules were converted again is stale, not edited.
+	 */
+	private static function withoutRulesServiceData(array $block): array
+	{
+		$rules = self::readRules($block);
+		if (!is_array($rules))
+		{
+			return $block;
+		}
+
+		$block = self::withoutRulesDerivedData($block);
+		$block = self::withoutPath(
+			$block,
+			[NodesToTemplate::ELEMENT_PROPERTIES, UnifiedPanelDescriptorProvider::NOT_FILLED_PROPERTY],
+		);
+		$block[NodesToTemplate::ELEMENT_PROPERTIES][ComplexActivityRules::PROPERTY]
+			= RulesHistoryNormalizer::normalize($rules);
 
 		return $block;
 	}
@@ -151,18 +319,113 @@ final class TemplateChangeDiffBuilder
 				continue;
 			}
 
+			$isText = $elementType === TemplateChangeElementType::TemplateDescription;
 			$entries[] = new TemplateChangeEntry(
 				$elementType,
 				null,
 				null,
 				TemplateChangeKind::Updated,
-				$prevValue,
-				$nextValue,
+				$isText ? HistoryValueFormatter::plainText($prevValue) : $prevValue,
+				$isText ? HistoryValueFormatter::plainText($nextValue) : $nextValue,
 				valueLengthLimit: $valueLengthLimit,
 			);
 		}
 
 		return $entries;
+	}
+
+	/**
+	 * The settings of the template kept apart from it (TEMPLATE_SETTINGS) are no part of its history, so only
+	 * the fields of the template row and its tracking are compared, and only when both states carry them.
+	 *
+	 * @return TemplateChangeEntry[]
+	 */
+	private static function diffTemplateLevel(array $prevState, array $nextState, HistoryValueFormatter $values): array
+	{
+		$entries = [];
+
+		[$wasActive, $isActive] = self::readBothSides($prevState, $nextState, 'ACTIVE', self::isYes(...));
+		if ($wasActive !== $isActive)
+		{
+			$entries[] = new TemplateChangeEntry(
+				TemplateChangeElementType::TemplateActivation,
+				null,
+				null,
+				$isActive ? TemplateChangeKind::Added : TemplateChangeKind::Removed,
+			);
+		}
+
+		[$prevMode, $nextMode] = self::readBothSides(
+			$prevState,
+			$nextState,
+			'AUTO_EXECUTE',
+			static fn(mixed $mode): int => (int)$mode,
+		);
+		if ($prevMode !== $nextMode)
+		{
+			$entries[] = new TemplateChangeEntry(
+				TemplateChangeElementType::TemplateAutoExecute,
+				null,
+				null,
+				TemplateChangeKind::Updated,
+				self::autoExecuteText($prevMode),
+				self::autoExecuteText($nextMode),
+			);
+		}
+
+		[$wasTracked, $isTracked] = self::readBothSides($prevState, $nextState, 'TRACK_ON', self::isYes(...));
+		if ($wasTracked !== $isTracked)
+		{
+			$entries[] = new TemplateChangeEntry(
+				TemplateChangeElementType::TemplateTracking,
+				null,
+				null,
+				TemplateChangeKind::Updated,
+				$values->format($wasTracked, null)[''] ?? null,
+				$values->format($isTracked, null)[''] ?? null,
+			);
+		}
+
+		return $entries;
+	}
+
+	/**
+	 * @return array{0: mixed, 1: mixed} both values read, or two nulls when a side does not carry the field
+	 */
+	private static function readBothSides(array $prevState, array $nextState, string $field, callable $read): array
+	{
+		if (!array_key_exists($field, $prevState) || !array_key_exists($field, $nextState))
+		{
+			return [null, null];
+		}
+
+		return [$read($prevState[$field]), $read($nextState[$field])];
+	}
+
+	private static function isYes(mixed $value): bool
+	{
+		return $value === 'Y' || $value === true;
+	}
+
+	private static function autoExecuteText(int $mode): string
+	{
+		Loc::loadMessages(dirname(__DIR__, 4) . '/classes/general/document.php');
+
+		if ($mode === \CBPDocumentEventType::None)
+		{
+			return Loc::getMessage('BPCGDOC_AUTO_EXECUTE_NONE') ?? (string)$mode;
+		}
+
+		$labels = [];
+		foreach (self::AUTO_EXECUTE_LABELS as $event => $phrase)
+		{
+			if (($mode & $event) !== 0)
+			{
+				$labels[] = Loc::getMessage($phrase) ?? '';
+			}
+		}
+
+		return implode(', ', array_filter($labels)) ?: (string)$mode;
 	}
 
 	/**
@@ -173,6 +436,11 @@ final class TemplateChangeDiffBuilder
 		array $nextTemplate,
 		ActivitySettingTitles $settingTitles,
 		DocumentFieldSettings $documentFields,
+		ActivitySettingDescriptors $descriptors,
+		HistoryValueFormatter $values,
+		ConditionTextFormatter $conditions,
+		RulesDiffBuilder $rules,
+		BlockPartsDiffBuilder $parts,
 		?int $valueLengthLimit,
 	): array
 	{
@@ -183,44 +451,45 @@ final class TemplateChangeDiffBuilder
 
 		foreach (array_diff_key($nextBlocks, $prevBlocks) as $id => $block)
 		{
-			$entries[] = self::createBlockEntry($id, $block, TemplateChangeKind::Added);
+			$entries[] = self::createBlockEntry($id, $block, TemplateChangeKind::Added)
+				->withElementKind(self::getElementKind($block));
 		}
 
 		foreach (array_diff_key($prevBlocks, $nextBlocks) as $id => $block)
 		{
-			$entries[] = self::createBlockEntry($id, $block, TemplateChangeKind::Removed);
+			$entries[] = self::createBlockEntry($id, $block, TemplateChangeKind::Removed)
+				->withElementKind(self::getElementKind($block));
 		}
-
-		$prevConnections = self::indexConnectionsByBlockId($prevTemplate);
-		$nextConnections = self::indexConnectionsByBlockId($nextTemplate);
 
 		foreach (array_intersect_key($nextBlocks, $prevBlocks) as $id => $nextBlock)
 		{
-			$prevUnmarked = self::withoutMarks($prevBlocks[$id]);
-			$nextUnmarked = self::withoutMarks($nextBlock);
-			if ($prevUnmarked !== $nextUnmarked)
+			[$prevClean, $nextClean] = self::withoutRulesNoise(
+				self::withoutMarks($prevBlocks[$id]),
+				self::withoutMarks($nextBlock),
+			);
+			if ($prevClean === $nextClean)
 			{
-				$entries = [
-					...$entries,
-					...self::diffBlock(
-						(string)$id,
-						$prevUnmarked,
-						$nextUnmarked,
-						$settingTitles,
-						$documentFields,
-						$valueLengthLimit,
-					),
-				];
+				continue;
 			}
 
-			if (($prevConnections[$id] ?? null) !== ($nextConnections[$id] ?? null))
+			$blockEntries = self::diffBlock(
+				(string)$id,
+				$prevClean,
+				$nextClean,
+				$settingTitles,
+				$documentFields,
+				$descriptors,
+				$values,
+				$conditions,
+				$rules,
+				$parts,
+				$valueLengthLimit,
+			);
+
+			$elementKind = self::getElementKind($nextBlock);
+			foreach ($blockEntries as $entry)
 			{
-				$entries[] = new TemplateChangeEntry(
-					TemplateChangeElementType::Connection,
-					(string)$id,
-					self::getBlockTitle($nextBlock),
-					TemplateChangeKind::Updated,
-				);
+				$entries[] = $entry->withElementKind($elementKind);
 			}
 		}
 
@@ -239,6 +508,11 @@ final class TemplateChangeDiffBuilder
 		array $nextBlock,
 		ActivitySettingTitles $settingTitles,
 		DocumentFieldSettings $documentFields,
+		ActivitySettingDescriptors $descriptors,
+		HistoryValueFormatter $values,
+		ConditionTextFormatter $conditions,
+		RulesDiffBuilder $rules,
+		BlockPartsDiffBuilder $parts,
 		?int $valueLengthLimit,
 	): array
 	{
@@ -246,8 +520,19 @@ final class TemplateChangeDiffBuilder
 
 		$entries = self::diffActivation($id, $title, $prevBlock, $nextBlock);
 
-		$prevRest = self::withoutPath($prevBlock, self::ACTIVATION_PATH);
-		$nextRest = self::withoutPath($nextBlock, self::ACTIVATION_PATH);
+		$placement = self::diffPlacement($id, $title, $prevBlock, $nextBlock);
+		if ($placement !== null)
+		{
+			$entries[] = $placement;
+		}
+
+		$prevRest = $prevBlock;
+		$nextRest = $nextBlock;
+		foreach ([self::ACTIVATION_PATH, self::POSITION_PATH, self::DIMENSIONS_PATH] as $path)
+		{
+			$prevRest = self::withoutPath($prevRest, $path);
+			$nextRest = self::withoutPath($nextRest, $path);
+		}
 
 		foreach (self::BLOCK_ASPECTS as $aspect)
 		{
@@ -286,104 +571,82 @@ final class TemplateChangeDiffBuilder
 			return $entries;
 		}
 
-		$settingEntries = self::diffSettings(
-			$id,
-			$title,
-			$prevBlock,
-			$nextBlock,
-			$settingTitles,
-			$documentFields,
-			$valueLengthLimit,
-		);
-		$isRestChanged = self::hasChangeBesideSettings(
-			$prevRest,
-			$nextRest,
-			$settingTitles,
-			$documentFields,
-			$settingEntries,
-		);
+		$rulesPath = [NodesToTemplate::ELEMENT_PROPERTIES, ComplexActivityRules::PROPERTY];
+		$prevRules = self::readPath($prevRest, $rulesPath);
+		$nextRules = self::readPath($nextRest, $rulesPath);
+		$prevDocumentType = $documentFields->hostDocumentType($prevBlock);
+		$nextDocumentType = $documentFields->hostDocumentType($nextBlock);
 
 		return [
 			...$entries,
-			...$settingEntries,
-			...($isRestChanged ? [self::createSettingsEntry($id, $title)] : []),
+			...$rules->diff(
+				$id,
+				$title,
+				$prevRules,
+				$nextRules,
+				$valueLengthLimit,
+				$prevDocumentType,
+				$nextDocumentType,
+			),
+			...$parts->diff(
+				$id,
+				$title,
+				self::withoutPath($prevRest, $rulesPath),
+				self::withoutPath($nextRest, $rulesPath),
+				[...RulesDiffBuilder::outputPortIds($prevRules), ...RulesDiffBuilder::outputPortIds($nextRules)],
+				$valueLengthLimit,
+				$prevDocumentType,
+				$nextDocumentType,
+			),
+			...self::diffSettings(
+				$id,
+				$title,
+				$prevBlock,
+				$nextBlock,
+				$settingTitles,
+				$documentFields,
+				$descriptors,
+				$values,
+				$conditions,
+				$valueLengthLimit,
+			),
 		];
 	}
 
-	/**
-	 * The line about the settings of a block in general stands for what no named line tells: a property the
-	 * activity does not name in its map, or a part of the block outside its properties. It is written beside
-	 * the named lines rather than instead of them, so a save touching both keeps both.
-	 *
-	 * @param TemplateChangeEntry[] $settingEntries named settings this save already tells about
-	 */
-	private static function hasChangeBesideSettings(
-		array $prevRest,
-		array $nextRest,
-		ActivitySettingTitles $settingTitles,
-		DocumentFieldSettings $documentFields,
-		array $settingEntries,
-	): bool
+	private static function diffPlacement(
+		string $id,
+		?string $title,
+		array $prevBlock,
+		array $nextBlock,
+	): ?TemplateChangeEntry
 	{
-		if (!self::isSameHistoryValue(self::readRules($prevRest), self::readRules($nextRest)))
-		{
-			$prevRest = self::withoutRulesDerivedData($prevRest);
-			$nextRest = self::withoutRulesDerivedData($nextRest);
-		}
-
-		$reported = [];
-		foreach ($settingEntries as $entry)
-		{
-			$reported[(string)$entry->settingKey] = true;
-		}
-		$prevRest = self::withoutReportedSettings(
-			$prevRest, $reported, $documentFields, $documentFields->hostDocumentType($prevRest),
+		$isMoved = !self::isSameValue(
+			self::readPath($prevBlock, self::POSITION_PATH),
+			self::readPath($nextBlock, self::POSITION_PATH),
 		);
-		$nextRest = self::withoutReportedSettings(
-			$nextRest, $reported, $documentFields, $documentFields->hostDocumentType($nextRest),
+		$isResized = !self::isSameValue(
+			self::readPath($prevBlock, self::DIMENSIONS_PATH),
+			self::readPath($nextBlock, self::DIMENSIONS_PATH),
 		);
 
-		$prevProperties = self::readArray($prevRest, NodesToTemplate::ELEMENT_PROPERTIES);
-		$nextProperties = self::readArray($nextRest, NodesToTemplate::ELEMENT_PROPERTIES);
-
-		$named = self::namedSettingKeys($prevRest, $nextRest, $settingTitles);
-		foreach ($nextProperties + $prevProperties as $key => $value)
+		if (!$isMoved && !$isResized)
 		{
-			$isChangedBesideNamed
-				= !isset($named[$key])
-				&& !self::isSameHistoryValue($prevProperties[$key] ?? null, $nextProperties[$key] ?? null);
-			if ($isChangedBesideNamed)
+			return null;
+		}
+
+		return new TemplateChangeEntry(
+			TemplateChangeElementType::Block,
+			$id,
+			$title,
+			$isMoved ? TemplateChangeKind::Moved : TemplateChangeKind::Updated,
+			settingKey: $isResized ? self::DIMENSIONS_KEY : null,
+			operation: match (true)
 			{
-				return true;
-			}
-		}
-
-		return !self::isSameHistoryValue(
-			self::withoutPath($prevRest, [NodesToTemplate::ELEMENT_PROPERTIES]),
-			self::withoutPath($nextRest, [NodesToTemplate::ELEMENT_PROPERTIES]),
+				!$isResized => null,
+				$isMoved => TemplateChangeOperation::MovedResized,
+				default => TemplateChangeOperation::Resized,
+			},
 		);
-	}
-
-	/**
-	 * @return array<string, true> property of the block a named line of the journal speaks for
-	 */
-	private static function namedSettingKeys(
-		array $prevRest,
-		array $nextRest,
-		ActivitySettingTitles $settingTitles,
-	): array
-	{
-		$named = [];
-		foreach (self::haveSameOwnSettings($prevRest, $nextRest) ? [] : [$prevRest, $nextRest] as $block)
-		{
-			$type = $block['Type'] ?? null;
-			foreach (is_string($type) ? $settingTitles->get($type) : [] as $key => $settingTitle)
-			{
-				$named[$key] = true;
-			}
-		}
-
-		return $named;
 	}
 
 	private static function readRules(array $activity): mixed
@@ -405,77 +668,6 @@ final class TemplateChangeDiffBuilder
 		return $block;
 	}
 
-	private static function withoutReportedSettings(
-		array $activity,
-		array $reported,
-		DocumentFieldSettings $documentFields,
-		array $documentType,
-		string $prefix = '',
-	): array
-	{
-		$dictionaries = array_flip($documentFields->properties($activity, $documentType));
-		foreach (self::readArray($activity, 'Properties') as $key => $value)
-		{
-			$isReported = isset($reported[$prefix . $key])
-				|| (isset($dictionaries[$key]) && self::hasReportedField($reported, $prefix . $key));
-			if ($isReported)
-			{
-				unset($activity['Properties'][$key]);
-			}
-		}
-
-		$rules = $activity['Properties'][ComplexActivityRules::PROPERTY] ?? null;
-		$index = 0;
-		foreach (ComplexActivityRules::settingExpressionPaths($rules) as $path)
-		{
-			$index++;
-			$activityPath = ['Properties', ComplexActivityRules::PROPERTY, ...$path, 'activityData'];
-			$inner = self::readPath($activity, $activityPath);
-			if (is_array($inner))
-			{
-				$innerPrefix = $prefix . (self::readNullableString($inner, 'Name') ?? (string)$index) . '.';
-				$activity = self::withPath(
-					$activity,
-					$activityPath,
-					self::withoutReportedSettings($inner, $reported, $documentFields, $documentType, $innerPrefix),
-				);
-			}
-		}
-
-		return $activity;
-	}
-
-	private static function hasReportedField(array $reported, string $propertyKey): bool
-	{
-		foreach ($reported as $key => $value)
-		{
-			if (str_starts_with((string)$key, $propertyKey . '.'))
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	private static function withPath(array $source, array $path, array $value): array
-	{
-		$key = array_shift($path);
-		$source[$key] = $path === [] ? $value : self::withPath($source[$key], $path, $value);
-
-		return $source;
-	}
-
-	private static function createSettingsEntry(string $id, ?string $title): TemplateChangeEntry
-	{
-		return new TemplateChangeEntry(
-			TemplateChangeElementType::BlockSettings,
-			$id,
-			$title,
-			TemplateChangeKind::Updated,
-		);
-	}
-
 	/**
 	 * @return TemplateChangeEntry[] one entry per setting the block names, in the order the block stores them
 	 */
@@ -486,6 +678,9 @@ final class TemplateChangeDiffBuilder
 		array $nextBlock,
 		ActivitySettingTitles $settingTitles,
 		DocumentFieldSettings $documentFields,
+		ActivitySettingDescriptors $descriptors,
+		HistoryValueFormatter $values,
+		ConditionTextFormatter $conditions,
 		?int $valueLengthLimit,
 	): array
 	{
@@ -494,7 +689,15 @@ final class TemplateChangeDiffBuilder
 			$nextBlock,
 			$settingTitles,
 			$documentFields,
+			$descriptors,
 		);
+
+		$places = RulesDiffBuilder::settingPlaces(self::readRules($nextBlock))
+			+ RulesDiffBuilder::settingPlaces(self::readRules($prevBlock));
+		$prevDocumentType = $documentFields->hostDocumentType($prevBlock);
+		$nextDocumentType = $documentFields->hostDocumentType($nextBlock);
+		$prevValues = $values->previous()->forDocumentType($prevDocumentType);
+		$nextValues = $values->forDocumentType($nextDocumentType);
 
 		$entries = [];
 		foreach ($nextSettings + $prevSettings as $key => $setting)
@@ -509,32 +712,99 @@ final class TemplateChangeDiffBuilder
 				continue;
 			}
 
+			$prevText = self::formatSetting($prevSettings[$key] ?? null, $prevValues);
+			$nextText = self::formatSetting($nextSettings[$key] ?? null, $nextValues);
+			$settingTitle = $setting['title'];
+			if (ConditionTextFormatter::isCondition($prevValue) || ConditionTextFormatter::isCondition($nextValue))
+			{
+				$prevText = $conditions->previous()->format($prevValue, $prevDocumentType) ?? $prevText;
+				$nextText = $conditions->format($nextValue, $nextDocumentType) ?? $nextText;
+				$ownKey = substr((string)strrchr('.' . $key, '.'), 1);
+				$settingTitle = $settingTitle === $ownKey
+					? RulesDiffBuilder::partTitle(TemplateChangeElementType::Condition)
+					: $settingTitle;
+			}
+
+			$place = $places[strstr((string)$key, '.', true) . '.'] ?? ['label' => null, 'path' => []];
 			$entries[] = new TemplateChangeEntry(
 				TemplateChangeElementType::BlockSetting,
 				$id,
 				$title,
 				TemplateChangeKind::Updated,
-				self::formatValue($prevValue),
-				self::formatValue($nextValue),
-				$setting['title'],
+				$prevText,
+				$nextText,
+				$place['label'] === null
+					? $settingTitle
+					: $place['label'] . RulesDiffBuilder::PLACE_SEPARATOR . $settingTitle,
 				(string)$key,
 				valueLengthLimit: $valueLengthLimit,
+				path: $place['path'],
 			);
 		}
 
 		return $entries;
 	}
 
+	private static function joinLines(array $texts): ?string
+	{
+		return $texts === [] ? null : implode("\n", $texts);
+	}
+
+	/**
+	 * @param array{value: mixed, descriptor: ?array, parts?: array<string, ?array>}|null $setting
+	 */
+	private static function formatSetting(?array $setting, HistoryValueFormatter $values): ?string
+	{
+		if ($setting === null)
+		{
+			return null;
+		}
+
+		if (!isset($setting['parts']))
+		{
+			return self::joinLines($values->format($setting['value'], $setting['descriptor']));
+		}
+
+		$texts = [];
+		foreach ($setting['parts'] as $key => $descriptor)
+		{
+			$text = self::joinLines($values->format($setting['value'][$key] ?? null, $descriptor));
+			if ($text !== null && $text !== '')
+			{
+				$texts[] = $text;
+			}
+		}
+
+		return $texts === [] ? null : implode(' ', $texts);
+	}
+
+	/**
+	 * @return \Generator<array> every activity of the template, the nested ones included
+	 */
+	private static function walkActivities(array $activities): \Generator
+	{
+		foreach ($activities as $activity)
+		{
+			if (is_array($activity))
+			{
+				yield $activity;
+				yield from self::walkActivities(self::readArray($activity, NodesToTemplate::ELEMENT_CHILDREN));
+			}
+		}
+	}
+
 	/**
 	 * The settings of a block: its own, and the ones of every activity its rules run, because a person edits
 	 * those in the same window and calls them settings of the same node.
 	 *
-	 * @return array<string, array{title: string, value: mixed}> setting by a key holding its place in the block
+	 * @return array<string, array{title: string, value: mixed, descriptor: ?array}> setting by a key holding its
+	 *     place in the block
 	 */
 	private static function readSettings(
 		array $activity,
 		ActivitySettingTitles $settingTitles,
 		DocumentFieldSettings $documentFields,
+		ActivitySettingDescriptors $descriptors,
 		array $documentType,
 		string $prefix,
 	): array
@@ -542,18 +812,127 @@ final class TemplateChangeDiffBuilder
 		$type = $activity['Type'] ?? null;
 		$properties = self::readArray($activity, NodesToTemplate::ELEMENT_PROPERTIES);
 		$titles = is_string($type) ? $settingTitles->get($type) : [];
+		$passports = is_string($type) ? $descriptors->get($type) : [];
 		$dictionaries = array_flip($documentFields->properties($activity, $documentType));
 
+		$sharedTitleKeys = self::readSharedTitleKeys($titles, $passports);
+
 		$settings = [];
-		foreach ($titles as $key => $settingTitle)
+		foreach (array_unique([...array_keys($titles), ...array_keys($properties)]) as $key)
 		{
-			if (array_key_exists($key, $properties) && !isset($dictionaries[$key]))
+			$key = (string)$key;
+			$isSetting = array_key_exists($key, $properties)
+				&& !in_array($key, self::NOT_SETTING_PROPERTIES, true)
+				&& !(isset($dictionaries[$key]) && is_array($properties[$key]))
+				&& BlockPartKinds::of($key) === null
+			;
+			if (!$isSetting)
 			{
-				$settings[$prefix . $key] = ['title' => $settingTitle, 'value' => $properties[$key]];
+				continue;
+			}
+
+			$value = $properties[$key];
+			if (!isset($passports[$key]) && self::isFieldsDictionary($value, $passports))
+			{
+				foreach ($value as $field => $fieldValue)
+				{
+					$settings[$prefix . $key . '.' . $field] = [
+						'title' => ($passports[$field] ?? null)?->title ?? (string)$field,
+						'value' => $fieldValue,
+						'descriptor' => self::readPassport($passports, (string)$type, (string)$field),
+					];
+				}
+
+				continue;
+			}
+
+			$title = is_string($type) ? $settingTitles->titleOf($type, $key) : $key;
+			$sharedKey = $sharedTitleKeys[$key] ?? null;
+			if ($sharedKey === null)
+			{
+				$settings[$prefix . $key] = [
+					'title' => $title,
+					'value' => $value,
+					'descriptor' => self::readPassport($passports, (string)$type, $key),
+				];
+
+				continue;
+			}
+
+			$settings[$prefix . $sharedKey] ??= ['title' => $title, 'value' => [], 'descriptor' => null, 'parts' => []];
+			$settings[$prefix . $sharedKey]['value'][$key] = $value;
+			$settings[$prefix . $sharedKey]['parts'][$key] = self::readPassport($passports, (string)$type, $key);
+		}
+
+		$fields = array_map(
+			static fn(array $setting): array => $setting + ['descriptor' => null],
+			$documentFields->read($activity, $prefix, $documentType),
+		);
+
+		return $settings + $fields;
+	}
+
+	/**
+	 * The passport of a setting names its field, so the labels of its options are kept apart from the options of
+	 * other settings sharing their codes.
+	 */
+	private static function readPassport(array $passports, string $activityType, string $key): ?array
+	{
+		$passport = $passports[$key] ?? null;
+
+		return $passport === null
+			? null
+			: ['type' => $passport->type, 'options' => $passport->options, 'field' => $activityType . '.' . $key];
+	}
+
+	/**
+	 * Settings an activity names alike are parts of one value a person sets in one place, as a duration and its
+	 * unit are, so they make one line. A setting shown under the name of another one by its HistoryProperties
+	 * keeps a line of its own.
+	 *
+	 * @param array<string, string> $titles
+	 * @return array<string, string> the key of the first of the settings by the key of each of them
+	 */
+	private static function readSharedTitleKeys(array $titles, array $passports): array
+	{
+		$aliases = [];
+		foreach ($passports as $key => $passport)
+		{
+			$linkedKeys = $passport->historyProperties;
+			if (is_array($linkedKeys))
+			{
+				$aliases += array_fill_keys([(string)$key, ...array_filter($linkedKeys, 'is_string')], true);
 			}
 		}
 
-		return $settings + $documentFields->read($activity, $prefix, $documentType);
+		$keysByTitle = [];
+		foreach (array_diff_key($titles, $aliases) as $key => $title)
+		{
+			$keysByTitle[$title][] = (string)$key;
+		}
+
+		$sharedKeys = [];
+		foreach ($keysByTitle as $keys)
+		{
+			if (count($keys) > 1)
+			{
+				$sharedKeys += array_fill_keys($keys, $keys[0]);
+			}
+		}
+
+		return $sharedKeys;
+	}
+
+	/**
+	 * A set of fields kept under one property and named by the passports of the activity, the way the fields
+	 * of a task are.
+	 */
+	public static function isFieldsDictionary(mixed $value, array $passports): bool
+	{
+		return is_array($value)
+			&& $value !== []
+			&& !array_is_list($value)
+			&& array_intersect_key($value, $passports) !== [];
 	}
 
 	private static function readChangedSettings(
@@ -561,6 +940,7 @@ final class TemplateChangeDiffBuilder
 		array $next,
 		ActivitySettingTitles $settingTitles,
 		DocumentFieldSettings $documentFields,
+		ActivitySettingDescriptors $descriptors,
 	): array
 	{
 		$previousActivities = self::readSettingActivities($previous);
@@ -571,6 +951,11 @@ final class TemplateChangeDiffBuilder
 		$nextSettings = [];
 		foreach ($nextActivities + $previousActivities as $prefix => $activity)
 		{
+			$isOneSided = !isset($previousActivities[$prefix], $nextActivities[$prefix]);
+			if ($prefix !== '' && $isOneSided)
+			{
+				continue;
+			}
 			$previousActivity = $previousActivities[$prefix] ?? [];
 			$nextActivity = $nextActivities[$prefix] ?? [];
 			if (self::haveSameOwnSettings($previousActivity, $nextActivity))
@@ -578,10 +963,10 @@ final class TemplateChangeDiffBuilder
 				continue;
 			}
 			$previousSettings += self::readSettings(
-				$previousActivity, $settingTitles, $documentFields, $previousDocumentType, $prefix,
+				$previousActivity, $settingTitles, $documentFields, $descriptors, $previousDocumentType, $prefix,
 			);
 			$nextSettings += self::readSettings(
-				$nextActivity, $settingTitles, $documentFields, $nextDocumentType, $prefix,
+				$nextActivity, $settingTitles, $documentFields, $descriptors, $nextDocumentType, $prefix,
 			);
 		}
 
@@ -607,38 +992,30 @@ final class TemplateChangeDiffBuilder
 			}
 		}
 
+		if (!is_array($rules))
+		{
+			foreach (self::readArray($activity, NodesToTemplate::ELEMENT_CHILDREN) as $child)
+			{
+				$name = is_array($child) ? self::readNullableString($child, 'Name') : null;
+				if ($name !== null)
+				{
+					$activities[$prefix . $name . '.'] = $child;
+				}
+			}
+		}
+
 		return $activities;
 	}
 
 	public static function haveSameOwnSettings(array $previous, array $next): bool
 	{
-		$serviceKeys = array_flip(['Title', 'EditorComment', ComplexActivityRules::PROPERTY]);
+		$serviceKeys = array_flip(self::NOT_SETTING_PROPERTIES);
 
 		return ($previous['Type'] ?? null) === ($next['Type'] ?? null)
 			&& self::isSameValue(
 				array_diff_key(self::readArray($previous, 'Properties'), $serviceKeys),
 				array_diff_key(self::readArray($next, 'Properties'), $serviceKeys),
 			);
-	}
-
-	/**
-	 * @return string|null null for a value no line of the journal can carry
-	 */
-	private static function formatValue(mixed $value): ?string
-	{
-		if (is_array($value))
-		{
-			$scalars = array_filter($value, 'is_scalar');
-
-			return count($scalars) === count($value) ? self::formatValue(implode(', ', $scalars)) : null;
-		}
-
-		if (is_bool($value) || $value === null)
-		{
-			return null;
-		}
-
-		return is_scalar($value) ? (string)$value : null;
 	}
 
 	/**
@@ -671,103 +1048,12 @@ final class TemplateChangeDiffBuilder
 	}
 
 	/**
-	 * @return string[] order-independent signature of the links of a block, by block id
-	 */
-	private static function indexConnectionsByBlockId(array $template): array
-	{
-		$links = $template[0][NodesToTemplate::ELEMENT_PROPERTIES][NodesToTemplate::PROPERTY_LINKS] ?? [];
-
-		$signatures = [];
-		foreach (is_array($links) ? $links : [] as $link)
-		{
-			$source = is_array($link) ? ($link[0] ?? null) : null;
-			$target = is_array($link) ? ($link[1] ?? null) : null;
-			if (!is_string($source) || !is_string($target))
-			{
-				continue;
-			}
-
-			$signature = $source . '>' . $target;
-
-			foreach ([self::getLinkedBlockId($source), self::getLinkedBlockId($target)] as $blockId)
-			{
-				if ($blockId !== null)
-				{
-					$signatures[$blockId][] = $signature;
-				}
-			}
-		}
-
-		return array_map(
-			static function (array $blockSignatures): string {
-				sort($blockSignatures);
-
-				return implode('|', $blockSignatures);
-			},
-			$signatures,
-		);
-	}
-
-	private static function getLinkedBlockId(string $linkEnd): ?string
-	{
-		$blockId = explode(NodesToTemplate::LINK_DELIMITER, $linkEnd)[0];
-
-		return $blockId === '' ? null : $blockId;
-	}
-
-	/**
-	 * @return TemplateChangeEntry[]
-	 */
-	private static function diffSections(array $prevState, array $nextState): array
-	{
-		$entries = [];
-		foreach (self::SECTIONS as $field => $elementType)
-		{
-			$prevSection = self::readArray($prevState, $field);
-			$nextSection = self::readArray($nextState, $field);
-
-			foreach (array_keys($prevSection + $nextSection) as $key)
-			{
-				$kind = self::getPresenceKind($prevSection, $nextSection, $key);
-				if ($kind === null)
-				{
-					continue;
-				}
-
-				$entries[] = new TemplateChangeEntry(
-					$elementType,
-					(string)$key,
-					self::getPropertyTitle($nextSection[$key] ?? ($prevSection[$key] ?? null), $key),
-					$kind,
-				);
-			}
-		}
-
-		return $entries;
-	}
-
-	private static function getPresenceKind(array $prevSection, array $nextSection, int|string $key): ?TemplateChangeKind
-	{
-		if (!array_key_exists($key, $prevSection))
-		{
-			return TemplateChangeKind::Added;
-		}
-
-		if (!array_key_exists($key, $nextSection))
-		{
-			return TemplateChangeKind::Removed;
-		}
-
-		return self::isSameValue($prevSection[$key], $nextSection[$key]) ? null : TemplateChangeKind::Updated;
-	}
-
-	/**
 	 * A save rewrites the whole template, so the difference asks about values rather than about their
 	 * places: a state read back from the storage and a state coming from the editor carry the same keys
 	 * in whatever order each of them was built, and only an empty value stays interchangeable with
 	 * another empty one. A loose comparison would go further and read '1' as '01' or as true.
 	 */
-	private static function isSameValue(mixed $prevValue, mixed $nextValue): bool
+	public static function isSameValue(mixed $prevValue, mixed $nextValue): bool
 	{
 		if ($prevValue === $nextValue)
 		{
@@ -780,13 +1066,6 @@ final class TemplateChangeDiffBuilder
 		}
 
 		return self::sortKeysDeeply($prevValue) === self::sortKeysDeeply($nextValue);
-	}
-
-	private static function isSameHistoryValue(mixed $prevValue, mixed $nextValue): bool
-	{
-		return self::isSameValue($prevValue, $nextValue)
-			|| (self::isEmptyHistoryValue($prevValue) && self::isEmptyHistoryValue($nextValue))
-		;
 	}
 
 	public static function isEmptyHistoryValue(mixed $value): bool
@@ -884,6 +1163,13 @@ final class TemplateChangeDiffBuilder
 		return $sorted;
 	}
 
+	public static function getElementKind(array $block): string
+	{
+		$type = $block['Node']['type'] ?? null;
+
+		return in_array($type, self::OWN_ELEMENT_KINDS, true) ? $type : self::NODE_ELEMENT_KIND;
+	}
+
 	private static function createBlockEntry(int|string $id, array $block, TemplateChangeKind $kind): TemplateChangeEntry
 	{
 		return new TemplateChangeEntry(
@@ -937,18 +1223,11 @@ final class TemplateChangeDiffBuilder
 		return $source;
 	}
 
-	private static function getBlockTitle(array $block): ?string
+	public static function getBlockTitle(array $block): ?string
 	{
 		$title = $block[NodesToTemplate::ELEMENT_PROPERTIES][NodesToTemplate::PROPERTY_TITLE] ?? null;
 
 		return is_string($title) && !\CBPHelper::isEmptyValue($title) ? $title : null;
-	}
-
-	private static function getPropertyTitle(mixed $property, int|string $key): string
-	{
-		$title = is_array($property) ? ($property['Name'] ?? null) : null;
-
-		return is_string($title) && !\CBPHelper::isEmptyValue($title) ? $title : (string)$key;
 	}
 
 	private static function readArray(array $state, string $field): array

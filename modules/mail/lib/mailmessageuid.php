@@ -2,7 +2,6 @@
 
 namespace Bitrix\Mail;
 
-use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Message\MessageInternalDateHandler;
 use Bitrix\Mail\Helper\MessageEventManager;
 use Bitrix\Mail\Internal\Service\Label\LabelCountersService;
@@ -60,8 +59,14 @@ class MailMessageUidTable extends Entity\DataManager
 	];
 
 	private const REMAINING_MESSAGES_PORTION = 1000;
-	private const ACTIVITY_REFRESH_LIMIT = 500;
+	/**
+	 * Rows a placement mutation refreshes the dates for at once; beyond them the mailbox loses readiness and
+	 * the pass refreshes it. The refresh itself goes in portions of {@see ConversationBackfill::finishPlacementMutation}.
+	 */
+	private const ACTIVITY_REFRESH_LIMIT = 5000;
 	private const UNSIGNED_INT_FIELDS = ['DIR_UIDV', 'MSG_UID'];
+	/** Marks the pair a mutation moves a row to, next to the pair the row is read with. */
+	private const JOINED_ROW = '~JOINED';
 	private const ACTIVITY_FIELDS = [
 		'DIR_MD5',
 		'INTERNALDATE',
@@ -102,7 +107,10 @@ class MailMessageUidTable extends Entity\DataManager
 	{
 		$activityMutation = self::activityFieldsChanged($data)
 			? self::beginActivityMutation(self::withActivityMutationValues(
-				self::selectActivityMutationRows((array)$primary),
+				self::selectActivityMutationRows(
+					self::primaryFilter($primary),
+					!array_key_exists('MESSAGE_ID', $data),
+				),
 				$data,
 			))
 			: null;
@@ -120,10 +128,44 @@ class MailMessageUidTable extends Entity\DataManager
 		}
 	}
 
+	/**
+	 * Links the placement to the letter only while the placement is still free. Two passes may save the
+	 * same letter at once, and the one that comes second must not take the placement over from the first.
+	 *
+	 * @return bool True when this call linked the placement.
+	 */
+	public static function linkMessage(string $id, int $mailboxId, int $messageId): bool
+	{
+		$connection = static::getEntity()->getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$activityMutation = self::beginActivityMutation([['MAILBOX_ID' => $mailboxId, 'MESSAGE_ID' => $messageId]]);
+		$mutationCompleted = false;
+		try
+		{
+			$connection->queryExecute(sprintf(
+				'UPDATE %s SET MESSAGE_ID = %u WHERE ID = \'%s\' AND MAILBOX_ID = %u AND MESSAGE_ID = 0',
+				$sqlHelper->quote(static::getTableName()),
+				$messageId,
+				$sqlHelper->forSql($id),
+				$mailboxId,
+			));
+			// Read before the mutation is finished: the projection runs queries of its own
+			$linked = $connection->getAffectedRowsCount() === 1;
+			$mutationCompleted = true;
+
+			return $linked;
+		}
+		finally
+		{
+			self::finishActivityMutation($activityMutation, $mutationCompleted);
+		}
+	}
+
 	public static function delete($primary)
 	{
 		$activityMutation = self::beginActivityMutation(
-			self::selectActivityMutationRows((array)$primary),
+			self::selectActivityMutationRows(self::primaryFilter($primary), true),
 		);
 		$mutationCompleted = false;
 		try
@@ -156,7 +198,7 @@ class MailMessageUidTable extends Entity\DataManager
 	{
 		$activityMutation = self::activityFieldsChanged($fields)
 			? self::beginActivityMutation(self::withActivityMutationValues(
-				self::selectActivityMutationRows($filter),
+				self::selectActivityMutationRows($filter, !array_key_exists('MESSAGE_ID', $fields)),
 				$fields,
 			))
 			: null;
@@ -227,7 +269,11 @@ class MailMessageUidTable extends Entity\DataManager
 		{
 			return false;
 		}
-		$activityMutation = self::beginActivityMutation($messages);
+		// The rows without a letter change no date, so they are not counted against the limit
+		$activityMutation = self::beginActivityMutation(array_values(array_filter(
+			$messages,
+			static fn(array $message): bool => (int)($message['MESSAGE_ID'] ?? 0) > 0,
+		)));
 		$mutationCompleted = false;
 		try
 		{
@@ -323,6 +369,13 @@ class MailMessageUidTable extends Entity\DataManager
 		foreach ($deletedMessages as $mailboxId => $messageIds)
 		{
 			$countersService->handleMessagesDeleted($mailboxId, $messageIds);
+		}
+
+		$affectedMessages = static::groupDeletedMessageIdsByMailbox($messages, [], $filter);
+		foreach ($affectedMessages as $mailboxId => $messageIds)
+		{
+			$survivorIds = array_values(array_diff($messageIds, $deletedMessages[$mailboxId] ?? []));
+			$countersService->recalculateForMessages($mailboxId, $survivorIds);
 		}
 	}
 
@@ -571,7 +624,7 @@ class MailMessageUidTable extends Entity\DataManager
 		$entity = static::getEntity();
 		$connection = $entity->getConnection();
 		$filter = array_merge($filter , static::getPresetRemoveFilters());
-		$activityMutation = self::beginActivityMutation(self::selectActivityMutationRows($filter));
+		$activityMutation = self::beginActivityMutation(self::selectActivityMutationRows($filter, true));
 		$mutationCompleted = false;
 		try
 		{
@@ -721,12 +774,16 @@ class MailMessageUidTable extends Entity\DataManager
 				$primaryFilter['=' . $primaryField] = $insert[$primaryField];
 			}
 		}
-		$activityMutation = self::activityFieldsChanged($insert + $update)
-			? self::beginActivityMutation(self::withActivityMutationValues(
-				self::selectActivityMutationRows($primaryFilter),
-				$insert + $update,
-			))
-			: null;
+		$activityMutation = null;
+		if (self::activityFieldsChanged($insert + $update))
+		{
+			$storedRows = self::selectActivityMutationRows($primaryFilter);
+			// A row that is there takes the update fields only: the insert ones do not reach it
+			$activityMutation = self::beginActivityMutation(self::withActivityMutationValues(
+				$storedRows,
+				$storedRows === [] ? $insert : $update,
+			));
+		}
 		$mutationCompleted = false;
 		try
 		{
@@ -778,12 +835,38 @@ class MailMessageUidTable extends Entity\DataManager
 		return array_intersect(self::ACTIVITY_FIELDS, array_keys($fields)) !== [];
 	}
 
-	/** @return array<int, array{MAILBOX_ID: int, MESSAGE_ID: int}> */
-	private static function selectActivityMutationRows(array $filter): array
+	/**
+	 * The primary key as a filter that compares it: a key passed as it is would be searched by LIKE over the
+	 * whole mailbox.
+	 */
+	private static function primaryFilter($primary): array
 	{
-		if (!Feature::isMessageConversationGridAvailable() || $filter === [])
+		static::normalizePrimary($primary);
+		static::validatePrimary($primary);
+
+		$filter = [];
+		foreach ($primary as $field => $value)
+		{
+			$filter['=' . $field] = $value;
+		}
+
+		return $filter;
+	}
+
+	/**
+	 * @param bool $downloadedOnly a mutation that keeps the letters of the rows changes no date of the rows
+	 *     without a letter, so they are not read, nor counted against the limit
+	 * @return array<int, array{MAILBOX_ID: int, MESSAGE_ID: int}>
+	 */
+	private static function selectActivityMutationRows(array $filter, bool $downloadedOnly = false): array
+	{
+		if ($filter === [])
 		{
 			return [];
+		}
+		if ($downloadedOnly)
+		{
+			$filter = [$filter, '>MESSAGE_ID' => 0];
 		}
 
 		return static::getList([
@@ -799,24 +882,36 @@ class MailMessageUidTable extends Entity\DataManager
 	 */
 	private static function withActivityMutationValues(array $rows, array $fields): array
 	{
-		if ($rows === [] && isset($fields['MAILBOX_ID'], $fields['MESSAGE_ID']))
+		if ($rows === [])
 		{
-			$rows[] = [];
+			return isset($fields['MAILBOX_ID'], $fields['MESSAGE_ID'])
+				? [['MAILBOX_ID' => $fields['MAILBOX_ID'], 'MESSAGE_ID' => $fields['MESSAGE_ID']]]
+				: [];
 		}
 
-		foreach ($rows as &$row)
+		$movedRows = [];
+		foreach ($rows as $row)
 		{
+			$movedRow = $row;
 			foreach (['MAILBOX_ID', 'MESSAGE_ID'] as $field)
 			{
 				if (array_key_exists($field, $fields))
 				{
-					$row[$field] = $fields[$field];
+					$movedRow[$field] = $fields[$field];
 				}
 			}
+			if (
+				(int)$movedRow['MAILBOX_ID'] !== (int)$row['MAILBOX_ID']
+				|| (int)$movedRow['MESSAGE_ID'] !== (int)$row['MESSAGE_ID']
+			)
+			{
+				// The conversation the row leaves loses a date and the one it joins gets one: both are refreshed
+				$movedRow[self::JOINED_ROW] = true;
+				$movedRows[] = $movedRow;
+			}
 		}
-		unset($row);
 
-		return $rows;
+		return array_merge($rows, $movedRows);
 	}
 
 	/**
@@ -826,7 +921,7 @@ class MailMessageUidTable extends Entity\DataManager
 	 */
 	private static function beginActivityMutation(array $rows): ?array
 	{
-		if (!Feature::isMessageConversationGridAvailable() || $rows === [])
+		if ($rows === [])
 		{
 			return null;
 		}
@@ -857,7 +952,10 @@ class MailMessageUidTable extends Entity\DataManager
 			'backfill' => $backfill,
 			'claims' => $claims,
 			'messages' => array_map('array_values', $messages),
-			'complete' => count($rows) <= self::ACTIVITY_REFRESH_LIMIT,
+			'complete' => count(array_filter(
+				$rows,
+				static fn(array $row): bool => empty($row[self::JOINED_ROW]),
+			)) <= self::ACTIVITY_REFRESH_LIMIT,
 		];
 	}
 

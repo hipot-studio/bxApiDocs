@@ -16,11 +16,18 @@ Loader::includeModule('catalog');
 
 final class Wizard
 {
-	public static function buildProductModel(ProductFromWizard $product, ?int $documentId = null, ?string $documentType = null): DocumentProductRecord
+	/**
+	 * @param BaseSku|null $variation the variation of the product when the caller has already read it,
+	 *                                so that it is not read a second time
+	 */
+	public static function buildProductModel(ProductFromWizard $product, ?int $documentId = null, ?string $documentType = null, ?BaseSku $variation = null): DocumentProductRecord
 	{
 		$document = Document::load($documentId, $documentType);
 		$currency = $product->documentCurrency ?? $document->currency;
-		$sku = self::loadProduct((int)$product->id);
+		$sku = $variation && (int)$variation->getId() === (int)$product->id
+			? $variation
+			: self::loadProduct((int)$product->id)
+		;
 
 		$record = DocumentProductRecord::make([
 			'id' => 'unsaved_' . $product->wizardUniqid,

@@ -15,6 +15,20 @@ class Context
 {
 	private const FEATURE_CODE_PATTERN = '/^[A-Za-z0-9_-]{1,64}$/D';
 
+	/** Contexts whose jobs only the server puts into the queue, by module. */
+	private const SERVER_CONTEXTS = [
+		'bizproc' => ['ai_activity'],
+		'im' => [
+			'copilot_chat',
+			'copilot_chat_summary',
+			'chat_file_transcribe',
+			'chat_task_creation_from_multiple_messages',
+			'chat_task_creation_from_single_message',
+			'chat_task_creation_from_transcription',
+			'chat_task_duplicate_check',
+		],
+	];
+
 	private mixed $contextParams = null;
 	private ?Language $contextLanguage = null;
 	private array $eventGetMessagesNextStep = [];
@@ -34,6 +48,15 @@ class Context
 		private ResponseFormat $responseFormat = ResponseFormat::DEFAULT,
 	)
 	{
+	}
+
+	/**
+	 * Whether jobs of the context are made only by the server: clients may not create them,
+	 * and their results reach nobody outside the scenario of the server.
+	 */
+	public static function isReservedForServer(string $moduleId, string $contextId): bool
+	{
+		return in_array($contextId, self::SERVER_CONTEXTS[$moduleId] ?? [], true);
 	}
 
 	public static function getFake(): self

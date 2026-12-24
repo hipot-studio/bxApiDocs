@@ -6,6 +6,7 @@ use Bitrix\Calendar\Core\Event\Tools\Dictionary;
 use Bitrix\Calendar\Sharing\Link\EventLink;
 use Bitrix\Calendar\Sharing\Link\EventLinkMapper;
 use Bitrix\Main\Loader;
+use Bitrix\Calendar\Internal\Integration\Call\ConferenceGateway;
 
 class SharingConference
 {
@@ -140,11 +141,26 @@ class SharingConference
 			return null;
 		}
 
-		$conference = \Bitrix\Call\Conference::add([
+		$contextUserId = null;
+		$authorId = $attendeesId[0];
+		if (ConferenceGateway::isSyncEnabled())
+		{
+			// The booking link supplies the employee principal; the visitor never owns the scheduled room.
+			$authorId = (int)$this->eventLink->getOwnerId();
+			if ($authorId <= 0)
+			{
+				return null;
+			}
+			$attendeesId[] = $authorId;
+			$attendeesId = array_values(array_unique($attendeesId));
+			$contextUserId = $authorId;
+		}
+
+		$conference = ConferenceGateway::create([
 			'USERS' => $attendeesId,
 			'TITLE' => $event['NAME'],
-			'AUTHOR_ID' => $attendeesId[0],
-		]);
+			'AUTHOR_ID' => $authorId,
+		], $contextUserId);
 
 		if ($conference->getErrors())
 		{
@@ -189,12 +205,14 @@ class SharingConference
 
 	/**
 	 * @param $conferenceId
-	 * @return string
+	 * @return string|null
 	 */
-	private function getConferenceUrl($conferenceId): string
+	private function getConferenceUrl($conferenceId): ?string
 	{
-		$serverPath = \CCalendar::GetServerPath();
-
-		return $serverPath . '/' . self::CONFERENCE_PATH . $conferenceId;
+		return ConferenceGateway::getLink(
+			(string)$conferenceId,
+			(int)$this->eventLink->getOwnerId(),
+			\CCalendar::GetServerPath() . '/' . self::CONFERENCE_PATH . $conferenceId,
+		);
 	}
 }

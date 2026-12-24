@@ -12,7 +12,7 @@ use Bitrix\StaffTrack\Feature;
 
 final class CheckInAvailableByRegionFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (!Feature::isGeoFeaturesAvailableByRegion())
 		{

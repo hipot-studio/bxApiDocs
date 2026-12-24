@@ -2,9 +2,11 @@
 namespace Bitrix\BIConnector\Internal\Cache;
 
 /**
- * Output-buffer sink that streams every chunk through untouched while capturing a copy
- * for the cache, up to a byte cap. Past the cap the copy is dropped and streaming continues,
- * so a large export keeps peak memory bounded by the cap instead of the full response.
+ * Collects a copy of the streamed response body for the cache, up to a byte cap. Past the cap the copy
+ * is dropped while the caller keeps streaming, so a large export keeps peak memory bounded by the cap
+ * instead of the full response. It is fed explicitly by the printer rather than installed as an output
+ * buffer handler: a handler would turn any fatal error raised while it runs into
+ * "Cannot use output buffering in output buffering display handlers" and hide the original error.
  */
 final class BodyCapture
 {
@@ -15,7 +17,7 @@ final class BodyCapture
 	{
 	}
 
-	public function sink(string $chunk): string
+	public function append(string $chunk): void
 	{
 		if ($this->capturing)
 		{
@@ -29,8 +31,6 @@ final class BodyCapture
 				$this->body .= $chunk;
 			}
 		}
-
-		return $chunk;
 	}
 
 	public function isComplete(): bool

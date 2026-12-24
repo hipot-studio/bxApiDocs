@@ -19,14 +19,14 @@ class ShiftModel implements AccessibleShift
 			return self::createNew();
 		}
 
-		if (!isset(static::$cache[$itemId]))
+		if (!isset(self::$cache[$itemId]))
 		{
 			$model = self::createNew();
 			$model->setId($itemId);
-			static::$cache[$itemId] = $model;
+			self::$cache[$itemId] = $model;
 		}
 
-		return static::$cache[$itemId];
+		return self::$cache[$itemId];
 	}
 
 	public static function createNew(): self

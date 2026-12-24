@@ -39,6 +39,12 @@ class MethodDefered implements iMethod
 	 */
 	public function apply()
 	{
+		if ($this->letter->getState()->isWaiting() && !$this->letter->isTrigger())
+		{
+			$this->letter->getState()->ready();
+			return;
+		}
+
 		$this->letter->set('REITERATE', 'N');
 		$this->letter->set('AUTO_SEND_TIME', null);
 		$this->letter->save();

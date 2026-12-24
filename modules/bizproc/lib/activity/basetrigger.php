@@ -7,7 +7,7 @@ namespace Bitrix\Bizproc\Activity;
 use Bitrix\Bizproc\Activity\Enum\Joiner;
 use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
 use Bitrix\Bizproc\Activity\Trigger\TriggerRule;
-use Bitrix\Bizproc\Internal\Config\LastValues;
+use Bitrix\Bizproc\Internal\Config\FieldsFrameworkFeature;
 use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
 use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
 use Bitrix\Bizproc\Internal\Service\LastValues\CaptureService;
@@ -60,6 +60,11 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 
 		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
 		$map = static::getPropertiesMap($documentType, $currentValues);
+		$dependentSettingsErrors = [];
+		if (FieldsFrameworkFeature::isEnabled())
+		{
+			$currentValues = static::applyDependentSettings($map, $currentValues, $dependentSettingsErrors);
+		}
 
 		foreach ($map as $id => $property)
 		{
@@ -73,6 +78,8 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 
 			if (!empty($errors))
 			{
+				array_push($errors, ...$dependentSettingsErrors);
+
 				return false;
 			}
 
@@ -80,7 +87,7 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 		}
 
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
-		$errors = static::validateProperties($properties, $user);
+		$errors = [...static::validateProperties($properties, $user), ...$dependentSettingsErrors];
 		if ($errors)
 		{
 			return false;
@@ -333,8 +340,7 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 
 	private function canCaptureLastValues(): bool
 	{
-		return (new LastValues())->isEarlyCaptureEnabled()
-			&& $this->getLastValuesContext() !== null
+		return $this->getLastValuesContext() !== null
 			&& $this->getTestRunContext() === null
 			&& $this->isActivated() && !$this->skippedByEngine
 			&& $this->workflow !== null && !$this->workflow->isDebug() && !$this->workflow->isAbandoned()

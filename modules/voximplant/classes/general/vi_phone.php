@@ -67,7 +67,7 @@ class CVoxImplantPhone
 			return false;
 		}
 
-		if (mb_substr($number, 0, 2) == '+8')
+		if (mb_substr($number, 0, 2) === '+8')
 		{
 			$number = '008'.mb_substr($number, 2);
 		}

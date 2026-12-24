@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Internal\Service\MessageList;
 
 use Bitrix\Mail\Helper\MailboxDirectoryHelper;
+use Bitrix\Mail\Internals\UserLabelTable;
 use Bitrix\Main\UI\Filter\Options;
 
 /**
- * Reads the screen filter out of the saved settings under its filter id. The client sends no filter
- * of its own, so every page of the list narrows by the same state.
+ * Reads the screen filter from the saved options or from criteria already normalized by the caller.
  */
 class FilterStateReader
 {
@@ -33,17 +33,30 @@ class FilterStateReader
 	{
 		$filterData = $this->applyFavoritesSection($this->readMessageFilter($context, $dirsHelper), $context);
 
+		$labelId = is_scalar($filterData['LABEL_ID'] ?? null) ? (int)$filterData['LABEL_ID'] : 0;
+		$label = $context->labelsEnabled && $labelId > 0
+			? UserLabelTable::getRow([
+				'select' => ['ID'],
+				'filter' => [
+					'=ID' => $labelId,
+					'=USER_ID' => $context->userId,
+					'@MAILBOX_ID' => array_merge([0], $context->getMailboxIdsForFilter()),
+				],
+			])
+			: null
+		;
+		$sanitizedFilterData = self::sanitizeLabelFilter(
+			$filterData,
+			$label ? [(int)$label['ID']] : [],
+			$context->labelsEnabled && !$context->isAllMailMode ? $dirsHelper : null,
+		);
+		$labelFilterDropped = $context->labelsEnabled && self::isLabelFilterDropped($filterData, $sanitizedFilterData);
+		$filterData = $sanitizedFilterData;
+
 		$currentDir = isset($filterData['DIR']) && is_scalar($filterData['DIR'])
 			? (string)$filterData['DIR']
 			: ''
 		;
-
-		// Options::getFilter() returns stored fields as is, so a value saved while its feature was
-		// on would still reach MessageFilter.
-		if (!$context->labelsEnabled)
-		{
-			unset($filterData['LABEL_ID']);
-		}
 
 		// the section spans every folder of the mailboxes, so the folder set of the mode gives way to it
 		if ($context->isAllMailMode && !$context->isFavoritesSection())
@@ -51,20 +64,66 @@ class FilterStateReader
 			$filterData = $this->applyAllMailMode($filterData, $context);
 		}
 
-		return new FilterState($filterData, $currentDir, $this->isNarrowed($filterData));
+		return new FilterState(
+			$filterData,
+			$currentDir,
+			$this->isNarrowed($filterData, $context),
+			$labelFilterDropped,
+		);
+	}
+
+	public static function isLabelFilterDropped(array $before, array $after): bool
+	{
+		return !empty($before['LABEL_ID']) && !array_key_exists('LABEL_ID', $after);
+	}
+
+	/** @param int[] $labelIds Labels available to the reader in the current mailbox scope. */
+	public static function sanitizeLabelFilter(
+		array $filterData,
+		array $labelIds,
+		?MailboxDirectoryHelper $dirsHelper = null,
+	): array
+	{
+		$value = $filterData['LABEL_ID'] ?? '';
+		if ($value === '' || $value === null)
+		{
+			return $filterData;
+		}
+
+		$labelId = is_scalar($value) ? (int)$value : 0;
+		if ($labelId > 0 && in_array($labelId, $labelIds, true))
+		{
+			return $filterData;
+		}
+
+		unset($filterData['LABEL_ID']);
+		$dir = $filterData['DIR'] ?? '';
+		if ($dirsHelper !== null && (!is_scalar($dir) || (string)$dir === ''))
+		{
+			$filterData['DIR'] = (string)$dirsHelper->getDefaultDirPath(true);
+			$filterData['FILTER_APPLIED'] = 'Y';
+		}
+
+		return $filterData;
 	}
 
 	/**
 	 * Whether anything besides the folder the reader stands in narrows the list. Read on every page
 	 * rather than rendered once by the screen: applying a filter and dropping it both reload the list
 	 * without reloading the screen, and a flag taken at the moment of mounting would keep saying what
-	 * was true then.
+	 * was true then. The favorites section is entered with no folder, so a folder in it was picked by
+	 * the reader.
 	 */
-	private function isNarrowed(array $filterData): bool
+	private function isNarrowed(array $filterData, ScreenContext $context): bool
 	{
+		$structuralFields = $context->isFavoritesSection()
+			? array_diff(self::STRUCTURAL_FIELDS, ['DIR'])
+			: self::STRUCTURAL_FIELDS
+		;
+
 		foreach ($filterData as $field => $value)
 		{
-			if (in_array($field, self::STRUCTURAL_FIELDS, true))
+			if (in_array($field, $structuralFields, true))
 			{
 				continue;
 			}
@@ -97,10 +156,8 @@ class FilterStateReader
 	}
 
 	/**
-	 * A screen that has already read the filter passes the result instead of reading it again. The
-	 * controller has no such state and reads here, with the presets the screen declares - Options
-	 * resolves the pinned preset out of the declaration, and an empty one leaves the inbox page
-	 * without a folder.
+	 * A rendered screen or a controller reading a tab's snapshot may already have the criteria.
+	 * Otherwise Options resolves the pinned preset out of the screen's declaration.
 	 */
 	private function readMessageFilter(ScreenContext $context, MailboxDirectoryHelper $dirsHelper): array
 	{
@@ -140,8 +197,15 @@ class FilterStateReader
 			return $filterData;
 		}
 
-		// the section spans the whole mailbox, so the folder and the label give way to it
-		unset($filterData['DIR'], $filterData['LABEL_ID']);
+		// a label is a section of its own, so it gives way to this one
+		unset($filterData['LABEL_ID']);
+
+		// the folder picked in the filter narrows the section; the all mail screen has no such field, so a
+		// folder there is a leftover of the saved settings
+		if ($context->isAllMailMode)
+		{
+			unset($filterData['DIR']);
+		}
 
 		$filterData['IS_FAVORITE'] = 'Y';
 		// no preset carries the section, so MessageFilter has to be told the filter is applied

@@ -8,7 +8,6 @@ namespace Bitrix\StaffTrack\Dictionary;
  */
 enum OfficeGeoRadius: int
 {
-	case METERS_30 = 30;
 	case METERS_50 = 50;
 	case METERS_100 = 100;
 	case METERS_300 = 300;

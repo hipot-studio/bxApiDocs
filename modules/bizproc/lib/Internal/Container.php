@@ -41,6 +41,7 @@ use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\WorkflowTemplateReposito
 use Bitrix\Bizproc\Internal\Service\Debugger\DebugServiceInterface;
 use Bitrix\Bizproc\Internal\Service\Debugger\DebugSessionService;
 use Bitrix\Bizproc\Internal\Service\Trigger\SectionService;
+use Bitrix\Bizproc\Internal\Service\User\Iterator\UserIteratorSourceRegistry;
 use Bitrix\Bizproc\Internal\Service\Storage\StorageLimitsService;
 use Bitrix\Bizproc\Public\Command\WorkflowState\ClearStuckWorkflowCommand\ClearStuckWorkflowCommandHandler;
 use Bitrix\Bizproc\Internal\Service\StorageField\StorageFieldValidatorService;
@@ -286,5 +287,17 @@ class Container
 	public static function getAgentAccessRequestRepository(): ?AgentAccessRequestRepositoryInterface
 	{
 		return self::getService('bizproc.ai_agent.access.request.repository');
+	}
+
+	public static function getUserIteratorSourceRegistry(): UserIteratorSourceRegistry
+	{
+		$name = 'bizproc.user.iterator.source.registry';
+		$locator = ServiceLocator::getInstance();
+		if (!$locator->has($name))
+		{
+			$locator->addInstance($name, new UserIteratorSourceRegistry());
+		}
+
+		return $locator->get($name);
 	}
 }

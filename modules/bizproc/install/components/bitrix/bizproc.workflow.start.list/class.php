@@ -17,6 +17,7 @@ use Bitrix\Bizproc\Internal\Service\StartList\StartListOrderService;
 use Bitrix\Bizproc\Internal\Service\StartStat\PopularityReader;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartAccessService;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateAvailabilityService;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateMetadataService;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\StartListCategoryCondition;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
 use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
@@ -51,6 +52,12 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 
 	private ?ManualStartAccessService $manualStartAccess = null;
 	private ?ManualStartTemplateAvailabilityService $manualStartAvailability = null;
+	private ?ManualStartTemplateMetadataService $manualStartMetadata = null;
+
+	private function getManualStartMetadata(): ManualStartTemplateMetadataService
+	{
+		return $this->manualStartMetadata ??= (new ManualStartTemplateMetadataService())->forListOperation();
+	}
 
 	public function __construct($component = null)
 	{
@@ -423,28 +430,37 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 			return;
 		}
 
-		$resultCollection = $this->buildTemplateQuery($documents)->fetchCollection();
+		try
+		{
+			$resultCollection = $this->buildTemplateQuery($documents)->fetchCollection();
 
-		$sectionService = Container::getSectionService();
-		$templateIds = $resultCollection->getIdList();
-		$templateSectionsMap = $sectionService->getTemplateSectionsMap($templateIds);
-		$templateTriggerSectionsMap = $sectionService->getTemplateTriggerSectionsMap($templateIds);
+			$sectionService = Container::getSectionService();
+			$templateIds = $resultCollection->getIdList();
+			$templateSectionsMap = $sectionService->getTemplateSectionsMap($templateIds, $this->getCurrentUserId(), ManualStartSurface::TriggerButton->value, $this->getManualStartMetadata());
+			$templateTriggerSectionsMap = $sectionService->getTemplateTriggerSectionsMap($templateIds, $this->getCurrentUserId(), ManualStartSurface::TriggerButton->value, $this->getManualStartMetadata());
 
-		$allowedMatches = $this->filterStartableMatches(
-			$resultCollection,
-			$this->buildTemplateDocumentMatches(
+			$allowedMatches = $this->filterStartableMatches(
 				$resultCollection,
-				$documents,
-				$templateSectionsMap,
-				$templateTriggerSectionsMap,
-			),
-		);
+				$this->buildTemplateDocumentMatches(
+					$resultCollection,
+					$documents,
+					$templateSectionsMap,
+					$templateTriggerSectionsMap,
+				),
+			);
 
-		$this->arResult['gridData'] = $this->buildGridRows(
-			$this->orderTemplates($resultCollection, $allowedMatches),
-			$allowedMatches,
-			$this->buildDocumentsByTypeKey($documents),
-		);
+			$this->arResult['gridData'] = $this->buildGridRows(
+				$this->orderTemplates($resultCollection, $allowedMatches),
+				$allowedMatches,
+				$this->buildDocumentsByTypeKey($documents),
+			);
+		}
+		finally
+		{
+			$this->manualStartMetadata = null;
+			$this->manualStartAvailability = null;
+			$this->manualStartAccess = null;
+		}
 	}
 
 	/**
@@ -520,7 +536,7 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 		$availability = $this->getManualStartAvailability();
 		foreach ($documents as $document)
 		{
-			$availability->getAvailableTemplateIds(array_fill_keys($nodeTemplateIds, $document['documentType']));
+			$availability->getAvailableTemplateIds(array_fill_keys($nodeTemplateIds, $document['documentType']), $this->getCurrentUserId(), ManualStartSurface::TriggerButton->value);
 		}
 	}
 
@@ -653,7 +669,9 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 
 	private function getManualStartAvailability(): ManualStartTemplateAvailabilityService
 	{
-		return $this->manualStartAvailability ??= new ManualStartTemplateAvailabilityService();
+		return $this->manualStartAvailability ??= new ManualStartTemplateAvailabilityService(
+			$this->getCurrentUserId(), ManualStartSurface::TriggerButton->value, $this->getManualStartMetadata(),
+		);
 	}
 
 	/**
@@ -818,6 +836,10 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 
 	private function buildTemplateQuery(array $documents): \Bitrix\Main\ORM\Query\Query
 	{
+		// A new query starts a new list operation, including on a reused component instance.
+		$this->manualStartMetadata = (new ManualStartTemplateMetadataService())->forListOperation();
+		$this->manualStartAvailability = null;
+		$this->manualStartAccess = null;
 		$canUseCategoryPreset = $this->canUseCategoryPreset($documents);
 		$filterData = $this->getFilterData($canUseCategoryPreset);
 
@@ -1062,16 +1084,60 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 			->where($conditionTree)
 		;
 
-		if ($categoryId === null || (($filterData['fields']['SYSTEM_PRESET'] ?? '') !== self::SHOW_IN_STARTER))
+		if ($categoryId !== null && (($filterData['fields']['SYSTEM_PRESET'] ?? '') === self::SHOW_IN_STARTER))
+		{
+			$documentFilter = \Bitrix\Main\ORM\Query\Query::filter()
+				->where($documentFilter)->where($this->buildCategoryFilter($categoryId));
+		}
+
+		// Suppress common-derived eligibility for an effective pilot even when its target document changed.
+		$sectionService = Container::getSectionService();
+		$repository = new \Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository();
+		$metadataService = $this->getManualStartMetadata();
+		$overrides = $metadataService->getOverrides(
+			$repository->findOverrideCandidateTemplateIds($documentType, $document['templateSection']),
+			$this->getCurrentUserId(), ManualStartSurface::TriggerButton->value,
+		);
+		if (!$overrides)
 		{
 			return $documentFilter;
 		}
 
-		return \Bitrix\Main\ORM\Query\Query::filter()
-			->logic('and')
-			->where($documentFilter)
-			->where($this->buildCategoryFilter($categoryId))
-		;
+		$matchingIds = [];
+		$manualSections = $sectionService->getTemplateSectionsMap(
+			array_keys($overrides), $this->getCurrentUserId(), ManualStartSurface::TriggerButton->value, $this->getManualStartMetadata(),
+		);
+		foreach ($overrides as $templateId => $metadata)
+		{
+			$matches = $this->matchesEffectiveManualStartDocument($metadata, $document);
+			foreach ($manualSections[$templateId] ?? [] as $section)
+			{
+				if ($section['SECTION_ID'] === $document['templateSection']
+					&& ($section['PATH'] === null || $section['PATH'] === '' || (string)$categoryId === $section['PATH']))
+				{
+					$matches = true;
+				}
+			}
+			if ($matches)
+			{
+				$matchingIds[] = $templateId;
+			}
+		}
+		$pilotFilter = \Bitrix\Main\ORM\Query\Query::filter()
+			->whereIn('ID', $matchingIds ?: [0])->where('TYPE', WorkflowTemplateType::Nodes->value)
+			->where('ACTIVE', 'Y')->where('IS_SYSTEM', 'N')
+			->where('AUTO_EXECUTE', '<', CBPDocumentEventType::Automation);
+		$this->applyNameFilter($pilotFilter, $filterData);
+		// Like a common trigger-section match, an effective trigger section supplies its own category.
+		// Category display settings belong to the ordinary document-tuple branch above.
+
+
+		return \Bitrix\Main\ORM\Query\Query::filter()->logic('or')
+			->where(\Bitrix\Main\ORM\Query\Query::filter()
+				->where($documentFilter)->where(\Bitrix\Main\ORM\Query\Query::filter()->logic('or')
+					->whereNot('TYPE', WorkflowTemplateType::Nodes->value)
+					->whereNotIn('ID', array_keys($overrides))))
+			->where($pilotFilter);
 	}
 
 	private function addToolbar(): void
@@ -1495,6 +1561,22 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 		];
 	}
 
+	private function matchesEffectiveManualStartDocument(array $metadata, array $document): bool
+	{
+		$service = $this->getManualStartMetadata();
+		if ($service->matches($metadata, $document['documentType'], null,
+			$document['templateSection'], $document['categoryId'] === null ? null : (string)$document['categoryId']))
+		{
+			return true;
+		}
+
+		// Only sectionless eligible triggers may match the tuple without a section/category constraint.
+		$metadata['triggers'] = array_values(array_filter($metadata['triggers'],
+			static fn(array $trigger): bool => $trigger['sections'] === []));
+
+		return $service->matches($metadata, $document['documentType']);
+	}
+
 	private function resolveTemplateDocumentMatch(
 		array $document,
 		\Bitrix\Bizproc\Workflow\Template\Tpl $template,
@@ -1512,11 +1594,25 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 			);
 		}
 
+		$overrides = $this->getManualStartMetadata()
+			->getOverrides([(int)$template->getId()], $this->getCurrentUserId(), ManualStartSurface::TriggerButton->value);
+		$hasEffectiveMetadata = $isNodeTemplate && isset($overrides[(int)$template->getId()]);
 		$triggerType = $this->findTriggerTypeByTemplateSection(
 			$templateTriggerSections,
 			$document['templateSection'],
 			$document['categoryId'],
+			$hasEffectiveMetadata,
 		);
+		if ($hasEffectiveMetadata)
+		{
+			$hasEffectiveTupleMatch = $this->matchesEffectiveManualStartDocument(
+				$overrides[(int)$template->getId()], $document,
+			);
+
+			return $hasEffectiveTupleMatch || $triggerType !== null || $this->hasTemplateSectionMatch($templateSections, $document['templateSection'])
+				? ['triggerType' => $triggerType] : null;
+		}
+
 		$hasDocumentTypeMatch = $template->getDocumentComplexType() === $document['documentType'];
 
 		if ($isNodeTemplate && !$hasDocumentTypeMatch)
@@ -1611,6 +1707,7 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 	): array
 	{
 		$availability = $this->getManualStartAvailability();
+		$actorId = $this->getCurrentUserId();
 
 		return array_values(array_filter(
 			$templateTriggerSections,
@@ -1618,6 +1715,8 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 				$templateId,
 				$documentType,
 				(string)($triggerSection['TRIGGER_TYPE'] ?? ''),
+				$actorId,
+				ManualStartSurface::TriggerButton->value,
 			),
 		));
 	}
@@ -1626,14 +1725,18 @@ class BizprocWorkflowStartList extends CBitrixComponent implements Errorable, Co
 		array $templateTriggerSections,
 		string $templateSection,
 		int|string|null $categoryId = null,
+		bool $hasEffectiveMetadata = false,
 	): ?string
 	{
 		foreach ($templateTriggerSections as $templateTriggerSection)
 		{
-			if (
-				($templateTriggerSection['SECTION_ID'] ?? null) === $templateSection
-				&& ($categoryId === null || (string)$categoryId === (string)($templateTriggerSection['SECTION_PATH'] ?? ''))
-			)
+			$matches = $hasEffectiveMetadata
+				? $this->getManualStartMetadata()->matchesSection(
+					$templateTriggerSection, $templateSection, $categoryId === null ? null : (string)$categoryId,
+				)
+				: ($templateTriggerSection['SECTION_ID'] ?? null) === $templateSection
+					&& ($categoryId === null || (string)$categoryId === (string)($templateTriggerSection['SECTION_PATH'] ?? ''));
+			if ($matches)
 			{
 				return $templateTriggerSection['TRIGGER_TYPE'] ?? null;
 			}

@@ -278,9 +278,23 @@ final class ScheduledMessageDraftGateway
 		$sourceContext = (array)($scheduledMessage['SOURCE_CONTEXT'] ?? []);
 		$draftId = (int)($sourceContext['draftId'] ?? 0);
 		$draftRevision = (int)($sourceContext['draftRevision'] ?? 0);
-		if ((int)($sourceContext['version'] ?? 0) !== 1 || $draftId <= 0 || $draftRevision <= 0)
+		$version = (int)($sourceContext['version'] ?? 0);
+		if (!in_array($version, [1, 2], true) || $draftId <= 0 || $draftRevision <= 0)
 		{
 			return ['new', null];
+		}
+
+		if ($version === 2)
+		{
+			$mode = $sourceContext['mode'] ?? null;
+			$parentMessageId = $sourceContext['parentMessageId'] ?? null;
+			if (!in_array($mode, ['new', 'reply', 'forward'], true)
+				|| ($parentMessageId !== null && (!is_int($parentMessageId) || $parentMessageId <= 0)))
+			{
+				return ['new', null];
+			}
+
+			return [$mode, $parentMessageId];
 		}
 
 		$row = DraftTable::query()

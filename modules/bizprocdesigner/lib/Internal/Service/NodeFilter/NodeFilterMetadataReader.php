@@ -7,7 +7,6 @@ namespace Bitrix\BizprocDesigner\Internal\Service\NodeFilter;
 use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterMetadataProvider;
 use Bitrix\Bizproc\Public\Activity\Registry\NodeFilterSourceRegistry;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 
 /**
  * Metadata the filter form of a node is built from: the object types the filter activity offers, with the
@@ -21,6 +20,11 @@ final class NodeFilterMetadataReader
 	 *     filterFieldsMap: array,
 	 *     documentTypeMap: array,
 	 *     entityTypeBadges: array,
+	 *     contextSelector?: array{
+	 *         label: string,
+	 *         entity: array{id: string, options?: array, dynamicLoad?: bool, dynamicSearch?: bool},
+	 *         selected: string,
+	 *     },
 	 * }|null Null when the activity is not found or provides no filter metadata.
 	 */
 	public function read(
@@ -29,6 +33,7 @@ final class NodeFilterMetadataReader
 		bool $onlyDynamicEntities,
 		bool $includeRelatedEntityTypes,
 		?string $contextActivityType,
+		string $contextKey = '',
 	): ?array
 	{
 		if (!Container::instance()->getActivitySearcherService()->includeActivityFile($filterActivityType))
@@ -48,9 +53,10 @@ final class NodeFilterMetadataReader
 			$onlyDynamicEntities,
 			$includeRelatedEntityTypes,
 			$contextActivityType,
+			$contextKey,
 		);
 
-		return self::withExternalSources(
+		$response = self::withExternalSources(
 			[
 				'entityTypeOptions' => $metadata['entityTypeOptions'] ?? [],
 				'filterFieldsMap' => $metadata['filterFieldsMap'] ?? [],
@@ -61,6 +67,14 @@ final class NodeFilterMetadataReader
 			],
 			$documentType,
 		);
+
+		$contextSelector = self::normalizeContextSelector($metadata['contextSelector'] ?? null);
+		if ($contextSelector !== null)
+		{
+			$response['contextSelector'] = $contextSelector;
+		}
+
+		return $response;
 	}
 
 	/**
@@ -72,6 +86,7 @@ final class NodeFilterMetadataReader
 		array $nodeDocumentType,
 		string $nodeType,
 		array $filterSettings,
+		string $contextKey = '',
 	): ?array
 	{
 		$metadata = $this->read(
@@ -80,6 +95,7 @@ final class NodeFilterMetadataReader
 			onlyDynamicEntities: false,
 			includeRelatedEntityTypes: true,
 			contextActivityType: $nodeType,
+			contextKey: $contextKey,
 		);
 		if ($metadata === null)
 		{
@@ -99,11 +115,6 @@ final class NodeFilterMetadataReader
 	 */
 	private static function withExternalSources(array $response, array $documentType): array
 	{
-		if (!Feature::instance()->areNodeFilterExternalSourcesAvailable())
-		{
-			return $response;
-		}
-
 		$registry = self::findNodeFilterSourceRegistry();
 		if ($registry === null)
 		{
@@ -146,15 +157,56 @@ final class NodeFilterMetadataReader
 		return Container::instance()->getNodeFilterSourceRegistry();
 	}
 
+	private static function normalizeContextSelector(mixed $contextSelector): ?array
+	{
+		if (!is_array($contextSelector))
+		{
+			return null;
+		}
+
+		$label = $contextSelector['label'] ?? null;
+		$entity = $contextSelector['entity'] ?? null;
+		if (!is_string($label) || trim($label) === '' || !is_array($entity))
+		{
+			return null;
+		}
+
+		$entityId = $entity['id'] ?? null;
+		if (!is_string($entityId) || trim($entityId) === '')
+		{
+			return null;
+		}
+
+		$selected = $contextSelector['selected'] ?? null;
+
+		return [
+			'label' => $label,
+			'entity' => $entity,
+			'selected' => is_string($selected) ? $selected : '',
+		];
+	}
+
 	private static function requestNodeFilterMetadata(
 		string $className,
 		array $documentType,
 		bool $onlyDynamicEntities,
 		bool $includeRelatedEntityTypes,
 		?string $contextActivityType,
+		string $contextKey = '',
 	): array
 	{
 		$parametersCount = (new \ReflectionMethod($className, 'getNodeFilterMetadata'))->getNumberOfParameters();
+		if ($parametersCount >= 5)
+		{
+			return $className::getNodeFilterMetadata(
+				$documentType,
+				$onlyDynamicEntities,
+				$includeRelatedEntityTypes,
+				$contextActivityType,
+				$contextKey,
+			);
+		}
+
 		if ($parametersCount >= 4)
 		{
 			return $className::getNodeFilterMetadata(

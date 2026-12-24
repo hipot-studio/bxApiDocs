@@ -81,6 +81,12 @@ final class Authorization extends ActionFilter\Base
 				{
 					throw new UnexpectedValueException("Invalid malformed value for {{$keyName}}");
 				}
+
+				// The action binder prefers POST over GET, so the GET check alone does not cover the bound argument.
+				if ($this->findBoundValue($keyName) !== $params[$keyName])
+				{
+					throw new UnexpectedValueException("Invalid bound value for {{$keyName}}");
+				}
 			}
 
 		}
@@ -100,6 +106,40 @@ final class Authorization extends ActionFilter\Base
 			$context?->getResponse()->setStatus('400 Bad Request');
 
 			return new EventResult(EventResult::ERROR, null, null, $this);
+		}
+
+		return null;
+	}
+
+	/**
+	 * Returns the value the action binder will take for the key: first source containing it wins.
+	 */
+	private function findBoundValue(string $keyName): mixed
+	{
+		$controller = $this->getAction()->getController();
+		$sources = $controller->getSourceParametersList();
+		if ($sources === null)
+		{
+			$request = $controller->getRequest();
+			$sources = [$request->getPostList(), $request->getQueryList()];
+		}
+
+		foreach ($sources as $source)
+		{
+			if (isset($source[$keyName]))
+			{
+				return $source[$keyName];
+			}
+
+			if ($source instanceof \ArrayAccess && $source->offsetExists($keyName))
+			{
+				return $source[$keyName];
+			}
+
+			if (\is_array($source) && \array_key_exists($keyName, $source))
+			{
+				return $source[$keyName];
+			}
 		}
 
 		return null;

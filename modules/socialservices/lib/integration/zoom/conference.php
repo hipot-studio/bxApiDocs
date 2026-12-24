@@ -3,7 +3,9 @@
 
 namespace Bitrix\SocialServices\Integration\Zoom;
 
+use Bitrix\Main\Context;
 use Bitrix\Main\Error;
+use Bitrix\Main\HttpRequest;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
@@ -15,6 +17,7 @@ class Conference
 	public const MEETING_SCHEDULED_TYPE = 2;
 	public const ACTIVITY_ENTITY_TYPE = 'activity';
 	public const ZOOM_AUDIO_ONLY = 'audio_only';
+	private const LEGACY_JOIN_GRACE_PERIOD_SECONDS = 7 * 86400;
 
 	public static function isAvailable(): bool
 	{
@@ -147,9 +150,14 @@ class Conference
 
 	public static function getInfo($conferenceId): Result
 	{
-		$result = new Result();
+		$joinInfo = self::getJoinInfoForCurrentRequest((int)$conferenceId);
+		if (!$joinInfo->isSuccess())
+		{
+			return $joinInfo;
+		}
 
-		$conferenceRecord = ZoomMeetingTable::getRowByExternalId($conferenceId);
+		$result = new Result();
+		$conferenceRecord = ZoomMeetingTable::getRowById($joinInfo->getData()['ID']);
 		if (!empty($conferenceRecord))
 		{
 			$result->setData($conferenceRecord);
@@ -162,7 +170,138 @@ class Conference
 		return $result;
 	}
 
+	private static function getJoinInfoForCurrentRequest(int $conferenceId): Result
+	{
+		$request = Context::getCurrent()?->getRequest();
+
+		return self::getJoinInfo(
+			$conferenceId,
+			$request instanceof HttpRequest ? $request->getQuery('linkCode') : null,
+			$request instanceof HttpRequest ? $request->getQuery('joinToken') : null,
+		);
+	}
+
+	public static function getJoinInfo(int $conferenceId, mixed $linkCode, mixed $token): Result
+	{
+		$result = new Result();
+		$failure = new Error('Conference is not available');
+
+		$isLinkCodeEmpty = $linkCode === null || $linkCode === '';
+		$isTokenEmpty = $token === null || $token === '';
+
+		if (!$isLinkCodeEmpty && !$isTokenEmpty)
+		{
+			$meeting = self::findMeetingByLinkCode($conferenceId, $linkCode, $token);
+		}
+		elseif ($isLinkCodeEmpty && $isTokenEmpty)
+		{
+			$meeting = self::findLegacyMeeting($conferenceId);
+		}
+		else
+		{
+			$meeting = null;
+		}
+
+		if ($meeting === null)
+		{
+			return $result->addError($failure);
+		}
+
+		$conferenceUrlRow = ZoomMeetingTable::getRow([
+			'select' => ['CONFERENCE_URL'],
+			'filter' => ['=ID' => $meeting['ID']],
+		]);
+		if (!is_array($conferenceUrlRow))
+		{
+			return $result->addError($failure);
+		}
+
+		return $result->setData([
+			'ID' => $meeting['ID'],
+			'ENTITY_ID' => $meeting['ENTITY_ID'],
+			'JOINED' => $meeting['JOINED'],
+			'CONFERENCE_URL' => $conferenceUrlRow['CONFERENCE_URL'],
+		]);
+	}
+
+	private static function findMeetingByLinkCode(int $conferenceId, mixed $linkCode, mixed $token): ?array
+	{
+		if (!(new JoinToken())->isValid($conferenceId, $linkCode, $token))
+		{
+			return null;
+		}
+
+		$meetings = ZoomMeetingTable::getList([
+			'select' => ['ID', 'SHORT_LINK', 'ENTITY_ID', 'JOINED'],
+			'filter' => ['=CONFERENCE_EXTERNAL_ID' => $conferenceId],
+		]);
+		while ($meeting = $meetings->fetch())
+		{
+			if (JoinLink::extractCode($meeting['SHORT_LINK']) === $linkCode)
+			{
+				return $meeting;
+			}
+		}
+
+		return null;
+	}
+
+	private static function findLegacyMeeting(int $conferenceId): ?array
+	{
+		$meeting = ZoomMeetingTable::getRow([
+			'select' => [
+				'ID',
+				'SHORT_LINK',
+				'CONFERENCE_CREATED',
+				'CONFERENCE_STARTED',
+				'CONFERENCE_ENDED',
+				'DURATION',
+				'ENTITY_ID',
+				'JOINED',
+			],
+			'filter' => ['=CONFERENCE_EXTERNAL_ID' => $conferenceId],
+		]);
+		if (
+			!is_array($meeting)
+			|| $meeting['CONFERENCE_ENDED'] !== null
+			|| self::isLegacyJoinWindowExpired($meeting)
+			|| !JoinLink::isLegacyShortLink($meeting['SHORT_LINK'])
+		)
+		{
+			return null;
+		}
+
+		return $meeting;
+	}
+
+	private static function isLegacyJoinWindowExpired(array $meeting): bool
+	{
+		$startedAt = $meeting['CONFERENCE_STARTED'] ?? $meeting['CONFERENCE_CREATED'];
+		if (!$startedAt instanceof DateTime)
+		{
+			return true;
+		}
+
+		$joinDeadline = $startedAt->getTimestamp()
+			+ (int)$meeting['DURATION'] * 60
+			+ self::LEGACY_JOIN_GRACE_PERIOD_SECONDS
+		;
+
+		return time() > $joinDeadline;
+	}
+
 	public static function setJoin(int $conferenceId): Result
+	{
+		$joinInfo = self::getJoinInfoForCurrentRequest($conferenceId);
+		if (!$joinInfo->isSuccess())
+		{
+			return $joinInfo;
+		}
+
+		return self::setJoinById($conferenceId, (int)$joinInfo->getData()['ID']);
+	}
+
+	public static function setJoinById(int $conferenceId, int $meetingId): Result
 	{
 		$result = new Result();
 
@@ -172,6 +311,7 @@ class Conference
 
 		$getListResult = ZoomMeetingTable::getList([
 			'filter' => [
+				'=ID' => $meetingId,
 				'=CONFERENCE_EXTERNAL_ID' => $conferenceId,
 				'!=JOINED' => 'Y',
 			],
@@ -236,10 +376,9 @@ class Conference
 			return $result->addError(new Error('Module socialservices is not installed.'));
 		}
 
-		$conferenceInfo = self::getInfo($conferenceData['id']);
-		if ($conferenceInfo->isSuccess())
+		$conference = ZoomMeetingTable::getRowByExternalId($conferenceData['id']);
+		if ($conference)
 		{
-			$conference = $conferenceInfo->getData();
 			$params = [
 				'ENTITY_TYPE_ID' => self::ACTIVITY_ENTITY_TYPE,
 				'ENTITY_ID' => $activityId,

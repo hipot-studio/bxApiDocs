@@ -35,7 +35,9 @@ class ValidationIssueDto extends Dto
 	/** Untyped keys on purpose: which dictionaries a problem carries depends on the failure it names. */
 	#[Description(
 		'Server-side dictionaries explaining the problem: allowedKeys, requiredKeys, allowedOutputs,'
-		. ' constraint, maxBytes, actualBytes, recommendedSelect. Null when the problem carries none.'
+		. ' suggestedReference, actionNamePaths, suggestedField, constraint, maxBytes, actualBytes,'
+		. ' recommendedSelect, allowedValues (valid identifiers to use instead, e.g. area or object of a sub-action).'
+		. ' Null when the problem carries none.'
 	)]
 	public ?array $details;
 }

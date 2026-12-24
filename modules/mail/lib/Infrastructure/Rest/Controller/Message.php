@@ -8,6 +8,7 @@ use Bitrix\Mail\Helper\Dto\Message\SearchMessagesDto;
 use Bitrix\Mail\Helper\Message\MessageActions;
 use Bitrix\Mail\Infrastructure\Rest\Dto\MessageDto;
 use Bitrix\Mail\Infrastructure\Rest\RequestParams;
+use Bitrix\Mail\Infrastructure\Rest\Response\RemoveCrmActivityResponse;
 use Bitrix\Mail\Helper\Message\MessageSearch;
 use Bitrix\Mail\Helper\RecipientHelper;
 use Bitrix\Mail\Helper\Message\MailboxMigrationActionException;
@@ -407,13 +408,15 @@ class Message extends RestController
 	/**
 	 * Endpoint: mail.message.removeCrmActivity
 	 *
-	 * Removes a CRM activity binding from a mail message.
+	 * Removes a CRM activity binding from a mail message. Only the activities the user may delete are
+	 * deleted; the others stay, and so does the binding of the message to them.
 	 *
 	 * @restMethod mail.message.removeCrmActivity
 	 * Request params:
 	 * - int messageId*  Message identifier
 	 *
-	 * @return DeleteResponse {result: true} on success
+	 * @return DeleteResponse {result: true, deletedCount: int, totalCount: int, complete: bool} on success;
+	 *                        complete is false while activities of others are left in CRM
 	 */
 	public function removeCrmActivityAction(): DeleteResponse
 	{
@@ -435,7 +438,13 @@ class Message extends RestController
 			throw new RequestValidationException($result->getErrors());
 		}
 
-		return new DeleteResponse(true);
+		$data = $result->getData();
+
+		return new RemoveCrmActivityResponse(
+			deletedCount: (int)($data['deletedCount'] ?? 0),
+			totalCount: (int)($data['totalCount'] ?? 0),
+			complete: ($data['complete'] ?? true) === true,
+		);
 	}
 
 	/**

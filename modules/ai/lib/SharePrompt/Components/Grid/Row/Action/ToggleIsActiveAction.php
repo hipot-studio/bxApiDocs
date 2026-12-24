@@ -42,8 +42,8 @@ class ToggleIsActiveAction extends BaseGridAction
 
 		$this->fillEvent($requestDTO->needActivate, $requestDTO->shareType);
 
-		$updateResult = $this->getService()->changeActivatePrompt(
-			$requestDTO->promptId,
+		$updateResult = $this->getService()->changeActivityOfAuthorPrompts(
+			[$requestDTO->promptId],
 			$requestDTO->needActivate,
 			$requestDTO->userId
 		);
@@ -86,8 +86,13 @@ class ToggleIsActiveAction extends BaseGridAction
 		return Container::init()->getItem(ChangeActivityRequest::class);
 	}
 
-	public function getControl(array $rawFields): array
+	public function getControl(array $rawFields): ?array
 	{
+		if (!$this->isPromptEditable($rawFields))
+		{
+			return null;
+		}
+
 		$this->default = true;
 		$promptCode = $rawFields['ID'];
 

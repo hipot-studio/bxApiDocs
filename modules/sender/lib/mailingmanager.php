@@ -13,11 +13,14 @@ use Bitrix\Main\Event;
 use Bitrix\Main\EventResult;
 use Bitrix\Main\Type;
 use Bitrix\Sender\Dispatch\MethodSchedule;
+use Bitrix\Sender\Dispatch\ScheduleClock;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Internals\Model;
 
 class MailingManager
 {
+	private const MAX_SCHEDULED_START_ATTEMPTS = 3;
+
 	/* @var Exception $error */
 	protected static $error = null;
 
@@ -84,32 +87,88 @@ class MailingManager
 		return true;
 	}
 	/**
-	 * Send letter.
+	 * Send letter from the per-letter agent or the sender cron loop.
 	 *
 	 * @param integer $letterId Letter ID.
+	 * @param int|null $scheduledAt Timestamp carried by a scheduled agent.
+	 * @param int $rejectedStarts Number of rejected transitions for that schedule.
 	 *
 	 * @return string
 	 * @throws \Bitrix\Main\ArgumentException
 	 * @throws \Bitrix\Main\ObjectPropertyException
 	 * @throws \Bitrix\Main\SystemException
 	 */
-	public static function chainSend($letterId)
+	public static function chainSend($letterId, ?int $scheduledAt = null, int $rejectedStarts = 0)
 	{
 		static::$error = null;
 
 		$letter = Model\LetterTable::getRowById($letterId);
+		if (
+			$scheduledAt !== null
+			&& (
+				($letter['AUTO_SEND_TIME'] ?? null)?->getTimestamp() !== $scheduledAt
+				|| (
+					$letter['STATUS'] === Model\LetterTable::STATUS_SEND
+					&& Runtime\SenderJob::hasSendingAgent((int)$letterId)
+				)
+			)
+		)
+		{
+			return '';
+		}
 		if($letter && $letter['STATUS'] === Model\LetterTable::STATUS_PLAN)
 		{
+			$sendTime = $letter['AUTO_SEND_TIME'];
+			if ($sendTime !== null && $sendTime->getTimestamp() > time())
+			{
+				return '';
+			}
+
+			if ($scheduledAt !== null && $rejectedStarts >= self::MAX_SCHEDULED_START_ATTEMPTS)
+			{
+				return static::finishFailedScheduledStart((int)$letterId, $sendTime)
+					? ''
+					: Runtime\SenderJob::getScheduledAgentName((int)$letterId, $scheduledAt, $rejectedStarts)
+				;
+			}
+
 			$fields = ['STATUS' => Model\LetterTable::STATUS_SEND];
 			if (PostingTable::isNotStarted((int)$letter['POSTING_ID']))
 			{
 				$fields['WAITING_RECIPIENT'] = 'Y';
 			}
 			$updateResult = Model\LetterTable::update($letterId, $fields);
-			if ($updateResult->isSuccess())
+			if (!$updateResult->isSuccess())
 			{
-				$letter = Model\LetterTable::getRowById($letterId);
+				$errorCodes = array_map(
+					static fn(Main\Error $error): string => (string)$error->getCode(),
+					$updateResult->getErrors(),
+				);
+				if ($scheduledAt === null && !Runtime\Env::isSenderJobCron())
+				{
+					// A queued legacy callback can outlive its agent when the plan is replaced.
+					if (Runtime\SenderJob::hasScheduledAgent((int)$letterId))
+					{
+						return '';
+					}
+					if (Runtime\SenderJob::getRunningAgent((int)$letterId) !== null)
+					{
+						$scheduledAt = $sendTime?->getTimestamp();
+					}
+				}
+
+				if ($scheduledAt !== null && ++$rejectedStarts < self::MAX_SCHEDULED_START_ATTEMPTS)
+				{
+					return Runtime\SenderJob::getScheduledAgentName((int)$letterId, $scheduledAt, $rejectedStarts);
+				}
+				if (!static::finishFailedScheduledStart((int)$letterId, $sendTime, $errorCodes) && $scheduledAt !== null)
+				{
+					return Runtime\SenderJob::getScheduledAgentName((int)$letterId, $scheduledAt, $rejectedStarts);
+				}
+				return '';
 			}
+
+			$letter = Model\LetterTable::getRowById($letterId);
 		}
 		if(!$letter || !in_array($letter['STATUS'], [
 			Model\LetterTable::STATUS_SEND
@@ -156,6 +215,19 @@ class MailingManager
 			return "";
 		}
 
+		if ($postingSendStatus === PostingManager::SEND_RESULT_BLOCKED)
+		{
+			Model\LetterTable::update(
+				$letterId,
+				[
+					'STATUS' => Model\LetterTable::STATUS_READY,
+					'ERROR_MESSAGE' => (string)PostingManager::getSendErrorMessage(),
+				]
+			);
+
+			return '';
+		}
+
 
 		if (
 			$postingSendStatus === PostingManager::SEND_RESULT_WAITING_RECIPIENT
@@ -171,7 +243,6 @@ class MailingManager
 			return "";
 		}
 
-		$isNeedUpdate = true;
 		if($letter['IS_TRIGGER'] == 'Y')
 		{
 			$postingDb = PostingTable::getList(array(
@@ -193,15 +264,40 @@ class MailingManager
 					'POSTING_ID' => $posting['ID']
 				];
 				Model\LetterTable::update($letterId, $updateFields);
-				$isNeedUpdate = false;
+			}
+			else
+			{
+				$letterInstance = new Entity\Letter();
+				$letterInstance->loadByArray($letter);
+				$letterInstance->wait();
 			}
 		}
-
-		if ($isNeedUpdate)
+		else
 		{
-			$letterInstance = new Entity\Letter();
-			$letterInstance->loadByArray($letter);
-			$letterInstance->wait();
+			$finished = MailingChainTable::updateReiteratedSchedule(
+				(int)$letterId,
+				[MailingChainTable::STATUS_SEND],
+				static function (array $current) use ($letter) {
+					if ((int)$current['POSTING_ID'] !== (int)$letter['POSTING_ID'])
+					{
+						return null;
+					}
+
+					$letterInstance = new Entity\Letter();
+					$letterInstance->loadByArray($current + $letter);
+
+					if ($letterInstance->wait() && !$letterInstance->hasErrors())
+					{
+						return true;
+					}
+
+					return static::wasStoppedByChannel((int)$letter['ID'], $letterInstance->getErrorCollection());
+				},
+			);
+			if ($finished !== true)
+			{
+				return $finished === false ? Runtime\SenderJob::getAgentName($letterId) : '';
+			}
 		}
 
 		$eventData = array(
@@ -211,6 +307,36 @@ class MailingManager
 		$event->send();
 
 		return "";
+	}
+
+	private static function finishFailedScheduledStart(
+		int $letterId,
+		?Type\DateTime $sendTime,
+		array $errorCodes = [],
+	): bool
+	{
+		$log = Main\Application::getInstance()->getExceptionHandler();
+		$failure = new Main\SystemException(sprintf(
+			'Scheduled letter %d automatic start ended (%s)',
+			$letterId,
+			$errorCodes ? implode(', ', $errorCodes) : 'start attempts exhausted',
+		));
+		try
+		{
+			Model\LetterTable::resetRejectedPlan($letterId, $sendTime);
+
+			return true;
+		}
+		catch (Main\DB\SqlQueryException $exception)
+		{
+			$log->writeToLog($exception);
+
+			return false;
+		}
+		finally
+		{
+			$log->writeToLog($failure);
+		}
 	}
 
 	/**
@@ -280,7 +406,8 @@ class MailingManager
 		$chainDb = MailingChainTable::getList(array(
 			'select' => array(
 				'ID', 'LAST_EXECUTED', 'POSTING_ID', 'AUTO_SEND_TIME',
-				'MONTHS_OF_YEAR', 'DAYS_OF_MONTH', 'DAYS_OF_WEEK', 'TIMES_OF_DAY'
+				'MONTHS_OF_YEAR', 'DAYS_OF_MONTH', 'DAYS_OF_WEEK', 'TIMES_OF_DAY',
+				'CREATED_BY', 'MESSAGE_CODE',
 			),
 			'filter' => array(
 				'=REITERATE' => 'Y',
@@ -290,11 +417,17 @@ class MailingManager
 				//'!><LAST_EXECUTED' => $arDateFilter,
 			)
 		));
-		while($arMailingChain = $chainDb->fetch())
+		$mailingChains = $chainDb->fetchAll();
+		$isBoxPortal = Integration\Bitrix24\Service::isPortal() && !Integration\Bitrix24\Service::isCloud();
+		$authorClocks = ScheduleClock::createForUsers(array_column($mailingChains, 'CREATED_BY'));
+		foreach ($mailingChains as $arMailingChain)
 		{
+			$authorClock = $authorClocks[(int)$arMailingChain['CREATED_BY']];
+
+			$userDayStart = static::getUserDayStart($dateTodayPhp, $authorClock);
 			$lastExecuted = $arMailingChain['LAST_EXECUTED'];
 			/* @var \Bitrix\Main\Type\DateTime $lastExecuted*/
-			if($lastExecuted && $lastExecuted->getTimestamp() >= $dateToday->getTimestamp())
+			if($lastExecuted && $lastExecuted->getTimestamp() >= $userDayStart)
 			{
 				continue;
 			}
@@ -316,61 +449,104 @@ class MailingManager
 				$arMailingChain["DAYS_OF_MONTH"],
 				$arMailingChain["DAYS_OF_WEEK"],
 				$arMailingChain["TIMES_OF_DAY"],
-				$arMailingChain["MONTHS_OF_YEAR"]
+				$arMailingChain["MONTHS_OF_YEAR"],
+				$authorClock
 			);
 
+			$waitForSlot = $isBoxPortal && $arMailingChain['MESSAGE_CODE'] === Message\Adapter::CODE_MAIL;
 			if (
-				$timeOfExecute
-				&& static::isPlannedLater($arMailingChain['AUTO_SEND_TIME'], $timeOfExecute, $datetimeToday)
+				!$timeOfExecute
+				|| ($waitForSlot && $timeOfExecute > $dateTodayPhp)
+				|| static::isPlannedLater($arMailingChain['AUTO_SEND_TIME'], $timeOfExecute, $datetimeToday)
 			)
 			{
 				continue;
 			}
 
-			if($timeOfExecute)
+			$letterId = (int)$arMailingChain['ID'];
+			$nextDayStart = static::getUserDayStart((clone $dateTodayPhp)->modify('+1 day'), $authorClock);
+			$result = MailingChainTable::updateWaitingSchedule(
+				$letterId,
+				static fn() => static::startPeriodicPosting(
+					$letterId, $datetimeToday, $timeOfExecute, $userDayStart, $nextDayStart,
+				),
+				$arMailingChain,
+			);
+			if ($result === false)
 			{
-				$arUpdateMailChain = array('LAST_EXECUTED' => $datetimeToday);
-
-				$postingDb = PostingTable::getList(array(
-					'select' => array('ID', 'STATUS'),
-					'filter' => array(
-						'=MAILING_CHAIN_ID' => $arMailingChain['ID'],
-						'><DATE_CREATE' => $arDateFilter
-					)
-				));
-				$arPosting = $postingDb->fetch();
-				$isPostingNew = true;
-				if(!$arPosting)
-				{
-					$postingId = MailingChainTable::initPosting($arMailingChain['ID']);
-				}
-				else
-				{
-					$postingId = $arPosting['ID'];
-					$arUpdateMailChain['POSTING_ID'] = $postingId;
-					$isPostingNew = $arPosting['STATUS'] === PostingTable::STATUS_NEW;
-				}
-
-				if ($postingId)
-				{
-					$arUpdateMailChain['STATUS'] = MailingChainTable::STATUS_SEND;
-					$arUpdateMailChain['AUTO_SEND_TIME'] = Type\DateTime::createFromPhp($timeOfExecute);
-					if ($isPostingNew)
-					{
-						$arUpdateMailChain['WAITING_RECIPIENT'] = 'Y';
-					}
-				}
-
-				$result = Model\LetterTable::update($arMailingChain['ID'], $arUpdateMailChain);
-				if (!$result->isSuccess())
-				{
-					return "";
-				}
+				return '';
 			}
 		}
 
 		(new Runtime\ReiteratedJob())->actualize();
 		return '';
+	}
+
+	private static function startPeriodicPosting(
+		int $letterId,
+		Type\DateTime $datetimeToday,
+		\DateTime $timeOfExecute,
+		int $userDayStart,
+		int $nextDayStart
+	): bool
+	{
+		$arUpdateMailChain = array('LAST_EXECUTED' => $datetimeToday);
+
+		$postingDb = PostingTable::getList(array(
+			'select' => array('ID', 'STATUS'),
+			'filter' => array(
+				'=MAILING_CHAIN_ID' => $letterId,
+				'><DATE_CREATE' => [
+					Type\DateTime::createFromTimestamp($userDayStart),
+					Type\DateTime::createFromTimestamp($nextDayStart),
+				],
+			)
+		));
+		$arPosting = $postingDb->fetch();
+		$isPostingNew = true;
+		if(!$arPosting)
+		{
+			$postingId = MailingChainTable::initPosting($letterId);
+		}
+		else
+		{
+			$postingId = $arPosting['ID'];
+			$arUpdateMailChain['POSTING_ID'] = $postingId;
+			$isPostingNew = $arPosting['STATUS'] === PostingTable::STATUS_NEW;
+		}
+
+		if (!$postingId)
+		{
+			return false;
+		}
+
+		$arUpdateMailChain['STATUS'] = MailingChainTable::STATUS_SEND;
+		$arUpdateMailChain['AUTO_SEND_TIME'] = Type\DateTime::createFromPhp($timeOfExecute);
+		if ($isPostingNew)
+		{
+			$arUpdateMailChain['WAITING_RECIPIENT'] = 'Y';
+		}
+
+		$result = Model\LetterTable::update($letterId, $arUpdateMailChain);
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		return static::wasStoppedByChannel($letterId, $result->getErrorCollection());
+	}
+
+	private static function wasStoppedByChannel(int $letterId, Main\ErrorCollection $errors): bool
+	{
+		if (!$errors->getErrorByCode('FEATURE_NOT_AVAILABLE'))
+		{
+			return false;
+		}
+
+		// The channel check may have stopped this letter while rejecting its transition to a working state.
+		$row = Model\LetterTable::getRow(['select' => ['STATUS'], 'filter' => ['=ID' => $letterId]]);
+
+		return ($row['STATUS'] ?? null) === Model\LetterTable::STATUS_CANCEL;
 	}
 
 	/**
@@ -405,6 +581,7 @@ class MailingManager
 	 * @param string|null $dayOfWeek
 	 * @param string|null $timesOfDay
 	 * @param string|null $monthsOfYear
+	 * @param ScheduleClock|int $timeOffset Clock of the schedule author or its fixed offset from the server one.
 	 * @return \DateTime|null
 	 */
 	protected static function getDateExecute(
@@ -412,9 +589,13 @@ class MailingManager
 		?string $daysOfMonth = '',
 		?string $dayOfWeek = '',
 		?string $timesOfDay = '',
-		?string $monthsOfYear = ''
+		?string $monthsOfYear = '',
+		ScheduleClock|int $timeOffset = 0
 	)
 	{
+		$clock = static::getScheduleClock($timeOffset);
+		$wallClock = $clock->getWallClock($date->getTimestamp());
+
 		$timeOfExecute = null;
 
 		$months = MethodSchedule::parseMonthsOfYear($monthsOfYear);
@@ -425,13 +606,35 @@ class MailingManager
 		if(!$arTime)
 			$arTime = array(0,0);
 
-		$day = $date->format('j');
-		$week = $date->format('N');
-		$month = $date->format('n');
+		$day = $wallClock->format('j');
+		$week = $wallClock->format('N');
+		$month = $wallClock->format('n');
 
 		if( (!$arDay || in_array($day, $arDay)) && (!$arWeek || in_array($week, $arWeek)) && (!$months || in_array($month, $months)) )
-			$timeOfExecute = $date->setTime($arTime[0], $arTime[1]);
+		{
+			$slot = $wallClock->setTime((int)$arTime[0], (int)$arTime[1]);
+			$timeOfExecute = (clone $date)->setTimestamp($clock->getTimestamp($slot));
+		}
 
 		return $timeOfExecute;
+	}
+
+	/**
+	 * Get server timestamp of the midnight of the schedule author day.
+	 *
+	 * @param \DateTime $date Server time.
+	 * @param ScheduleClock|int $timeOffset Clock of the author or its fixed offset from the server one.
+	 * @return int
+	 */
+	protected static function getUserDayStart(\DateTime $date, ScheduleClock|int $timeOffset): int
+	{
+		$clock = static::getScheduleClock($timeOffset);
+
+		return $clock->getTimestamp($clock->getWallClock($date->getTimestamp())->setTime(0, 0));
+	}
+
+	private static function getScheduleClock(ScheduleClock|int $timeOffset): ScheduleClock
+	{
+		return $timeOffset instanceof ScheduleClock ? $timeOffset : ScheduleClock::createByOffset($timeOffset);
 	}
 }

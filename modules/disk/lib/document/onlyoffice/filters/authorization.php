@@ -17,7 +17,11 @@ class Authorization extends ActionFilter\Base
 	/** @var array */
 	private $integrityGetKeys;
 
-	public function __construct($secretKey, array $integrityGetKeys = [])
+	public function __construct(
+		$secretKey,
+		array $integrityGetKeys = [],
+		private readonly ?\Closure $receiveSignedCallbackFields = null,
+	)
 	{
 		parent::__construct();
 
@@ -48,6 +52,16 @@ class Authorization extends ActionFilter\Base
 
 			if (!$this->integrityGetKeys && $data)
 			{
+				if ($this->receiveSignedCallbackFields !== null)
+				{
+					$payload = $data->payload ?? null;
+					($this->receiveSignedCallbackFields)([
+						'key' => $payload->key ?? null,
+						'status' => $payload->status ?? null,
+						'users' => $payload->users ?? null,
+					]);
+				}
+
 				return null;
 			}
 

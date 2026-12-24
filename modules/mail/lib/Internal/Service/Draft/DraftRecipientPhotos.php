@@ -65,6 +65,47 @@ class DraftRecipientPhotos
 	}
 
 	/**
+	 * Rows of the drafts list carry their recipients in one flat list. The photos of all rows of a page come
+	 * from one lookup, like those of a single opened draft.
+	 *
+	 * @param array[] $rows rows of the list with `recipients`
+	 */
+	public function applyToRows(array $rows): array
+	{
+		$recipients = [];
+		$positions = [];
+		foreach ($rows as $rowKey => $row)
+		{
+			if (!is_array($row) || !is_array($row['recipients'] ?? null))
+			{
+				continue;
+			}
+
+			foreach ($row['recipients'] as $recipientKey => $recipient)
+			{
+				$positions[] = [$rowKey, $recipientKey];
+				$recipients[] = $recipient;
+			}
+		}
+		if ($recipients === [])
+		{
+			return $rows;
+		}
+
+		$withPhotos = $this->apply(['to' => $recipients])['to'];
+		foreach ($positions as $index => [$rowKey, $recipientKey])
+		{
+			$avatar = $withPhotos[$index]['avatar'] ?? null;
+			if (is_string($avatar) && $avatar !== '' && ($recipients[$index]['avatar'] ?? '') === '')
+			{
+				$rows[$rowKey]['recipients'][$recipientKey]['avatar'] = $avatar;
+			}
+		}
+
+		return $rows;
+	}
+
+	/**
 	 * Recipients of other sources carry their own picture in the draft.
 	 */
 	private static function needsPhoto(mixed $recipient): bool

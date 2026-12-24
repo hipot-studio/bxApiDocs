@@ -154,6 +154,13 @@ final class BuilderArgumentContract
 					'x-normalization' => 'trim; empty leaves no description',
 					'x-field-id' => 'FIELD-159',
 				],
+				'groupIds' => [
+					'type' => 'array',
+					'minItems' => 1,
+					'items' => ['type' => 'integer', 'minimum' => 1],
+					'x-normalization' => 'editable selected groups; omitted uses the default CRM group',
+					'x-field-id' => 'FIELD-184',
+				],
 			],
 		],
 		'biconnector.builder.dashboard.update' => [
@@ -1287,12 +1294,12 @@ final class BuilderArgumentContract
 		],
 		'biconnector.builder.dashboard.placement.options' => [
 			'type' => 'object',
-			'required' => ['dashboardId'],
 			'additionalProperties' => false,
 			'x-field-id' => 'FIELD-146',
 			'properties' => [
 				'dashboardId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-147'],
-				'contextGroupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-148'],
+				'contextGroupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-148',
+					'description' => 'Requires dashboardId; unavailable before creation.'],
 			],
 		],
 		'biconnector.builder.dashboard.placement.update' => [

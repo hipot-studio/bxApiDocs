@@ -36,10 +36,11 @@ final readonly class Configuration implements Arrayable
 		public ?Deadline $deadline = null,
 		public ?OverdueAction $overdueAction = null,
 		public ?ReminderPlan $reminders = null,
-		public bool $sequential = false,
-		/** @var list<string> steps of the chain in the wire shape of C1, one string per step */
-		public array $chainSource = [],
-		public ?ChainRules $chainRules = null,
+		/**
+		 * The executors are the steps of a chain: `Users` names the chain of a selection node and nothing
+		 * else, or resolves to one value of the type `user_iterator`; the node takes its steps one at a time.
+		 */
+		public bool $isChain = false,
 	) {}
 
 	public function toArray(): array
@@ -48,9 +49,6 @@ final readonly class Configuration implements Arrayable
 			'TaskName' => $this->taskName,
 			'TaskDescription' => $this->taskDescription,
 			'Users' => $this->users,
-			'Sequential' => $this->sequential,
-			'ChainSource' => $this->chainSource,
-			'ChainRules' => $this->chainRules?->toArray(),
 			'CompletionRule' => $this->completionRule->value,
 			'Buttons' => $this->buttons->toArray(),
 			'FieldsMode' => $this->fieldsMode->value,

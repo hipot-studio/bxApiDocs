@@ -9,12 +9,14 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Bizproc\Activity\BaseActivity;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\BaseType\Value\UserIterator;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\HumanResourcesStructureGateway;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureAuthorityResolver;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureBranch;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureGateway;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureResolution;
+use Bitrix\Bizproc\Internal\Service\User\Iterator\UserIteratorSourceRegistry;
 use Bitrix\Bizproc\Internal\Service\User\UserSelectionService;
 use Bitrix\Main\Application;
 use Bitrix\Main\Error;
@@ -30,10 +32,10 @@ use Bitrix\Main\Result;
  * @property-read bool $SkipAbsentReserve
  * @property-read bool $SkipTimeman
  * @property-read bool $SkipTimemanReserve
- * @property-read bool $ChainMode
  * @property-read ?int $MaxChainSteps
  * @property-read ?array $GetUser
- * @property-read ?array $GetUserChain
+ * @property-read ?UserIterator $GetUserChain
+ * @property-read bool $IsFailed
  */
 class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 {
@@ -62,10 +64,10 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 			'SkipAbsentReserve' => 'Y',
 			'SkipTimeman' => 'N',
 			'SkipTimemanReserve' => 'N',
-			'ChainMode' => 'N',
 			'MaxChainSteps' => self::DEFAULT_CHAIN_STEPS,
 			'GetUser' => null,
 			'GetUserChain' => null,
+			'IsFailed' => false,
 		];
 
 		$this->setPropertiesTypes([
@@ -74,8 +76,11 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 				'Multiple' => true,
 			],
 			'GetUserChain' => [
-				'Type' => FieldType::STRING,
-				'Multiple' => true,
+				'Type' => FieldType::USER_ITERATOR,
+				'Multiple' => false,
+			],
+			'IsFailed' => [
+				'Type' => FieldType::BOOL,
 			],
 		]);
 	}
@@ -136,7 +141,6 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 				'Description' => $branchDescription ?? '',
 				'AllowSelection' => false,
 			],
-			'ChainMode' => self::boolField('chain_mode', 'BPGUN_FIELD_CHAIN_MODE', 'N', 'BPGUN_FIELD_CHAIN_MODE_HINT'),
 			'MaxChainSteps' => [
 				'Name' => Loc::getMessage('BPGUN_FIELD_MAX_CHAIN_STEPS') ?? '',
 				'FieldName' => 'max_chain_steps',
@@ -167,14 +171,9 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 		];
 	}
 
-	private static function boolField(
-		string $fieldName,
-		string $messageId,
-		string $default,
-		?string $descriptionId = null,
-	): array
+	private static function boolField(string $fieldName, string $messageId, string $default): array
 	{
-		$field = [
+		return [
 			'Name' => Loc::getMessage($messageId) ?? '',
 			'FieldName' => $fieldName,
 			'Type' => FieldType::BOOL,
@@ -182,13 +181,6 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 			'Default' => $default,
 			'AllowSelection' => false,
 		];
-
-		if ($descriptionId !== null)
-		{
-			$field['Description'] = Loc::getMessage($descriptionId) ?? '';
-		}
-
-		return $field;
 	}
 
 	public static function getPropertiesDialogMap(?PropertiesDialog $dialog = null): array
@@ -426,11 +418,6 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 	 */
 	private static function validateChainDepth(array $testProperties): ?array
 	{
-		if (!CBPHelper::getBool($testProperties['ChainMode'] ?? 'N'))
-		{
-			return null;
-		}
-
 		$rawDepth = $testProperties['MaxChainSteps'] ?? null;
 		if (!is_scalar($rawDepth) || preg_match('/^\s*-?\d+\s*$/D', (string)$rawDepth) !== 1)
 		{
@@ -458,22 +445,31 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 	{
 		$errors = new ErrorCollection();
 		$selection = $this->createSelectionService();
+		$this->setProperty('IsFailed', false);
 
-		// Every failure of the run cancels the node with a journal entry instead of breaking the instance,
-		// so the reserve and the availability filters are under the same catch as the resolver.
+		// A failure of the run closes the node with an empty result and the mark of the failure instead of
+		// cancelling it: the process goes on, a node taking its executors from here gets nobody - its outcome
+		// of "no executors" - and the rules tell the failure apart by IsFailed (ADR §3). The reserve and the
+		// availability filters are under the same catch as the resolver.
 		try
 		{
-			[$steps, $emptyReason, $truncated] = $this->resolveStructureSteps($selection);
-
 			$documentId = $this->getRootActivity()->getDocumentId();
-			$reserveUserIds = CBPHelper::extractUsers($this->ReserveUserParameter, $documentId);
+			$reserveUserIds = array_map(
+				'intval',
+				CBPHelper::extractUsers($this->ReserveUserParameter, $documentId),
+			);
 
-			[$availableSteps, $filteredOut] = $this->filterSteps($steps, $selection);
+			[$userId, $branches, $step, $emptyReason] = $this->resolveFirstStep($selection);
+
+			$available = $step === []
+				? []
+				: $selection->filterAvailable($step, (bool)$this->SkipAbsent, (bool)$this->SkipTimeman)
+			;
+			$filteredOut = count($step) - count($available);
 
 			$fromReserve = false;
-			if ($availableSteps === [])
+			if ($available === [])
 			{
-				// The whole chain gone means the reserve answers, and it answers as the single step of it.
 				$selected = $selection->selectWithReserve(
 					[],
 					$reserveUserIds,
@@ -485,10 +481,7 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 
 				$filteredOut += $selected['filteredOut'];
 				$fromReserve = $selected['fromReserve'];
-				if ($selected['users'] !== [])
-				{
-					$availableSteps = [$selected['users']];
-				}
+				$available = $selected['users'];
 			}
 
 			if ($filteredOut > 0)
@@ -499,38 +492,26 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 			{
 				$this->track('BPGUN_TRACK_RESERVE', ['#REASON#' => $emptyReason ?? self::REASON_ALL_FILTERED]);
 			}
-
-			if ($availableSteps === [])
+			if ($available === [])
 			{
 				$this->track('BPGUN_TRACK_EMPTY');
-				$this->setProperty('GetUser', null);
-				$this->setProperty('GetUserChain', null);
-
-				return $errors;
-			}
-
-			// The steps are counted after the filters and not after the climb: a step the filters emptied
-			// never reaches the result, and a journal that counted the climb would name more steps than
-			// the chain really has. The reserve is not a chain at all and is told about by its own line.
-			if ($this->ChainMode && !$fromReserve)
-			{
-				$this->track('BPGUN_TRACK_CHAIN', ['#COUNT#' => (string)count($availableSteps)]);
-				if ($truncated)
-				{
-					$this->track('BPGUN_TRACK_CHAIN_TRUNCATED', ['#COUNT#' => (string)count($availableSteps)]);
-				}
 			}
 
 			$this->setProperty(
 				'GetUser',
-				array_map(static fn(int $userId): string => 'user_' . $userId, array_merge(...$availableSteps)),
+				$available === []
+					? null
+					: array_map(static fn(int $id): string => 'user_' . $id, array_values($available)),
 			);
-			$this->setProperty('GetUserChain', array_map(self::formatStep(...), $availableSteps));
+			$this->setProperty('GetUserChain', $this->createChain($userId, $branches, $reserveUserIds));
 		}
 		catch (\Throwable $exception)
 		{
 			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
-			$errors->setError(new Error(Loc::getMessage('BPGUN_ERROR_STRUCTURE_FAILURE') ?? ''));
+			$this->logError((string)Loc::getMessage('BPGUN_ERROR_STRUCTURE_FAILURE'));
+			$this->setProperty('GetUser', null);
+			$this->setProperty('GetUserChain', null);
+			$this->setProperty('IsFailed', true);
 
 			return $errors;
 		}
@@ -539,60 +520,47 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 	}
 
 	/**
-	 * The availability of the whole chain is asked about once and laid back over the steps: a filter
-	 * reads the portal for the list it is given, and asking it per step would read the same portal as
-	 * many times as the chain has steps. The filters keep the order and work employee by employee, so
-	 * the step a survivor came from is the step he goes back to.
+	 * The chain is the rule of the climb and not its steps: a step is computed when a consumer asks for it,
+	 * with the availability of that moment (the structure source of {@see UserIteratorSourceRegistry}).
+	 * Nothing is climbed here. A subject or a branch missing still gives a chain: one without a climb, whose
+	 * only step is the reserve, as the former chain of the node was in that case.
 	 *
-	 * @param list<list<int>> $steps
-	 * @return array{0: list<list<int>>, 1: int} the steps that kept somebody and how many the filters took
+	 * @param list<StructureBranch> $branches
+	 * @param list<int> $reserveUserIds
 	 */
-	private function filterSteps(array $steps, UserSelectionService $selection): array
+	private function createChain(?int $userId, array $branches, array $reserveUserIds): UserIterator
 	{
-		if ($steps === [])
+		if ($userId === null)
 		{
-			return [[], 0];
+			$branches = [];
 		}
 
-		$available = array_flip($selection->filterAvailable(
-			array_values(array_unique(array_merge(...$steps))),
-			(bool)$this->SkipAbsent,
-			(bool)$this->SkipTimeman,
-		));
-
-		$filteredOut = 0;
-		$availableSteps = [];
-		foreach ($steps as $step)
-		{
-			$kept = array_values(array_filter(
-				$step,
-				static fn(int $userId): bool => isset($available[$userId]),
-			));
-
-			$filteredOut += count($step) - count($kept);
-			if ($kept !== [])
-			{
-				$availableSteps[] = $kept;
-			}
-		}
-
-		return [$availableSteps, $filteredOut];
+		return new UserIterator(UserIteratorSourceRegistry::KIND_STRUCTURE, [
+			'userId' => $userId ?? 0,
+			'branches' => array_map(static fn(StructureBranch $branch): string => $branch->value, $branches),
+			'maxSteps' => $this->chainStepsLimit(),
+			'reserve' => $reserveUserIds,
+			'skipAbsent' => (bool)$this->SkipAbsent,
+			'skipTimeman' => (bool)$this->SkipTimeman,
+			'skipAbsentReserve' => (bool)$this->SkipAbsentReserve,
+			'skipTimemanReserve' => (bool)$this->SkipTimemanReserve,
+		]);
 	}
 
 	/**
-	 * @return array{0: list<list<int>>, 1: ?string, 2: bool} the steps the structure gives, the ERR code
-	 *   of the reason when there are none, and whether the climb was cut short by the depth of the
-	 *   settings. A switched off chain mode gives the single step of the users the first authorized node
-	 *   of every link of the user holds in every branch of the author.
+	 * @return array{0: ?int, 1: list<StructureBranch>, 2: list<int>, 3: ?string} the subject, the branches
+	 *   walkable today, the users of the first step before the filters, and the ERR code of the reason when
+	 *   the step is empty. The step is the users the first authorized node of every link of the subject holds
+	 *   in every branch of the author.
 	 */
-	private function resolveStructureSteps(UserSelectionService $selection): array
+	private function resolveFirstStep(UserSelectionService $selection): array
 	{
 		$branches = $this->walkableBranches();
 		if ($branches === [])
 		{
 			$this->track('BPGUN_TRACK_UNAVAILABLE');
 
-			return [[], self::REASON_UNAVAILABLE, false];
+			return [null, [], [], self::REASON_UNAVAILABLE];
 		}
 
 		$userId = $this->resolveSubjectUserId($selection);
@@ -600,13 +568,12 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 		{
 			$this->track('BPGUN_TRACK_NO_USER');
 
-			return [[], self::REASON_NO_USER, false];
+			return [null, $branches, [], self::REASON_NO_USER];
 		}
 
-		return $this->ChainMode
-			? $this->resolveChainSteps($userId, $branches)
-			: $this->resolveSingleStep($userId, $branches)
-		;
+		[$step, $reason] = $this->resolveSingleStep($userId, $branches);
+
+		return [$userId, $branches, $step, $reason];
 	}
 
 	/**
@@ -643,7 +610,7 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 	 * result does not depend on how many branches the author walked.
 	 *
 	 * @param list<StructureBranch> $branches
-	 * @return array{0: list<list<int>>, 1: ?string, 2: bool}
+	 * @return array{0: list<int>, 1: ?string} the users of the step and the ERR code of the reason when empty
 	 */
 	private function resolveSingleStep(int $userId, array $branches): array
 	{
@@ -674,35 +641,12 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 			;
 			$this->trackEmptyResolution($reason);
 
-			return [[], $reason, false];
+			return [[], $reason];
 		}
 
 		$this->trackResolved($userId, $appliedNodes);
 
-		return [[$userIds], null, false];
-	}
-
-	/**
-	 * The climb itself writes no count into the journal: the steps it gives are still to be measured
-	 * against the filters of availability, and the count the author reads is the one of the result
-	 * ({@see self::internalExecute()}).
-	 *
-	 * @param list<StructureBranch> $branches
-	 * @return array{0: list<list<int>>, 1: ?string, 2: bool}
-	 */
-	private function resolveChainSteps(int $userId, array $branches): array
-	{
-		$resolution = $this->createResolver()->resolveChain($userId, $branches, $this->chainStepsLimit());
-		if ($resolution->isEmpty())
-		{
-			$this->trackEmptyResolution($resolution->reason);
-
-			return [[], $resolution->reason, false];
-		}
-
-		$this->trackResolved($userId, $resolution->appliedNodes);
-
-		return [$resolution->steps, null, $resolution->truncated];
+		return [$userIds, null];
 	}
 
 	/**
@@ -763,16 +707,6 @@ class CBPGetUserNode extends BaseActivity implements IBPConfigurableActivity
 		}
 
 		return (int)$userIds[0];
-	}
-
-	/**
-	 * One step of the C1 result: the codes of its participants separated by commas.
-	 *
-	 * @param int[] $userIds
-	 */
-	private static function formatStep(array $userIds): string
-	{
-		return implode(',', array_map(static fn(int $userId): string => 'user_' . $userId, $userIds));
 	}
 
 	/** @param array<int, list<string>> $appliedNodes */

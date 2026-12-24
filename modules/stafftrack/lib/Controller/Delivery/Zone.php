@@ -9,9 +9,11 @@ use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
 use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\HttpMethod;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Type\Date;
 use Bitrix\StaffTrack\Infrastructure\ActionFilters\DeliveriesUnavailableFilter;
 use Bitrix\StaffTrack\Public\Command\Delivery\DeleteZone;
 use Bitrix\StaffTrack\Public\Command\Delivery\SaveZone;
+use Bitrix\StaffTrack\Public\Provider\Delivery\OutsideZonesProvider;
 use Bitrix\StaffTrack\Public\Provider\Delivery\ZoneProvider;
 use Bitrix\StaffTrack\Public\Provider\Delivery\ZoneStopCountProvider;
 
@@ -45,6 +47,20 @@ class Zone extends Controller
 	public function listAction(): array
 	{
 		return ['zones' => (new ZoneProvider())->list()];
+	}
+
+	/**
+	 * The places from today on, over every date, that lie in no zone ({@see OutsideZonesProvider}); today is the day
+	 * of the time zone of the user.
+	 *
+	 * @return array{stops: list<array>, withoutCoordinates: int, limited: bool}
+	 */
+	#[CloseSession]
+	public function outsideAction(): array
+	{
+		return (new OutsideZonesProvider($this->userId))->list(
+			Date::createFromTimestamp(time() + \CTimeZone::GetOffset($this->userId)),
+		);
 	}
 
 	/**

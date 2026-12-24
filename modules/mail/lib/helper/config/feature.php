@@ -13,6 +13,7 @@ use Bitrix\Mail\Public\Features\ComposeUnfinishedElementsFeature;
 use Bitrix\Mail\Public\Features\FolderManualSortingFeature;
 use Bitrix\Mail\Public\Features\InternalDraftsFeature;
 use Bitrix\Mail\Public\Features\LargeAttachmentDiskUploadFeature;
+use Bitrix\Mail\Public\Features\Mail24FolderManagementFeature;
 use Bitrix\Mail\Public\Features\MailListImprovementsFeature;
 use Bitrix\Mail\Public\Features\MailboxAvatarFeature;
 use Bitrix\Mail\Public\Features\MailboxGridBulkActionsFeature;
@@ -29,7 +30,6 @@ use Bitrix\Mail\Public\Features\SharedSignaturePermissionFeature;
 use Bitrix\Mail\Public\Features\SignatureImagesFeature;
 use Bitrix\Mail\Public\Features\SignatureMacrosFeature;
 use Bitrix\Mail\Public\Features\UndoSendFeature;
-use Bitrix\Mail\Public\Features\UnlimitedMailSyncPeriodFeature;
 use Bitrix\Mail\Public\Features\VacationAutoReplyFeature;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
@@ -166,7 +166,16 @@ class Feature
 
 	public static function isUnlimitedMailSyncPeriodEnabled(): bool
 	{
-		return \Bitrix\Main\Config\Feature::isEnabled(UnlimitedMailSyncPeriodFeature::class);
+		if (!ModuleManager::isModuleInstalled('bitrix24'))
+		{
+			return false;
+		}
+
+		/*
+		 * Test-only option. Must never be enabled for customers or migrated to the feature-flag
+		 * rollout system. Keep disabled by default.
+		 */
+		return Option::get('mail', self::UNLIMITED_MAIL_SYNC_PERIOD_OPTION, 'N', '') === 'Y';
 	}
 
 	public static function isAutoClassifyIncomingAvailable(): bool
@@ -177,6 +186,12 @@ class Feature
 	public static function isFolderManualSortingAvailable(): bool
 	{
 		return \Bitrix\Main\Config\Feature::isEnabled(FolderManualSortingFeature::class);
+	}
+
+	/** Folders of a Mail24 mailbox created by the module over IMAP, without Mailhost. */
+	public static function isMail24FolderManagementAvailable(): bool
+	{
+		return \Bitrix\Main\Config\Feature::isEnabled(Mail24FolderManagementFeature::class);
 	}
 
 	public static function isMessageAddressFilterAvailable(): bool

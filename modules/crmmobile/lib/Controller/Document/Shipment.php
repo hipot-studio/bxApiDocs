@@ -4,7 +4,7 @@ namespace Bitrix\CrmMobile\Controller\Document;
 
 class Shipment extends Base
 {
-	public function setShippedAction(int $documentId, string $value)
+	public function setShippedAction(int $documentId, string $value): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\Order\Shipment::class,
@@ -16,7 +16,7 @@ class Shipment extends Base
 		);
 	}
 
-	public function deleteAction(int $documentId)
+	public function deleteAction(int $documentId): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\Order\Shipment::class,

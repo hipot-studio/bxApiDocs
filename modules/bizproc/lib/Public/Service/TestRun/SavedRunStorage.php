@@ -66,14 +66,21 @@ final class SavedRunStorage
 	/** @return array{type: string, schema: string, values: array}|null */
 	public function findLastOutputs(int $userId, int $templateId, array $activityPath): ?array
 	{
-		$items = $this->findData($userId, $templateId)[self::LAST_OUTPUTS_KEY]['items'] ?? [];
-		$item = is_array($items) ? $items[ActivityDecision::key($activityPath)] ?? null : null;
+		return $this->findAllLastOutputs($userId, $templateId)[ActivityDecision::key($activityPath)] ?? null;
+	}
 
-		return
-			is_string($item['type'] ?? null) && is_string($item['schema'] ?? null) && is_array($item['values'] ?? null)
-				? $item
-				: null
-		;
+	/** @return array<string, array{type: string, schema: string, values: array}> by the keys of the activity paths */
+	public function findAllLastOutputs(int $userId, int $templateId): array
+	{
+		$items = $this->findData($userId, $templateId)[self::LAST_OUTPUTS_KEY]['items'] ?? [];
+
+		return array_filter(
+			is_array($items) ? $items : [],
+			static fn(mixed $item): bool => is_string($item['type'] ?? null)
+				&& is_string($item['schema'] ?? null)
+				&& is_array($item['values'] ?? null)
+			,
+		);
 	}
 
 	/**
@@ -247,13 +254,63 @@ final class SavedRunStorage
 
 		try
 		{
-			return $this->saveNodeSettingsLocked(
-				$userId, $templateId, ActivityDecision::key($activityPath), $expectedRevision, [
-					'type' => $type,
-					'schema' => $schema,
-					'settings' => $settings,
+			$key = ActivityDecision::key($activityPath);
+			$result = $this->writeNodeSettingsLocked($userId, $templateId, [
+				$key => [
+					'path' => $activityPath,
+					'expectedRevision' => $expectedRevision,
+					'item' => ['type' => $type, 'schema' => $schema, 'settings' => $settings],
 				],
-			);
+			]);
+		}
+		finally
+		{
+			Application::getConnection()->unlock($lockName);
+		}
+
+		return $result->isSuccess() ? $result->setData(['revision' => $result->getData()['revisions'][$key]]) : $result;
+	}
+
+	/**
+	 * All the items are written in one go or none: a revision of any item changed since read rejects the batch.
+	 * Null settings remove the item. Data: `revisions` - the new revisions by the keys of the activity paths,
+	 * 0 for a removed item.
+	 *
+	 * @param list<array{
+	 *     path: list<string>,
+	 *     type: string,
+	 *     schema: string,
+	 *     settings: ?array,
+	 *     expectedRevision: int,
+	 * }> $items
+	 */
+	public function saveNodeSettingsBatch(int $userId, int $templateId, array $items): Result
+	{
+		$changes = [];
+		foreach ($items as $item)
+		{
+			$changes[ActivityDecision::key($item['path'])] = [
+				'path' => $item['path'],
+				'expectedRevision' => $item['expectedRevision'],
+				'item' => $item['settings'] === null
+					? null
+					: ['type' => $item['type'], 'schema' => $item['schema'], 'settings' => $item['settings']],
+			];
+		}
+		if ($changes === [])
+		{
+			return (new Result())->setData(['revisions' => []]);
+		}
+
+		$lockName = self::lockNameOf($userId, $templateId);
+		if (!Application::getConnection()->lock($lockName, self::LOCK_TIMEOUT))
+		{
+			return (new Result())->addError(ErrorCode::SettingsChanged->createError());
+		}
+
+		try
+		{
+			return $this->writeNodeSettingsLocked($userId, $templateId, $changes);
 		}
 		finally
 		{
@@ -384,26 +441,49 @@ final class SavedRunStorage
 		}
 	}
 
-	private function saveNodeSettingsLocked(
-		int $userId,
-		int $templateId,
-		string $pathKey,
-		int $expectedRevision,
-		array $item,
-	): Result
+	/**
+	 * @param array<string, array{path: list<string>, expectedRevision: int, item: ?array}> $changes by the keys
+	 * of the activity paths; a null item is removed
+	 */
+	private function writeNodeSettingsLocked(int $userId, int $templateId, array $changes): Result
 	{
 		$primary = ['TEMPLATE_ID' => $templateId, 'USER_ID' => $userId];
 		$row = TestRunSavedTable::getByPrimary($primary, ['select' => ['NODE_SETTINGS']])->fetch();
 		$items = $this->decodeNodeSettings($row['NODE_SETTINGS'] ?? null);
 
-		$revision = $items[$pathKey]['revision'] ?? 0;
-		if ($revision !== $expectedRevision)
+		$changedPaths = [];
+		foreach ($changes as $key => $change)
 		{
-			return (new Result())->addError(ErrorCode::SettingsChanged->createError());
+			if (($items[$key]['revision'] ?? 0) !== $change['expectedRevision'])
+			{
+				$changedPaths[] = $change['path'];
+			}
+		}
+		if ($changedPaths !== [])
+		{
+			return (new Result())->addError(ErrorCode::SettingsChanged->createError(['activityPaths' => $changedPaths]));
 		}
 
-		$items[$pathKey] = ['revision' => $revision + 1, ...$item];
-		$nodeSettings = Json::encode(['version' => self::NODE_SETTINGS_VERSION, 'items' => $items]);
+		$lastRevision = $this->lastRevisionOf($row['NODE_SETTINGS'] ?? null, $items);
+		$revisions = [];
+		foreach ($changes as $key => $change)
+		{
+			$revisions[$key] = $change['item'] === null ? 0 : ++$lastRevision;
+			if ($change['item'] === null)
+			{
+				unset($items[$key]);
+			}
+			else
+			{
+				$items[$key] = ['revision' => $revisions[$key], ...$change['item']];
+			}
+		}
+
+		$nodeSettings = Json::encode([
+			'version' => self::NODE_SETTINGS_VERSION,
+			'revision' => $lastRevision,
+			'items' => $items,
+		]);
 		if (strlen($nodeSettings) > self::NODE_SETTINGS_LIMIT)
 		{
 			return (new Result())->addError(ErrorCode::NodeSettingsTooLarge->createError());
@@ -423,7 +503,25 @@ final class SavedRunStorage
 			return (new Result())->addErrors($writeResult->getErrors());
 		}
 
-		return (new Result())->setData(['revision' => $revision + 1]);
+		return (new Result())->setData(['revisions' => $revisions]);
+	}
+
+	/**
+	 * The revisions go on across the items of the row, so an item removed and saved anew never gets
+	 * a revision it had before.
+	 */
+	private function lastRevisionOf(?string $nodeSettings, array $items): int
+	{
+		try
+		{
+			$stored = Json::decode((string)$nodeSettings)['revision'] ?? 0;
+		}
+		catch (ArgumentException)
+		{
+			$stored = 0;
+		}
+
+		return max(is_int($stored) ? $stored : 0, 0, ...array_column($items, 'revision'));
 	}
 
 	/**

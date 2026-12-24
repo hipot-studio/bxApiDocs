@@ -6,6 +6,7 @@ use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardCollection;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
+use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupScopeTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetScopeTable;
 use Bitrix\BIConnector\Superset\Scope\MenuItem\MenuItemCreatorFactory;
 use Bitrix\Crm;
@@ -87,10 +88,15 @@ final class ScopeService
 	 *
 	 * @param int $dashboardId Dashboard id.
 	 * @param string[] $scopeCodes Array of stringified scope codes.
+	 * @param bool $useTransaction False when the caller owns the transaction.
 	 *
 	 * @return Result
 	 */
-	public function saveDashboardScopes(int $dashboardId, array $scopeCodes): Result
+	public function saveDashboardScopes(
+		int $dashboardId,
+		array $scopeCodes,
+		bool $useTransaction = true,
+	): Result
 	{
 		$scopeCodes = $this->normalizeScopes($scopeCodes);
 
@@ -98,7 +104,10 @@ final class ScopeService
 		$db = Application::getConnection();
 		try
 		{
-			$db->startTransaction();
+			if ($useTransaction)
+			{
+				$db->startTransaction();
+			}
 			$existingScopes = SupersetScopeTable::getList([
 				'filter' => [
 					'=DASHBOARD_ID' => $dashboardId,
@@ -107,7 +116,11 @@ final class ScopeService
 
 			foreach ($existingScopes as $scope)
 			{
-				$scope->delete();
+				$deleted = $scope->delete();
+				if (!$deleted->isSuccess())
+				{
+					throw new \RuntimeException(implode('; ', $deleted->getErrorMessages()));
+				}
 			}
 
 			$availableScopeCodes = $this->getScopeList(checkPermissions: false);
@@ -115,23 +128,49 @@ final class ScopeService
 			{
 				if (in_array($scopeCode, $availableScopeCodes))
 				{
-					SupersetScopeTable::createObject()
+					$saved = SupersetScopeTable::createObject()
 						->setDashboardId($dashboardId)
 						->setScopeCode($scopeCode)
 						->save()
 					;
+					if (!$saved->isSuccess())
+					{
+						throw new \RuntimeException(implode('; ', $saved->getErrorMessages()));
+					}
 				}
 			}
 
-			$db->commitTransaction();
+			if ($useTransaction)
+			{
+				$db->commitTransaction();
+			}
 		}
 		catch (\Exception $e)
 		{
-			$db->rollbackTransaction();
+			if ($useTransaction)
+			{
+				$db->rollbackTransaction();
+			}
 			$result->addError(new Error($e->getMessage()));
 		}
 
 		return $result;
+	}
+
+	public function saveDashboardScopesFromGroups(
+		int $dashboardId,
+		array $groupIds,
+		bool $useTransaction = true,
+	): Result
+	{
+		$scopeCodes = SupersetDashboardGroupScopeTable::query()
+			->setSelect(['GROUP_ID', 'SCOPE_CODE'])
+			->whereIn('GROUP_ID', $groupIds)
+			->fetchCollection()
+			->getScopeCodeList()
+		;
+
+		return $this->saveDashboardScopes($dashboardId, array_values(array_unique($scopeCodes)), $useTransaction);
 	}
 
 	private function normalizeScopes(array $scopes): array

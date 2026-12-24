@@ -23,7 +23,9 @@ final class ListDashboardPlacementOptionsTool extends BaseDashboardPlacementTool
 
 	public function getDescription(): string
 	{
-		return 'Lists allowed dashboard placement choices for the report form or a specific group context.';
+		return 'Lists editable groups before dashboard creation when dashboardId is omitted, '
+			. 'including the default CRM selection. With dashboardId, lists placement choices '
+			. 'for the report form or a specific group context. contextGroupId requires dashboardId.';
 	}
 
 	public function getInputSchema(): array
@@ -39,7 +41,7 @@ final class ListDashboardPlacementOptionsTool extends BaseDashboardPlacementTool
 			throw $this->toMcpException(OperationRefusal::forTool($available));
 		}
 		$result = ServiceLocator::getInstance()->get(GetPlacementOptionsOperation::class)->execute(
-			$args['dashboardId'], new Actor($userId, Channel::Mcp), $args['contextGroupId'] ?? null,
+			$args['dashboardId'] ?? null, new Actor($userId, Channel::Mcp), $args['contextGroupId'] ?? null,
 		);
 		if (!$result->isSuccess())
 		{

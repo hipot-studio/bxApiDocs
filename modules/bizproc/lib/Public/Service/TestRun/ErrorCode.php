@@ -32,6 +32,7 @@ enum ErrorCode: string
 	case PlanChanged = 'PLAN_CHANGED';
 	case SettingsChanged = 'SETTINGS_CHANGED';
 	case NodeSettingsTooLarge = 'NODE_SETTINGS_TOO_LARGE';
+	case NodeSettingsOutdated = 'NODE_SETTINGS_OUTDATED';
 	case TaskNotWaiting = 'TASK_NOT_WAITING';
 	case TaskAnswerFailed = 'TASK_ANSWER_FAILED';
 	case TaskFormRequired = 'TASK_FORM_REQUIRED';
@@ -69,6 +70,7 @@ enum ErrorCode: string
 			self::PlanChanged => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_PLAN_CHANGED',
 			self::SettingsChanged => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_SETTINGS_CHANGED',
 			self::NodeSettingsTooLarge => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_NODE_SETTINGS_TOO_LARGE',
+			self::NodeSettingsOutdated => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_NODE_SETTINGS_OUTDATED',
 			self::TaskNotWaiting => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_NOT_WAITING',
 			self::TaskAnswerFailed => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_ANSWER_FAILED',
 			self::TaskFormRequired => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_FORM_REQUIRED',

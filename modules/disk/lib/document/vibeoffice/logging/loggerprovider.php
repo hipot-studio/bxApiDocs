@@ -13,9 +13,8 @@ final class LoggerProvider extends AbstractLogger
 {
 	private const EVENTS = [
 		'disk.vibeoffice.open' => [
-			'vibeoffice open', 'vibeoffice open error screen', 'vibeoffice editor failure', 'vibeoffice editor recovered',
-			'vibeoffice editor recovery risk', 'vibeoffice editor loading diagnostic', 'vibeoffice admission refused',
-			'vibeoffice pull retry decision',
+			'vibeoffice open', 'vibeoffice editor failure', 'vibeoffice editor recovered',
+			'vibeoffice editor recovery risk', 'vibeoffice editor loading diagnostic',
 		],
 		'disk.vibeoffice.webhook' => ['vibeoffice webhook received', 'vibeoffice webhook diagnostic'],
 		'disk.vibeoffice.state' => 'vibeoffice state',

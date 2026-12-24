@@ -246,7 +246,7 @@ class FragmentLibrary extends JsonController
 				// really consumes storage
 				storageContext: fn(): StorageAuthorizationContext
 					=> $this->storageBaseline($templateId, $documentType),
-				complexNodeConnectionsAvailable: Feature::instance()->areComplexNodeConnectionsAvailable(),
+				complexNodeConnectionsAvailable: true,
 			)),
 			static fn(PrepareInsertResponse $response): array
 				=> PreparedInsertDto::fromResponse($response)->jsonSerialize(),
@@ -309,7 +309,7 @@ class FragmentLibrary extends JsonController
 				userId: $this->getUserId(),
 				languageId: $this->getLanguageId(),
 				targetDocumentType: $documentType,
-				complexNodeConnectionsAvailable: Feature::instance()->areComplexNodeConnectionsAvailable(),
+				complexNodeConnectionsAvailable: true,
 			)),
 			static fn(PrepareStockInsertResponse $response): array
 				=> PreparedStockInsertDto::fromResponse($response)->jsonSerialize(),

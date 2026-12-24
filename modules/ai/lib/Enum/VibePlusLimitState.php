@@ -8,4 +8,5 @@ enum VibePlusLimitState
 	case TechnicalLimit;
 	case BuyWithDemo;
 	case BuyWithoutDemo;
+	case UpgradeVibePlus;
 }

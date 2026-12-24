@@ -42,7 +42,7 @@ class CSocServYandexAuth extends CSocServAuth
 			array("yandex_appsecret", GetMessage("socserv_yandex_client_secret"), "", array("text", 40)),
 			array(
 				'note' => getMessage(
-					'socserv_yandex_note_2',
+					'socserv_yandex_note_2_MSGVER_1',
 					array(
 						'#URL#' => \CYandexOAuthInterface::getRedirectUri(),
 						'#MAIL_URL#' => (string)(new Uri('/bitrix/tools/mail_oauth.php'))->toAbsolute(),

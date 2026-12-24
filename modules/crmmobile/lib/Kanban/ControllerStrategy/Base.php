@@ -15,6 +15,7 @@ use Bitrix\Crm\Kanban\EntityActivityCounter;
 use Bitrix\Crm\Security\Manager;
 use Bitrix\CrmMobile\Public\Feature\UnifiedFiltersFlag;
 use Bitrix\CrmMobile\Kanban\Kanban;
+use Bitrix\CrmMobile\SystemField\UnavailableFieldFilter;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Result;
 use Bitrix\Main\UI\Filter\Options;
@@ -28,6 +29,8 @@ abstract class Base implements StrategyInterface
 	protected array $params;
 	protected int $entityTypeId;
 	protected array $factories = [];
+
+	private ?UnavailableFieldFilter $unavailableFieldFilter = null;
 
 	public function setParams(array $params): Base
 	{
@@ -83,7 +86,17 @@ abstract class Base implements StrategyInterface
 		}
 		elseif ($presetId === self::TMP_FILTER_PRESET_ID)
 		{
-			$data = FilterRequest::buildTmpPresetSettings($this->getCurrentFilter());
+			// The conditions come from the device and are saved for the reader, so a closed field is dropped
+			// before it reaches the options, not only when they are read.
+			$currentFilter = $this->getCurrentFilter();
+			if (is_array($currentFilter))
+			{
+				$currentFilter['tmpFields'] = $this->getUnavailableFieldFilter()->sanitizeFilter(
+					FilterRequest::extractTmpFields($currentFilter)
+				);
+			}
+
+			$data = FilterRequest::buildTmpPresetSettings($currentFilter);
 		}
 		else
 		{
@@ -141,7 +154,7 @@ abstract class Base implements StrategyInterface
 	 */
 	protected function openStorageForWrite(Options $filterOptions): Options
 	{
-		return new Options($filterOptions->getId(), $filterOptions->getDefaultPresets());
+		return new Options($filterOptions->getId(), $filterOptions->getDefaultPresets() ?? []);
 	}
 
 	/**
@@ -236,7 +249,7 @@ abstract class Base implements StrategyInterface
 		$ids = array_column($items, $columnIdName);
 		$entityTypeName = $this->getEntityType();
 
-		return Manager::resolveController($entityTypeName)->getPermissionAttributes($entityTypeName, $ids);
+		return Manager::resolveController($entityTypeName)?->getPermissionAttributes($entityTypeName, $ids);
 	}
 
 	public function prepareFilterPresets(Entity $entity, array $presets, ?string $defaultPresetName): array
@@ -247,7 +260,7 @@ abstract class Base implements StrategyInterface
 		{
 			$name = html_entity_decode($preset['name'] ?? '', ENT_QUOTES);
 
-			if ($id === null || $id === 'default_filter' || $id === 'tmp_filter')
+			if ($id === 'default_filter' || $id === 'tmp_filter')
 			{
 				continue;
 			}
@@ -285,14 +298,12 @@ abstract class Base implements StrategyInterface
 
 	public function changeCategory(array $ids, int $categoryId): Result
 	{
-		$kanban = $this->getKanbanInstance();
-		$userPermissions = $kanban->getCurrentUserPermissions();
-
-		return $kanban->getEntity()->updateItemsCategory($ids, $categoryId, $userPermissions);
+		return $this->getKanbanInstance()->getEntity()->updateItemsCategory($ids, $categoryId);
 	}
 
 	protected function getKanbanInstance(): Kanban
 	{
+		// @phpstan-ignore return.type (crm getInstance() declares self, creates the instance by new static)
 		return Kanban::getInstance($this->getEntityType(), $this->getFilterParams());
 	}
 
@@ -306,9 +317,39 @@ abstract class Base implements StrategyInterface
 		return $this->factories[$entityTypeId];
 	}
 
-	public function getCurrentFilter()
+	public function getCurrentFilter(): mixed
 	{
 		return $this->params['filter'] ?? null;
+	}
+
+	protected function getUnavailableFieldFilter(): UnavailableFieldFilter
+	{
+		if ($this->unavailableFieldFilter === null)
+		{
+			$this->unavailableFieldFilter = new UnavailableFieldFilter(
+				$this->getEntityTypeId(),
+				Container::getInstance()->getContext()->getUserId(),
+				$this->getCategoryIdOfTheSelection(),
+			);
+		}
+
+		return $this->unavailableFieldFilter;
+	}
+
+	/**
+	 * The pipeline the selection is narrowed to, or `null` when the rows may come from any pipeline: a kanban
+	 * of every pipeline, of no pipeline or of a pipeline of another entity type.
+	 */
+	protected function getCategoryIdOfTheSelection(): ?int
+	{
+		$categoryId = $this->getFilterParams()['CATEGORY_ID'] ?? null;
+		$factory = Container::getInstance()->getFactory($this->getEntityTypeId());
+		if ($categoryId === null || !$factory?->isCategoriesSupported())
+		{
+			return null;
+		}
+
+		return $factory->getCategory((int)$categoryId)?->getId();
 	}
 
 	/**

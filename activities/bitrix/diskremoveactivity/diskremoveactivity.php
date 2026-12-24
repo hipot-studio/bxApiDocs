@@ -1,8 +1,12 @@
 <?
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED!==true)die();
 
+use Bitrix\Bizproc\FieldType;
+use Bitrix\Main\Localization\Loc;
+
 class CBPDiskRemoveActivity
 	extends CBPActivity
+	implements IBPConfigurableActivity
 {
 	public function __construct($name)
 	{
@@ -100,11 +104,38 @@ class CBPDiskRemoveActivity
 		);
 	}
 
+	public static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		return [
+			'SourceId' => [
+				'Name' => Loc::getMessage('BPDRMV_PD_SOURCE_ID') ?? '',
+				'Description' => Loc::getMessage('BPDRMV_PD_SOURCE_ID_DESCR') ?? '',
+				'FieldName' => 'source_id',
+				// Not INT: the int control strips a pasted expression down to its digits
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'DeletedBy' => [
+				'Name' => Loc::getMessage('BPDRMV_PD_DELETED_BY') ?? '',
+				'FieldName' => 'deleted_by',
+				'Type' => FieldType::USER,
+				// The legacy dialog took a list, and a single field would keep only its first entry on resave
+				'Multiple' => true,
+			],
+		];
+	}
+
 	public static function GetPropertiesDialogValues($documentType, $activityName, &$arWorkflowTemplate, &$arWorkflowParameters, &$arWorkflowVariables, $currentValues, &$arErrors)
 	{
 		$arErrors = array();
 
-		$properties = array('SourceId' => $currentValues['source_id'], 'DeletedBy' => $currentValues['deleted_by']);
+		// The form of the new designer is built from the map and omits a field it has no value for
+		$properties = array(
+			'SourceId' => $currentValues['source_id'] ?? '',
+			'DeletedBy' => $currentValues['deleted_by'] ?? '',
+		);
 
 		if (
 			empty($properties['SourceId'])
@@ -112,6 +143,17 @@ class CBPDiskRemoveActivity
 			&& CBPDocument::IsExpression($currentValues['source_id_x'])
 		)
 			$properties['SourceId'] = $currentValues['source_id_x'];
+
+		// A pasted ID may carry spaces between its digits, and loadById() would read only the digits before
+		// the first one; leading zeros are dropped, as loadById() reads them. Anything else that is not a positive ID
+		// would point at another object: refused as empty.
+		if (is_string($properties['SourceId']) && !CBPDocument::IsExpression($properties['SourceId']))
+		{
+			$sourceId = preg_replace('/[\s\p{Zs}]+/u', '', $properties['SourceId']);
+			$properties['SourceId'] = is_string($sourceId) && preg_match('/^0*([1-9]\d*)$/D', $sourceId, $matches)
+				? $matches[1]
+				: '';
+		}
 
 		if (!CBPDocument::IsExpression($properties['DeletedBy']))
 			$properties['DeletedBy'] = CBPHelper::UsersStringToArray($properties['DeletedBy'], $documentType, $arErrors);

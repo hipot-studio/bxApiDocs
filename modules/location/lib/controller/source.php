@@ -4,6 +4,7 @@ namespace Bitrix\Location\Controller;
 
 use Bitrix\Location\Infrastructure\Service\ErrorService;
 use Bitrix\Location\Service;
+use Bitrix\Location\Source\Osm\OsmSource;
 use Bitrix\Main\Engine\ActionFilter\Cors;
 
 /**
@@ -24,13 +25,25 @@ class Source extends \Bitrix\Main\Engine\Controller
 		return [];
 	}
 
-	public function getPropsAction(): array
+	/**
+	 * Returns the current source code and its JS params.
+	 *
+	 * @param string $rejectedToken OSM token that the client reports as rejected: the server checks it with the gateway
+	 * and replaces it only if the gateway rejects it.
+	 * @return array
+	 */
+	public function getPropsAction(string $rejectedToken = ''): array
 	{
 		$sourceCode = '';
 		$sourceParams = [];
 
 		if($source = Service\SourceService::getInstance()->getSource())
 		{
+			if ($rejectedToken !== '' && $source instanceof OsmSource)
+			{
+				$source->checkRejectedToken($rejectedToken);
+			}
+
 			$sourceCode = $source->getCode();
 			$sourceParams = $source->getJSParams();
 		}

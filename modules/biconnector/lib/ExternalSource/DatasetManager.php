@@ -36,6 +36,7 @@ class DatasetManager
 		array $settings = [],
 		?int $sourceId = null,
 		?array $tableGroupIds = null,
+		?callable $beforeCommit = null,
 	): Main\Result
 	{
 		$result = new Main\Result();
@@ -154,6 +155,19 @@ class DatasetManager
 
 		if ($result->isSuccess())
 		{
+			if ($beforeCommit !== null)
+			{
+				try
+				{
+					$beforeCommit((int)$id);
+				}
+				catch (\Throwable $exception)
+				{
+					self::rollback($connection);
+
+					throw $exception;
+				}
+			}
 			$connection->commitTransaction();
 			$result->setData([
 				'id' => $id,
@@ -783,6 +797,33 @@ class DatasetManager
 		])->fetchCollection();
 
 		return $datasetSettingsResult;
+	}
+
+	/**
+	 * Map of the fields of one dataset: code of the field in the source => name of the field in BI.
+	 *
+	 * The code of the table is not unique among datasets, so a map built by it may mix the fields of several of them.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function getMapFieldsByDatasetId(int $datasetId): array
+	{
+		$datasetFieldsResult = Internal\ExternalDatasetFieldTable::getList([
+			'select' => ['EXTERNAL_CODE', 'NAME'],
+			'filter' => [
+				'=DATASET_ID' => $datasetId,
+			],
+		])
+			->fetchCollection()
+		;
+
+		$mapFields = [];
+		foreach ($datasetFieldsResult as $field)
+		{
+			$mapFields[$field->getExternalCode()] = $field->getName();
+		}
+
+		return $mapFields;
 	}
 
 	/**

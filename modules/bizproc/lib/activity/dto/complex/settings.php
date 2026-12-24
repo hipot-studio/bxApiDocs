@@ -18,6 +18,11 @@ final class Settings implements Arrayable, \JsonSerializable
 		 * address a condition is saved at cannot move when a node starts declaring another block.
 		 */
 		public readonly bool $conditionInNodeProperty = false,
+		/**
+		 * The exit of the node is chosen by the outcome of its own logic: a rule with an output runs only
+		 * when the outcome named by that output matches, and the node leaves by that output (C-OUTCOMES).
+		 */
+		public readonly bool $outputByOutcome = false,
 	) {}
 
 	/**
@@ -81,6 +86,7 @@ final class Settings implements Arrayable, \JsonSerializable
 			useGlobalActionCatalog: (bool)($data['useGlobalActionCatalog'] ?? false),
 			relationAction: $relationAction,
 			conditionInNodeProperty: (bool)($data['conditionInNodeProperty'] ?? false),
+			outputByOutcome: (bool)($data['outputByOutcome'] ?? false),
 		);
 	}
 
@@ -92,6 +98,12 @@ final class Settings implements Arrayable, \JsonSerializable
 			'relationAction' => $this->relationAction?->toArray(),
 			'conditionInNodeProperty' => $this->conditionInNodeProperty,
 		];
+
+		// written only when set: the settings of every other node keep the shape they always had
+		if ($this->outputByOutcome)
+		{
+			$result['outputByOutcome'] = true;
+		}
 
 		if ($this->availableBlocks !== null)
 		{

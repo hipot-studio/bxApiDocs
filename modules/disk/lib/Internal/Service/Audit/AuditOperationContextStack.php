@@ -65,6 +65,16 @@ final class AuditOperationContextStack
 		}
 	}
 
+	public static function isAuditSkipped(): bool
+	{
+		return self::current()?->skipAudit ?? false;
+	}
+
+	public static function runWithoutAudit(callable $callback): mixed
+	{
+		return self::runWithContext(AuditOperationContext::create(skipAudit: true), $callback);
+	}
+
 	public static function runWithContextIfEmpty(AuditOperationContext $context, callable $callback): mixed
 	{
 		if (self::current() !== null)

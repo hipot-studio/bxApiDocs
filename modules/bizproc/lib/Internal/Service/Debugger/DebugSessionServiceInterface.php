@@ -52,6 +52,12 @@ interface DebugSessionServiceInterface
 
 	public function flush(): void;
 
+	/**
+	 * Saves like {@see flush()}, but leaves the stored row of the session as it is when none of its fields has
+	 * changed since the last save of the session in this hit: only the traces are written then.
+	 */
+	public function flushTraces(): void;
+
 	public function getLogs(): Logs;
 
 	public function getMetrics(): Metrics;

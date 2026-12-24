@@ -2,21 +2,27 @@
 
 namespace Bitrix\Disk;
 
+use Bitrix\Disk\Document\Models\DocumentSessionTable;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryNudgeHandler;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkSupportService;
 use Bitrix\Disk\Internal\Enum\ExternalLinkScenario;
 use Bitrix\Disk\Internal\Enum\SharingMemberType;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkScenarioRegistry;
 use Bitrix\Disk\Internal\Service\ExternalLink\MailAttachmentLinkContract;
 use Bitrix\Disk\Internal\Service\Folder\MailAttachmentsFolderPredicate;
+use Bitrix\Disk\Internal\Service\Rights\RightsRevokeSessionTerminator;
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
 use Bitrix\Disk\Internal\Service\Sync\Access\PublicAccessPublisher;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\JournalWriter;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TombstoneReason;
+use Bitrix\Disk\Internal\Service\Trash\TrashSessionTerminator;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UniqueCodeBackfiller;
 use Bitrix\Disk\Internal\Service\Audit\AuditObjectEventProducer;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\Internal\Service\Audit\AuditPublicLinkEventProducer;
+use Bitrix\Disk\Internal\Service\Audit\AuditCommitBoundary;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionException;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
@@ -132,6 +138,12 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 	 * again only to restore them a moment later {@see recalculateDeletedTypeAfterRestore()}.
 	 */
 	protected bool $journalCascadeChild = false;
+
+	/**
+	 * Whether this file has sessions waiting for the drop of the trash, when the restore of a folder has asked it for
+	 * the whole portion at once {@see Folder::restore()}; null - not known, the restore of the file asks itself.
+	 */
+	protected ?bool $hasDropPendingSessions = null;
 
 	private ?JournalWriter $journalWriter = null;
 
@@ -1510,6 +1522,105 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 	}
 
 	/**
+	 * A move recalculates the rights of the object, so an editor who has lost the right must not go on writing
+	 * (Bitrix24 task 794061).
+	 */
+	protected function scheduleSessionTerminationAfterMove(int $movedBy): void
+	{
+		ServiceLocator::getInstance()
+			->get(RightsRevokeSessionTerminator::class)
+			->scheduleFor($this->getRealObject() ?? $this, $movedBy)
+		;
+	}
+
+	/**
+	 * Writes the object to the trash can in one transaction with the run of its deletion taken under the lock of its
+	 * row: a restore and another deletion of the object wait for the commit, and the run is kept with the object, so
+	 * their run is later whatever the clock of the database says (Bitrix24 task 798630). A deletion run in no
+	 * transaction gets one for the write of the object, and what the write leaves to the confirmed commit (the
+	 * notification of the author of a shared file among them) runs after the commit of it. A link needs no run: its
+	 * original lives on.
+	 *
+	 * @param \Closure $write `fn(): bool`, the write of the object to the trash can
+	 * @param int|null $deletionRun set to the run of the deletion, null for a link
+	 */
+	protected function writeToTrashInOrder(\Closure $write, ?int &$deletionRun): bool
+	{
+		$deletionRun = null;
+		if ($this->isLink())
+		{
+			return (bool)$write();
+		}
+
+		$terminator = ServiceLocator::getInstance()->get(TrashSessionTerminator::class);
+		$connection = Application::getConnection();
+		if ((new AuditTransaction($connection))->hasOpenDatabaseTransaction())
+		{
+			$deletionRun = $terminator->takeDeletionRunOf($this);
+
+			return (bool)$write();
+		}
+
+		$boundary = new AuditCommitBoundary($connection);
+		$connection->startTransaction();
+		try
+		{
+			$success = (bool)AuditTransaction::runWithExternalCommitOwner(
+				$boundary,
+				function () use ($terminator, $write, &$deletionRun): bool {
+					$deletionRun = $terminator->takeDeletionRunOf($this);
+
+					return (bool)$write();
+				},
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+		$connection->commitTransaction();
+		$boundary->confirmCommitted();
+
+		return $success;
+	}
+
+	/**
+	 * The trash can keeps the rights of the owner and the editors, so a check of the rights finds none of their
+	 * sessions: the deletion itself ends them (Bitrix24 task 798338). The call waits for the commit of the
+	 * transaction the deletion runs in, so that a rolled back deletion ends nothing. A link is left alone: its
+	 * original lives on.
+	 *
+	 * @param int $deletionRun the run of the deletion taken with the write of the object, see
+	 *     self::writeToTrashInOrder()
+	 */
+	protected function scheduleSessionTerminationAfterTrash(
+		int $deletedBy,
+		?AuditTransaction $auditTransaction,
+		int $deletionRun,
+	): void
+	{
+		if ($this->isLink())
+		{
+			return;
+		}
+
+		$terminator = ServiceLocator::getInstance()->get(TrashSessionTerminator::class);
+		$schedule = function () use ($terminator, $deletedBy, $deletionRun): void {
+			$terminator->scheduleFor($this, $deletedBy, $deletionRun);
+		};
+		if ($auditTransaction !== null)
+		{
+			$auditTransaction->addAfterCommit($schedule);
+		}
+		else
+		{
+			$schedule();
+		}
+	}
+
+	/**
 	 * @param Folder $folder
 	 * @param  int   $movedBy
 	 * @return $this|null
@@ -1561,13 +1672,19 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 
 		$subscribersAfterMove = $subscriberManager->collectSubscribersSmart($this);
 		ObjectTable::updateSyncTime($this->id, new DateTime());
+		// the move may end the cover of a link to a folder inside by a link to a folder above (task 795758)
+		$storagesOfLinksInside = ($this instanceof Folder && !$this->isLink())
+			? (new FolderLinkCoverage())->touchLinksToSubtreeOf((int)$this->id)
+			: [];
 		$afterCommit = function () use (
 			$driver,
 			$subscriberManager,
 			$subscribersBeforeMove,
 			$subscribersAfterMove,
 			$movedBy,
+			$storagesOfLinksInside,
 		): void {
+			$this->scheduleSessionTerminationAfterMove((int)$movedBy);
 			$driver->getDeletedLogManager()->markAfterMove(
 				$this,
 				array_unique(array_diff($subscribersBeforeMove, $subscribersAfterMove)),
@@ -1575,7 +1692,10 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 			);
 			if($this instanceof Folder)
 			{
-				$driver->cleanCacheTreeBitrixDisk(array_keys($subscribersAfterMove));
+				$driver->cleanCacheTreeBitrixDisk(array_unique(array_merge(
+					array_keys($subscribersAfterMove),
+					$storagesOfLinksInside,
+				)));
 			}
 			$driver->sendChangeStatus($subscribersAfterMove);
 			$driver->sendChangeStatus($subscriberManager->collectSubscribersFromSubtree($this));
@@ -2182,6 +2302,12 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 				return false;
 			}
 
+			// in the transaction of the restore: a file back from the trash never keeps the wait of its drop
+			if ($this instanceof File && !$this->isLink() && $this->hasDropPendingSessions !== false)
+			{
+				DocumentSessionTable::reactivateDropPendingKeepingSave((int)$this->id);
+			}
+
 			//we have to delete links which are in trashcan. It's special case. @see \Bitrix\Disk\BaseObject::markDeletedInternal.
 			$links = BaseObject::getModelList([
 				'filter' => [
@@ -2217,6 +2343,10 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 		{
 			$event = new Event(Driver::INTERNAL_MODULE_ID, 'onAfterRestoreObject', [$this, $restoredBy]);
 			$event->send();
+			if ($this instanceof File)
+			{
+				DeliveryNudgeHandler::onAfterRestoreObject($this);
+			}
 		}
 
 		return $status;
@@ -2252,6 +2382,7 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 			}
 		}
 
+		$newRoots = [];
 		foreach ($parents as $parent)
 		{
 			if(!$parent instanceof Folder || !$parent->isDeleted())
@@ -2266,21 +2397,40 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 				{
 					continue;
 				}
-				if (isset($chainFolderIds[(int)$childPotentialRoot->getId()]))
+				$isChainFolder = isset($chainFolderIds[(int)$childPotentialRoot->getId()]);
+				if ($isChainFolder)
 				{
 					// a folder of the chain is restored right below, so its trashing here is not news for the journal
 					$childPotentialRoot->journalCascadeChild = true;
 				}
+				$isNewRoot = !$isChainFolder
+					&& (int)$childPotentialRoot->getDeletedType() === ObjectTable::DELETED_TYPE_CHILD
+				;
+				$isMarked = false;
 				if($childPotentialRoot instanceof Folder)
 				{
 					/** @var $childPotentialRoot Folder */
-					$childPotentialRoot->markDeletedNonRecursiveInternal($childPotentialRoot->getDeletedBy());
+					$isMarked = $childPotentialRoot->markDeletedNonRecursiveInternal(
+						$childPotentialRoot->getDeletedBy(),
+					);
 				}
 				elseif($childPotentialRoot instanceof File)
 				{
-					$childPotentialRoot->markDeletedInternal($childPotentialRoot->getDeletedBy());
+					$isMarked = $childPotentialRoot->markDeletedInternal($childPotentialRoot->getDeletedBy());
+				}
+				if ($isNewRoot && $isMarked)
+				{
+					$newRoots[$childPotentialRoot instanceof Folder ? 'folders' : 'files'][] =
+						(int)$childPotentialRoot->getId()
+					;
 				}
 			}
+		}
+
+		// the folders of the chain are restored only below, so their agents are still there to be found
+		if ($newRoots !== [] && $this->isTrashSessionTerminationPendingFor(array_keys($chainFolderIds)))
+		{
+			$this->handTrashSessionTerminationOver($newRoots['folders'] ?? [], $newRoots['files'] ?? []);
 		}
 
 		foreach ($parents as $parent)
@@ -2292,6 +2442,40 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 
 			$parent->restoreNonRecursive($restoredBy);
 		}
+	}
+
+	/**
+	 * Whether the termination of sessions of any of the deleted folders a restore is to bring back is not over. Asked
+	 * before they are back: an agent seeing its folder restored stops and would leave nothing to find.
+	 *
+	 * @param int[] $folderIds
+	 */
+	protected function isTrashSessionTerminationPendingFor(array $folderIds): bool
+	{
+		$terminator = ServiceLocator::getInstance()->get(TrashSessionTerminator::class);
+		foreach ($folderIds as $folderId)
+		{
+			if ($terminator->isPendingFor((int)$folderId))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * A restore brings folders back from the trash, so their termination of sessions stops: the objects it leaves in
+	 * the trash as roots of their own go on with it by themselves (Bitrix24 task 798626).
+	 *
+	 * They go to one agent of a job by their ids, see TrashSessionTerminator::handOverLeftInTrash().
+	 *
+	 * @param int[] $folderIds
+	 * @param int[] $fileIds
+	 */
+	protected function handTrashSessionTerminationOver(array $folderIds, array $fileIds): void
+	{
+		ServiceLocator::getInstance()->get(TrashSessionTerminator::class)->handOverLeftInTrash($folderIds, $fileIds);
 	}
 
 	/**

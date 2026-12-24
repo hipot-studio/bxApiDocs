@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\TemplateBlock;
 
 use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockUsageValueService;
 use Bitrix\Bizproc\Workflow\Template\Fragment\ReferenceRewriter;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 
@@ -16,16 +17,41 @@ final class TemplateBlockMaterializer
 		array $connectedInputPorts = [],
 	): array
 	{
+		$shape = TemplateBlockUsageValueService::validateShape($usage['Properties'] ?? []);
+		if (!$shape->isSuccess())
+		{
+			throw new class($shape->getErrors(), $usage) extends \Bitrix\Main\ArgumentException {
+				private readonly array $issues;
+
+				public function __construct(array $errors, array $usage)
+				{
+					parent::__construct('Invalid template block usage values', 'InputValuesByPort');
+					$this->issues = array_map(static fn(\Bitrix\Main\Error $error): array => [
+						'code' => $error->getCode(), 'message' => $error->getMessage(),
+						'usageId' => $usage['Name'] ?? '', 'activityName' => $usage['Name'] ?? '',
+						'definitionId' => $usage['Properties']['DefinitionId'] ?? '',
+					] + $error->getCustomData(), $errors);
+				}
+
+				public function getErrors(): array
+				{
+					return $this->issues;
+				}
+			};
+		}
 		$usage['Children'] = [];
 		$usage['Properties'] ??= [];
-		unset($usage['Properties']['TemplateBlockValuePolicy'], $usage['Properties']['TemplateBlockInputPolicy']);
-		foreach (['Links', 'InputNames', 'OutputNames', 'InputTypes', 'Outputs', 'InputRules', 'ConnectedInputPorts'] as $key)
+		unset($usage['Properties']['TemplateBlockValuePolicy'], $usage['Properties']['TemplateBlockInputPolicy'],
+			$usage['Properties']['TemplateBlockOutputPolicy']);
+		foreach (['Links', 'InputNames', 'OutputNames', 'InputTypes', 'Outputs',
+			'InputRules', 'OutputRules', 'ConnectedInputPorts'] as $key)
 		{
 			$usage['Properties'][$key] = [];
 		}
 		$usage['Properties']['MaterializationError'] = '';
 		$usage['Properties']['TemplateBlockValuePolicy'] = 1;
-		$usage['Properties']['TemplateBlockInputPolicy'] = 1;
+		$usage['Properties']['TemplateBlockInputPolicy'] = 2;
+		$usage['Properties']['TemplateBlockOutputPolicy'] = 1;
 		if ($definition === null)
 		{
 			$usage['Properties']['MaterializationError'] = 'DefinitionMissing';
@@ -50,16 +76,31 @@ final class TemplateBlockMaterializer
 		{
 			TemplateBlockDefinition::validateInputPort($contract, $portId, $definition->getId());
 		}
-		$usage['Properties']['ConnectedInputPorts'] = array_values(array_unique($connectedInputPorts));
 		$inputNames = [];
 		$outputNames = [];
+		$inputRules = [];
+		$outputRules = [];
+		$legacySources = [];
 		foreach ($contract['ControlInputs'] as $port)
 		{
 			$inputNames[(int)substr($port['Id'], 1)] = $port['Targets'];
-			$usage['Properties']['InputRules'][$port['Id']] = array_key_exists('Inputs', $port) ? $port['Inputs'] : null;
+			$inputRules[$port['Id']] = array_key_exists('Inputs', $port) ? $port['Inputs'] : null;
 		}
 		foreach ($contract['ControlOutputs'] as $port)
 		{
+			TemplateBlockDefinition::validateOutputPort($contract, $port['Id'], $definition->getId(), 'structuralDraft');
+			$outputRules[$port['Id']] = array_key_exists('Outputs', $port) ? $port['Outputs'] : null;
+			if ($outputRules[$port['Id']] === null)
+			{
+				foreach ($contract['Outputs'] as $id => $descriptor)
+				{
+					if (array_key_exists('Source', $descriptor))
+					{
+						$legacySources[$id] = $descriptor['Source'];
+					}
+				}
+			}
+
 			foreach ($port['Sources'] as $source)
 			{
 				$outputNames[$source] = (int)substr($port['Id'], 1);
@@ -70,14 +111,14 @@ final class TemplateBlockMaterializer
 		);
 		$map[TemplateBlockDefinition::INPUT_OBJECT] = $name;
 		$outputs = $contract['Outputs'];
-		$sources = array_map(static fn(array $output): string => $output['Source'], $outputs);
 		$result = (new ReferenceRewriter())->rewriteTemplateBlock(
 			[[
 				'Name' => $name,
 				'Properties' => [
 					'InputNames' => $inputNames,
 					'OutputNames' => $outputNames,
-					'Sources' => $sources,
+					'Sources' => $legacySources,
+					'OutputRules' => $outputRules,
 				],
 				'Children' => $definition->getChildren(),
 			]],
@@ -85,11 +126,16 @@ final class TemplateBlockMaterializer
 			$map,
 		);
 		$rewritten = $result['nodes'][0];
-		foreach ($outputs as $id => &$output)
+		foreach ($rewritten['Properties']['Sources'] as $id => $source)
 		{
-			$output['Source'] = $rewritten['Properties']['Sources'][$id];
+			$outputs[$id]['Source'] = $source;
 		}
-		unset($output);
+		if ($externalControlEndpoint || $this->hasExternalReference($result['unresolved']))
+		{
+			$usage['Properties']['MaterializationError'] = 'ExternalReference';
+
+			return $usage;
+		}
 
 		$usage['Children'] = $this->withoutNodes($rewritten['Children']);
 		$usage['Properties']['Links'] = $result['links'];
@@ -97,10 +143,9 @@ final class TemplateBlockMaterializer
 		$usage['Properties']['OutputNames'] = $rewritten['Properties']['OutputNames'];
 		$usage['Properties']['InputTypes'] = $contract['Inputs'];
 		$usage['Properties']['Outputs'] = $outputs;
-		if ($externalControlEndpoint || $this->hasExternalReference($result['unresolved']))
-		{
-			$usage['Properties']['MaterializationError'] = 'ExternalReference';
-		}
+		$usage['Properties']['OutputRules'] = $rewritten['Properties']['OutputRules'];
+		$usage['Properties']['InputRules'] = $inputRules;
+		$usage['Properties']['ConnectedInputPorts'] = array_values(array_unique($connectedInputPorts));
 
 		return $usage;
 	}

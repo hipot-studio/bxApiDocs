@@ -12,7 +12,7 @@ use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
 
 final class NewCheckInEnabledFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (!(new CheckInFeature())->isEnabled())
 		{

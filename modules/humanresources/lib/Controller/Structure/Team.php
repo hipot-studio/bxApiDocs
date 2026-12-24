@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\HumanResources\Controller\Structure;
 
-use Bitrix\HumanResources\Access\Strategy\NodeAccessCheckStrategy;
 use Bitrix\HumanResources\Command\Structure\Node\Enum\UserAddStrategy;
 use Bitrix\HumanResources\Access\StructureActionDictionary;
 use Bitrix\HumanResources\Command\Structure\Node\CreateNodeCommand;
@@ -14,9 +13,10 @@ use Bitrix\HumanResources\Exception\CommandException;
 use Bitrix\HumanResources\Exception\CommandValidateException;
 use Bitrix\HumanResources\Item\Structure;
 use Bitrix\HumanResources\Item;
+use Bitrix\HumanResources\Internals\Attribute;
+use Bitrix\HumanResources\Type\AccessibleItemType;
 use Bitrix\HumanResources\Type\NodeEntityType;
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\Engine\ActionFilter\Attribute\Access\ActionAccess;
 use Bitrix\Main\Validation\ValidationService;
 
 class Team extends Controller
@@ -50,10 +50,10 @@ class Team extends Controller
 	 * @throws CommandException
 	 * @throws CommandValidateException
 	 */
-	#[ActionAccess(
-		action: StructureActionDictionary::ACTION_TEAM_CREATE,
-		strategy: NodeAccessCheckStrategy::class,
-		strategyArgs: ['requestKeys' => ['parentId']],
+	#[Attribute\StructureActionAccess(
+		permission: StructureActionDictionary::ACTION_TEAM_CREATE,
+		itemType: AccessibleItemType::NODE,
+		itemParentIdRequestKey: 'parentId',
 	)]
 	public function createAction(
 		string $name,

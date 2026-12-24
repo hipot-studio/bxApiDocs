@@ -8,9 +8,11 @@ use Bitrix\BIConnector\Access\Model\UserAccessItem;
 use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
 use Bitrix\BIConnector\Access\Rls\RlsAccess;
 use Bitrix\BIConnector\Access\Rls\RlsConditionResolver;
+use Bitrix\BIConnector\Access\Rls\RlsLinkSource;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkGraph;
 use Bitrix\Main\Access\AccessibleItem;
 
 class TableRule extends AbstractVariableRule
@@ -220,7 +222,18 @@ class TableRule extends AbstractVariableRule
 
 			if ($viewRoleRuleIds !== [])
 			{
-				$result = array_replace($result, $this->createRlsConditionResolver()->resolve($viewRoleRuleIds));
+				$links = null;
+				$parentViewRoleRuleIds = [];
+				if (Feature::isTableLinksEnabled())
+				{
+					$links = $this->createRlsLinkSource();
+					$parentViewRoleRuleIds = $this->getParentViewRoleRuleIds($links, $viewRoleRuleIds);
+				}
+
+				$result = array_replace(
+					$result,
+					$this->createRlsConditionResolver()->resolve($viewRoleRuleIds, $links, $parentViewRoleRuleIds),
+				);
 			}
 		}
 		catch (\Throwable $exception)
@@ -246,6 +259,50 @@ class TableRule extends AbstractVariableRule
 	protected function createRlsConditionResolver(): RlsConditionResolver
 	{
 		return new RlsConditionResolver($this->user->getUserId());
+	}
+
+	protected function createRlsLinkSource(): RlsLinkSource
+	{
+		return new RlsLinkSource();
+	}
+
+	/**
+	 * Links of the cells of the roles that view the tables of the chains above the linked tables, by table code.
+	 * A chain is followed no further than one step past the deepest one the graph allows and stops at a table
+	 * it has passed: saved links may still hold a cycle or a longer chain, which the resolver refuses.
+	 *
+	 * @param RlsLinkSource $links
+	 * @param array<string, array<int, int[]>> $viewRoleRuleIds
+	 *
+	 * @return array<string, array<int, int[]>>
+	 */
+	private function getParentViewRoleRuleIds(RlsLinkSource $links, array $viewRoleRuleIds): array
+	{
+		$result = [];
+		foreach ($viewRoleRuleIds as $tableCode => $roleRuleIds)
+		{
+			if ($roleRuleIds === [])
+			{
+				continue;
+			}
+
+			$visited = [(string)$tableCode => true];
+			$current = (string)$tableCode;
+			for ($step = 0; $step <= TableLinkGraph::MAX_DEPTH; $step++)
+			{
+				$parentTableCode = $links->findLink($current)?->getParentTableCode();
+				if ($parentTableCode === null || isset($visited[$parentTableCode]))
+				{
+					break;
+				}
+
+				$visited[$parentTableCode] = true;
+				$result[$parentTableCode] ??= $this->getViewRoleRuleIds($parentTableCode);
+				$current = $parentTableCode;
+			}
+		}
+
+		return $result;
 	}
 
 	/**
@@ -344,7 +401,7 @@ class TableRule extends AbstractVariableRule
 	 *
 	 * @param string $tableCode
 	 *
-	 * @return list<int[]>
+	 * @return array<int, int[]> By role.
 	 */
 	private function getViewRoleRuleIds(string $tableCode): array
 	{
@@ -356,7 +413,7 @@ class TableRule extends AbstractVariableRule
 		$existingGroupIds = $this->getExistingGroupIds();
 
 		$result = [];
-		foreach ($this->user->getTableRightsByRole() as $roleRights)
+		foreach ($this->user->getTableRightsByRole() as $roleId => $roleRights)
 		{
 			if (self::isTableAllowedForRole(
 				$roleRights,
@@ -365,7 +422,7 @@ class TableRule extends AbstractVariableRule
 				$existingGroupIds,
 			))
 			{
-				$result[] = $roleRights['rules'][$tableCode] ?? [];
+				$result[(int)$roleId] = $roleRights['rules'][$tableCode] ?? [];
 			}
 		}
 

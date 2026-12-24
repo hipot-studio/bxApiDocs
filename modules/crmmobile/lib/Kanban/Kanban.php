@@ -88,10 +88,10 @@ class Kanban extends \Bitrix\Crm\Kanban
 	 * Therefore, we bring the field values to the format for mobile.
 	 *
 	 * @param array $data
-	 * @param $value
+	 * @param mixed $value
 	 * @param array|null $displayedFieldsValues
 	 */
-	protected function prepareField(array &$data, $value, ?array $displayedFieldsValues = []): void
+	protected function prepareField(array &$data, mixed $value, ?array $displayedFieldsValues = []): void
 	{
 		if (
 			isset($data['code'], $displayedFieldsValues[$data['code']])

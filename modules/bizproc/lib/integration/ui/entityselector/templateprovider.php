@@ -50,7 +50,7 @@ class TemplateProvider extends BaseProvider
 	public function getItems(array $ids): array
 	{
 		$ids = array_filter(array_map('intval', $ids));
-		$templates = $this->filterVisibleTemplates($this->getTemplatesByIds($ids));
+		$templates = $this->filterVisibleTemplates($this->getTemplatesByIds($ids, $this->getDefaultTemplateFilter()));
 		$currentUserId = $this->getCurrentUserId();
 		$isAdmin = $this->isUserWorkflowTemplateAdmin($currentUserId);
 
@@ -113,7 +113,7 @@ class TemplateProvider extends BaseProvider
 		$preselectedItems = $dialog->getPreselectedCollection()->getEntityItems(static::ENTITY_ID);
 		$ids = array_keys($preselectedItems);
 		$templates = $this->filterVisibleTemplates(
-			$this->getTemplatesByIds(array_filter(array_map('intval', $ids)))
+			$this->getTemplatesByIds(array_filter(array_map('intval', $ids)), $this->getListingTemplateFilter())
 		);
 
 		foreach ($templates as $template)
@@ -269,7 +269,7 @@ class TemplateProvider extends BaseProvider
 		}
 	}
 
-	private function getTemplatesByIds(array $ids): EO_WorkflowTemplate_Collection
+	private function getTemplatesByIds(array $ids, ConditionTree $filter): EO_WorkflowTemplate_Collection
 	{
 		if (!$ids)
 		{
@@ -279,7 +279,7 @@ class TemplateProvider extends BaseProvider
 		$query =
 			WorkflowTemplateTable::query()
 				->setSelect(['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE', 'NAME', 'TYPE'])
-				->where($this->getDefaultTemplateFilter())
+				->where($filter)
 		;
 		if (count($ids) === 1)
 		{
@@ -303,7 +303,7 @@ class TemplateProvider extends BaseProvider
 				->setSelect(['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE', 'NAME', 'TYPE'])
 				->where('MODULE_ID', $moduleId)
 				->where('DOCUMENT_TYPE', $documentType)
-				->where($this->getDefaultTemplateFilter())
+				->where($this->getListingTemplateFilter())
 		;
 
 		return $this->fetchVisibleTemplates($query);
@@ -317,7 +317,7 @@ class TemplateProvider extends BaseProvider
 				WorkflowTemplateTable::query()
 					->setDistinct()
 					->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
-					->where($this->getDefaultTemplateFilter())
+					->where($this->getListingTemplateFilter())
 			;
 			$complexDocumentTypes = $query->exec()->fetchAll();
 
@@ -343,7 +343,7 @@ class TemplateProvider extends BaseProvider
 		$query =
 			WorkflowTemplateTable::query()
 				->setSelect(['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE', 'NAME', 'TYPE'])
-				->where($this->getDefaultTemplateFilter())
+				->where($this->getListingTemplateFilter())
 		;
 
 		$search = $searchQuery->getQuery();
@@ -395,6 +395,14 @@ class TemplateProvider extends BaseProvider
 		}
 
 		return $filter->where($autoExecuteFilter);
+	}
+
+	/**
+	 * Templates the dialog offers; a selected template outside of them still shows as selected.
+	 */
+	protected function getListingTemplateFilter(): ConditionTree
+	{
+		return $this->getDefaultTemplateFilter();
 	}
 
 	protected function filterTemplates(EO_WorkflowTemplate_Collection $templates): EO_WorkflowTemplate_Collection

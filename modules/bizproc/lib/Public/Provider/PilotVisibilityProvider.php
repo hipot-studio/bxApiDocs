@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Provider;
 
-use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Exception\Pilot\AudienceUnavailableException;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotAudienceService;
 use Bitrix\Bizproc\Internal\Service\Pilot\RestrictedTemplateArea;
@@ -114,16 +113,12 @@ class PilotVisibilityProvider
 	}
 
 	/**
-	 * Hiding acts regardless of the rollout flag while showing does not: with the feature off the audience is
-	 * never asked, so nobody is a participant and a template living in its pilot version only is available to
-	 * no one. The required behaviour of a switched off feature follows from the same rule.
-	 *
 	 * @param int[] $restricted
 	 * @return int[]
 	 */
 	private function visibleAmong(?int $initiatorId, array $restricted): array
 	{
-		if ($initiatorId === null || $initiatorId <= 0 || !PilotPublicationFeature::isEnabled())
+		if ($initiatorId === null || $initiatorId <= 0)
 		{
 			return [];
 		}

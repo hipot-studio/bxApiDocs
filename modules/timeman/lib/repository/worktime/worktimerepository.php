@@ -17,6 +17,7 @@ use Bitrix\Timeman\Model\Schedule\Shift\ShiftTable;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEvent;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEventCollection;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEventTable;
+use Bitrix\Timeman\Model\Worktime\Record\AutoClosePlan;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordCollection;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordTable;
@@ -171,11 +172,13 @@ class WorktimeRepository
 					)
 				)
 				->where('WORKTIME_RECORD_ID', $recordId)
+				->whereNotIn('EVENT_TYPE', WorktimeEventTable::INTERNAL_EVENT_TYPES)
 				->addGroup('EVENT_TYPE_ALIAS');
 
 			$query = WorktimeEventTable::query()
 				->addSelect('*')
 				->where('WORKTIME_RECORD_ID', $record->getId())
+				->whereNotIn('EVENT_TYPE', WorktimeEventTable::INTERNAL_EVENT_TYPES)
 				->where(Query::filter()->logic('or')
 					->whereIn('ACTUAL_TIMESTAMP', $subQuery)
 					->where('ACTUAL_TIMESTAMP', null)
@@ -197,6 +200,7 @@ class WorktimeRepository
 		return WorktimeEventTable::query()
 			->addSelect('*')
 			->where('WORKTIME_RECORD_ID', $recordId)
+			->whereNotIn('EVENT_TYPE', WorktimeEventTable::INTERNAL_EVENT_TYPES)
 			->addOrder('ACTUAL_TIMESTAMP', 'ASC')
 			->addOrder('ID', 'ASC')
 			->exec()
@@ -227,6 +231,7 @@ class WorktimeRepository
 		$query = WorktimeEventTable::query()
 			->addSelect('*')
 			->whereIn('WORKTIME_RECORD_ID', $recordIds)
+			->whereNotIn('EVENT_TYPE', WorktimeEventTable::INTERNAL_EVENT_TYPES)
 			->addOrder('ACTUAL_TIMESTAMP', 'ASC')
 			->addOrder('ID', 'ASC');
 
@@ -238,6 +243,36 @@ class WorktimeRepository
 		return $query
 			->exec()
 			->fetchCollection();
+	}
+
+	/**
+	 * @param int[] $recordIds
+	 * @return array<int, AutoClosePlan>
+	 */
+	public function findAutoClosePlans(array $recordIds): array
+	{
+		$plans = [];
+		foreach (array_chunk($recordIds, 500) as $batch)
+		{
+			$events = (new Query(WorktimeEventTable::class))
+				->setSelect(['WORKTIME_RECORD_ID', 'RECORDED_VALUE', 'REASON'])
+				->whereIn('WORKTIME_RECORD_ID', $batch)
+				->where('EVENT_TYPE', WorktimeEventTable::INTERNAL_AUTO_CLOSE_PLAN)
+				->where('EVENT_SOURCE', WorktimeEventTable::SYSTEM_EVENT_SOURCE)
+				->addOrder('ID')
+				->exec();
+			while ($event = $events->fetch())
+			{
+				$recordId = (int)$event['WORKTIME_RECORD_ID'];
+				$plan = AutoClosePlan::fromEvent((int)$event['RECORDED_VALUE'], (string)$event['REASON']);
+				if ($plan !== null)
+				{
+					$plans[$recordId] ??= $plan;
+				}
+			}
+		}
+
+		return $plans;
 	}
 
 	public function findLatestRecord($userId): ?WorktimeRecord
@@ -406,7 +441,7 @@ class WorktimeRepository
 		return new Result();
 	}
 
-	public function buildOpenRecordsQuery(Schedule $schedule, ShiftCollection $shiftCollection)
+	public function buildOpenRecordsQuery(Schedule $schedule, ShiftCollection $shiftCollection): ConditionTree
 	{
 		$filter = Query::filter()
 			->where('SCHEDULE_ID', $schedule->getId())

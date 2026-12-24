@@ -72,7 +72,9 @@ final class AttachCatalogBlock
 		foreach (array_slice(array_unique(UrlItem::getUrlsFromText($text)), 0, self::MAX_LINKS_PER_MESSAGE) as $url)
 		{
 			$catalogItemId = $this->detector->detect($url);
-			$preview = $catalogItemId === null ? null : $this->previewService->getPreview($catalogItemId, $authorId);
+			$preview = $catalogItemId === null
+				? null
+				: $this->previewService->getPreview($catalogItemId, $authorId, $url);
 			if ($preview !== null)
 			{
 				return $this->imGate->buildAttach($preview) ?: null;

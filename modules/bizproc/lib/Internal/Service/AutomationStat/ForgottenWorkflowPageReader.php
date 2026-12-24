@@ -19,9 +19,7 @@ final class ForgottenWorkflowPageReader
 
 	private readonly ForgottenWorkflowCounterService $counter;
 
-	private readonly ForgottenWorkflowRowsReader $rows;
-
-	private readonly WorkflowAccessService $access;
+	private readonly WorkflowListItemsBuilder $items;
 
 	public function __construct(
 		private readonly HealthScope $scope,
@@ -32,8 +30,7 @@ final class ForgottenWorkflowPageReader
 	)
 	{
 		$this->counter = $counter ?? new ForgottenWorkflowCounterService();
-		$this->rows = $rows ?? new ForgottenWorkflowRowsReader();
-		$this->access = $access ?? new WorkflowAccessService();
+		$this->items = new WorkflowListItemsBuilder($this->userId, $rows, $access);
 	}
 
 	/** The last page whose offset still fits an integer. */
@@ -76,29 +73,17 @@ final class ForgottenWorkflowPageReader
 		$hasNextPage = count($workflowIds) > self::PAGE_SIZE;
 		$workflowIds = array_slice($workflowIds, 0, self::PAGE_SIZE);
 
-		$rows = $this->rows->read($workflowIds);
-		$manageable = array_flip($this->access->filterManageableWorkflowIds(
-			array_map(static fn (array $row): ?array => $row['documentId'], $rows),
-			$this->userId,
-		));
-
-		$isAdmin = null;
-		$checkAdmin = function () use (&$isAdmin): bool {
-			return $isAdmin ??= (new \CBPWorkflowTemplateUser($this->userId))->isAdmin();
-		};
-
 		$items = [];
-		foreach ($rows as $workflowId => $row)
+		foreach ($this->items->build($workflowIds) as $item)
 		{
-			$workflowId = (string)$workflowId;
-			$canManage = isset($manageable[$workflowId]);
+			// the fields of the contract of the list of the forgotten processes, and nothing besides
 			$items[] = [
-				'workflowId' => $workflowId,
-				'startedBy' => $row['startedBy'],
-				'executors' => $row['executors'],
-				'waitingTime' => $row['waitingTime'],
-				'canManage' => $canManage,
-				'task' => $this->resolveTask($row['taskId'], $row['executors'], $canManage, $checkAdmin),
+				'workflowId' => $item['workflowId'],
+				'startedBy' => $item['startedBy'],
+				'executors' => $item['executors'],
+				'waitingTime' => $item['waitingTime'],
+				'canManage' => $item['canManage'],
+				'task' => $item['task'],
 			];
 		}
 
@@ -106,34 +91,5 @@ final class ForgottenWorkflowPageReader
 			'items' => $items,
 			'hasNextPage' => $hasNextPage,
 		];
-	}
-
-	/**
-	 * The task a row opens: the user's own one among its executors, or, for an administrator of the processes,
-	 * the one of the first shown executor; nothing for anybody else.
-	 *
-	 * @param list<array{id: int, name: string}> $executors
-	 * @param \Closure(): bool $isAdmin
-	 *
-	 * @return array{id: int, userId: int}|null
-	 */
-	private function resolveTask(?int $taskId, array $executors, bool $canManage, \Closure $isAdmin): ?array
-	{
-		if (!$canManage || $taskId === null || $executors === [])
-		{
-			return null;
-		}
-
-		if (in_array($this->userId, array_column($executors, 'id'), true))
-		{
-			return ['id' => $taskId, 'userId' => $this->userId];
-		}
-
-		if ($isAdmin())
-		{
-			return ['id' => $taskId, 'userId' => (int)$executors[0]['id']];
-		}
-
-		return null;
 	}
 }

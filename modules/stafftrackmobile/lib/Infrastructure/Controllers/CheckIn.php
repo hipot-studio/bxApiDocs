@@ -8,7 +8,9 @@ use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Engine\AutoWire\BinderArgumentException;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Mobile\Provider\UserRepository;
+use Bitrix\Mobile\Tourist;
 use Bitrix\StaffTrack\Controller\Trait\ErrorResponseTrait;
+use Bitrix\StaffTrack\Dictionary\CheckInGeoPermissionState;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Public\Command\CheckIn\AddBatch;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
@@ -17,6 +19,7 @@ use Bitrix\StaffTrack\Public\Provider\ChatProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInFormProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInGeoPermissionProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInProvider;
+use Bitrix\StaffTrack\Public\Provider\Delivery\ExecutorVisitProvider;
 use Bitrix\StaffTrack\Public\Provider\DepartmentProvider;
 use Bitrix\StaffTrack\Public\Provider\GeoProvider;
 use Bitrix\StaffTrack\Public\Services\AddressResolverService;
@@ -25,6 +28,7 @@ use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\Attribute\CheckInToolEn
 use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\CheckInAvailableByRegionFilter;
 use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\IntranetOnlyFilter;
 use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\NewCheckInEnabledFilter;
+use Bitrix\StaffTrackMobile\Infrastructure\Controllers\CheckIn\Deliveries;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInV3StaffSelectorFeature;
 use Bitrix\StaffTrackMobile\Public\Features\PresenceListFeature;
 
@@ -38,6 +42,7 @@ final class CheckIn extends Base
 	 * of the action would read that as consent - the refusal is taken as text instead.
 	 */
 	private const FLAT_LIST_REFUSALS = ['', '0', 'n', 'false'];
+	private const GEO_PERMISSION_GRANTED_EVENT = 'stafftrack_check_in_v2_location_permission_granted';
 
 	public function configureActions(): array
 	{
@@ -164,6 +169,33 @@ final class CheckIn extends Base
 	}
 
 	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.createOfficesTariffAdminChat
+	 * @return array|null
+	 */
+	public function createOfficesTariffAdminChatAction(): ?array
+	{
+		$chatProvider = new ChatProvider();
+		// @phpstan-ignore function.alreadyNarrowedType (an older stafftrack has no such method)
+		if (!method_exists($chatProvider, 'createOfficesTariffAdminChat'))
+		{
+			$this->addError(new \Bitrix\Main\Error('Offices tariff chat is not supported'));
+
+			return null;
+		}
+
+		$userId = (int)$this->getCurrentUser()?->getId();
+		$chatCreateResult = $chatProvider->createOfficesTariffAdminChat($userId);
+		if (!$chatCreateResult->isSuccess())
+		{
+			$this->addErrors($chatCreateResult->getErrors());
+
+			return null;
+		}
+
+		return $chatCreateResult->getData();
+	}
+
+	/**
 	 * @ajaxAction stafftrackmobile.v2.CheckIn.getUserCheckInByDate
 	 * @param int $userId
 	 * @param int $timestamp
@@ -186,8 +218,16 @@ final class CheckIn extends Base
 			self::wantsFlatList($withFlatList),
 		);
 		$result['users'] = UserRepository::getByIds([$userId]);
-		$result['isGeoPermissionPostponed'] = $this->isGeoPermissionPostponed($result, $userId);
+		$isDayLive = ($result['isDayLive'] ?? false) === true;
+		$geoPermission = $isDayLive ? new CheckInGeoPermissionProvider() : null;
+		$result['isGeoPermissionPostponed'] = $geoPermission?->isPostponementInForce($userId) ?? false;
+		// A non-postponed permission can also mean auto check-ins are disabled for the department.
+		$result['canResolveStandalonePositionAddress'] = $geoPermission !== null
+			&& ($result['isDayClosed'] ?? true) === false
+			&& $userId === (int)$this->getCurrentUser()?->getId()
+			&& self::hasConfirmedGeoPermission($geoPermission, $userId);
 
+		$this->addExecutorVisitLinks($result, $userId);
 		$this->enqueueTimelineAddressResolve($result, $userId);
 
 		return $result;
@@ -271,6 +311,53 @@ final class CheckIn extends Base
 		return $result;
 	}
 
+	/** @ajaxAction stafftrackmobile.v2.CheckIn.getExecutorCheckInMapUpdate */
+	#[CheckInToolEnabled]
+	public function getExecutorCheckInMapUpdateAction(int $checkInId): ?array
+	{
+		$userId = (int)$this->getCurrentUser()?->getId();
+		if (
+			!$this->canViewEmployee($userId)
+			// @phpstan-ignore function.alreadyNarrowedType (StaffTrack can be updated separately.)
+			|| !method_exists(ExecutorVisitProvider::class, 'getCheckInMapUpdate')
+		)
+		{
+			return null;
+		}
+
+		$update = (new ExecutorVisitProvider())->getCheckInMapUpdate($userId, $checkInId);
+		if ($update !== null && $update['point']['address'] === '')
+		{
+			$this->enqueueTimelineAddressResolve(['markers' => [$update['point']]], $userId);
+		}
+
+		return $update;
+	}
+
+	private function addExecutorVisitLinks(array &$result, int $userId): void
+	{
+		if (
+			$userId !== (int)$this->getCurrentUser()?->getId()
+			// @phpstan-ignore function.alreadyNarrowedType (Both modules can be updated independently.)
+			|| !method_exists(ExecutorVisitProvider::class, 'getCheckInLinks')
+			|| !Deliveries::isAvailableFor($userId)
+		)
+		{
+			return;
+		}
+
+		$ids = array_values(array_unique(array_filter(array_column($result['markers'], 'checkInId'))));
+		$links = (new ExecutorVisitProvider())->getCheckInLinks($userId, $ids);
+		foreach ($result['markers'] as &$marker)
+		{
+			$checkInId = $marker['checkInId'] ?? 0;
+			if (isset($links[$checkInId]))
+			{
+				$marker['executorVisit'] = $links[$checkInId];
+			}
+		}
+	}
+
 	/**
 	 * @ajaxAction stafftrackmobile.v2.CheckIn.loadCheckInForm
 	 * @param float $latitude
@@ -299,6 +386,7 @@ final class CheckIn extends Base
 
 		$data = $result->getData();
 		$data['users'] = UserRepository::getByIds([$userId]);
+		$data['executorVisitsAvailable'] = Deliveries::isAvailableFor($userId);
 
 		return $data;
 	}
@@ -367,22 +455,17 @@ final class CheckIn extends Base
 		}
 	}
 
-	/**
-	 * The mark is the state the employee is in now and not a record of the day: on a date already over it would
-	 * read as an event of that date. So it is asked of the day being lived through only - by the window of the
-	 * employee the answer was built on - and only once the viewer has been let into the day; nothing of the mark
-	 * but this verdict leaves.
-	 *
-	 * @param array{isDayLive?: bool} $dayResult the day answer this verdict joins
-	 */
-	private function isGeoPermissionPostponed(array $dayResult, int $userId): bool
+	private static function hasConfirmedGeoPermission(CheckInGeoPermissionProvider $provider, int $userId): bool
 	{
-		if (($dayResult['isDayLive'] ?? false) !== true)
+		try
+		{
+			return $provider->getPermission($userId)?->state === CheckInGeoPermissionState::GRANTED
+				|| is_array(Tourist::getEvents()[self::GEO_PERMISSION_GRANTED_EVENT] ?? null);
+		}
+		catch (\Throwable)
 		{
 			return false;
 		}
-
-		return (new CheckInGeoPermissionProvider())->isPostponementInForce($userId);
 	}
 
 	/**
@@ -434,7 +517,7 @@ final class CheckIn extends Base
 	}
 
 	/**
-	 * @param array<int, array{id: int, time: int, address: string}> $track
+	 * @param array<int, array> $track
 	 * @return array<int, array>
 	 */
 	private static function collectRouteEnds(array $track, int $userId): array

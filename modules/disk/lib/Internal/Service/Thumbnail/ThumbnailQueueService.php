@@ -38,7 +38,8 @@ final class ThumbnailQueueService
 	{
 		try
 		{
-			if ($file->isLink())
+			// The transformer cannot open a document encrypted with a password.
+			if ($file->isLink() || $file->isPasswordProtected())
 			{
 				return;
 			}

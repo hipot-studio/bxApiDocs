@@ -39,19 +39,23 @@ final class SecurityAuditLogger
 		string $applicationType,
 		int $applicationId,
 		string $timePeriod,
+		?array $admission = null,
 	): void
 	{
-		$this->log(
-			self::AUDIT_USER_AUTHORIZE,
-			$userId,
-			[
-				'userId' => $userId,
-				'method' => 'rest',
-				'applicationType' => $applicationType,
-				'applicationId' => $applicationId,
-				'timePeriod' => $timePeriod,
-			],
-		);
+		$context = [
+			'userId' => $userId,
+			'method' => 'rest',
+			'applicationType' => $applicationType,
+			'applicationId' => $applicationId,
+			'timePeriod' => $timePeriod,
+		];
+
+		if ($admission !== null)
+		{
+			$context['admission'] = $admission;
+		}
+
+		$this->log(self::AUDIT_USER_AUTHORIZE, $userId, $context);
 	}
 
 	public function logSystemUserRegistered(

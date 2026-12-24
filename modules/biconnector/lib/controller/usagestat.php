@@ -43,7 +43,7 @@ class UsageStat extends Controller
 
 	/**
 	 * Access of this action is bound to the key management operation, so the default analytic filters
-	 * of the controller must not be applied to it.
+	 * of the controller must not be applied to it. Over REST it still needs the plan with BI rights.
 	 */
 	private function getKeyManageActionPreFilters(): array
 	{
@@ -51,6 +51,7 @@ class UsageStat extends Controller
 			new Authentication(),
 			new HttpMethod([HttpMethod::METHOD_POST]),
 			new Csrf(),
+			ActionFilter\BIConstructorAccess::restOnly(),
 		];
 	}
 

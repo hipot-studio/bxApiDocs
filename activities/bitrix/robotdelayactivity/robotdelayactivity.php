@@ -180,6 +180,14 @@ class CBPRobotDelayActivity extends CBPDelayActivity
 		return parent::validateProperties($arTestProperties, $user);
 	}
 
+	/**
+	 * The robot is set up by its own dialog, the properties map of the pause form does not belong to it.
+	 */
+	protected static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		return [];
+	}
+
 	public static function GetPropertiesDialog(
 		$documentType,
 		$activityName,

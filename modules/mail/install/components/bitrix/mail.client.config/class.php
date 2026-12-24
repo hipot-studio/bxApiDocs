@@ -1,12 +1,13 @@
 <?php
 
+use Bitrix\Mail\Access\Model\UserModel;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Dto\MailboxConnect\MailboxConnectDTO;
 use Bitrix\Mail\Helper\Enum\MailboxStatus;
-use Bitrix\Mail\Helper\Enum\MailboxConnectionRequestStatus;
 use Bitrix\Mail\Helper\Mailbox;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridButtonCounterRefreshService;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridCounterAggregator;
+use Bitrix\Mail\Helper\Mailbox\MailboxConnectionRequestService;
 use Bitrix\Mail\Helper\Mailbox\MailboxConnector;
 use Bitrix\Mail\Helper\Mailbox\MailboxSettingsConfig;
 use Bitrix\Mail\Helper\MailAccess;
@@ -109,7 +110,22 @@ class CMailClientConfigComponent extends CBitrixComponent implements Main\Engine
 		$isMainMailPage = $this->arParams['VARIABLES']['IS_MAIN_MAIL_PAGE'] ?? false;
 		$this->prepareToolbarButton($isMainMailPage);
 
+		$this->arResult['IS_COMPANY_MAIL_BLOCK_SHOWN'] = self::isCompanyMailBlockShown(
+			static fn(): bool => Feature::isMigrationNoticeAvailable(),
+			static fn(): bool => UserModel::createFromId((int)CurrentUser::get()->getId())->isAdmin(),
+		);
+
 		$this->includeComponentTemplate();
+	}
+
+	/**
+	 * The block of the company mail follows the button of the control panel on the page of the connected
+	 * mailboxes: the switch of the feature and an administrator of the portal, whom alone the panel admits.
+	 * It stands both on the main page of the Mail section and in the slider of a new mailbox.
+	 */
+	private static function isCompanyMailBlockShown(callable $isFeatureAvailable, callable $isPortalAdmin): bool
+	{
+		return $isFeatureAvailable() && $isPortalAdmin();
 	}
 
 	protected function editAction($new = true)
@@ -612,58 +628,24 @@ class CMailClientConfigComponent extends CBitrixComponent implements Main\Engine
 		if (!$mailboxId)
 		{
 			$connectionRequestId = (int)($fields['mailbox_connection_request_id'] ?? 0);
-
-			$mailboxConnector = new MailboxConnector();
 			if ($connectionRequestId > 0)
 			{
-				$connectionRequestService = new Mail\Helper\Mailbox\MailboxConnectionRequestService();
-
-				if (!$connectionRequestService->isResponsibleAdmin())
-				{
-					$this->error(Loc::getMessage('MAIL_CLIENT_DENIED'));
-
-					return;
-				}
-
-				$request = $connectionRequestService->getRequestById($connectionRequestId);
-				if ($request === null)
-				{
-					$this->error(Loc::getMessage('MAIL_CLIENT_FORM_ERROR'));
-
-					return;
-				}
-
-				if ($request['STATUS'] !== MailboxConnectionRequestStatus::Pending->value)
-				{
-					$this->error(Loc::getMessage('MAIL_CLIENT_CONFIG_CONNECTION_REQUEST_NOT_PENDING'));
-
-					return;
-				}
-
-				$userIdToConnectNewMailbox = (int)$request['REQUESTER_ID'];
-
-				if (!MailAccess::hasCurrentUserAccessToConnectMailboxToUser($userIdToConnectNewMailbox))
-				{
-					$this->error(Loc::getMessage('MAIL_CLIENT_DENIED'));
-
-					return;
-				}
+				return $this->connectMailboxByConnectionRequest($connectionRequestId, $fields, $currentSite);
 			}
-			else
+
+			$mailboxConnector = new MailboxConnector();
+			if (!$mailboxConnector->checkConnectMailbox())
 			{
-				$currentUserId = (int)CurrentUser::get()->getId();
+				$this->error(Loc::getMessage('MAIL_CLIENT_DENIED'));
 
-				if (!$mailboxConnector->checkConnectMailbox())
-				{
-					$this->error(Loc::getMessage('MAIL_CLIENT_DENIED'));
-
-					return;
-				}
-
-				$userIdToConnectNewMailbox = $currentUserId;
+				return;
 			}
 
-			$mailboxConnectDTO = MailboxConnectDTO::createFromFormFieldsForConnect($fields, $currentSite, $userIdToConnectNewMailbox);
+			$mailboxConnectDTO = MailboxConnectDTO::createFromFormFieldsForConnect(
+				$fields,
+				$currentSite,
+				(int)CurrentUser::get()->getId(),
+			);
 
 			$result = $mailboxConnector->connectMailboxWithCustomCrm($mailboxConnectDTO);
 			if (!$mailboxConnector->getSuccess())
@@ -673,29 +655,11 @@ class CMailClientConfigComponent extends CBitrixComponent implements Main\Engine
 				return;
 			}
 
-			$createdMailboxId = (int)($result['id'] ?? 0);
-			$connectionRequestCompleted = false;
-
-			if ($createdMailboxId > 0 && $connectionRequestId > 0)
-			{
-				$connectionRequestService ??= new Mail\Helper\Mailbox\MailboxConnectionRequestService();
-				$completeResult = $connectionRequestService->completeRequest(
-					$connectionRequestId,
-					$createdMailboxId,
-				);
-
-				if ($completeResult->isSuccess())
-				{
-					$pendingCount = $completeResult->getData()['pendingCount'] ?? null;
-					$connectionRequestCompleted = true;
-				}
-			}
-
 			return [
-				'id' => $createdMailboxId,
+				'id' => (int)($result['id'] ?? 0),
 				'senderName' => $result['senderName'] ?? null,
-				'connectionRequestCompleted' => $connectionRequestCompleted,
-				'pendingCount' => $pendingCount ?? null,
+				'connectionRequestCompleted' => false,
+				'pendingCount' => null,
 			];
 		}
 
@@ -770,6 +734,87 @@ class CMailClientConfigComponent extends CBitrixComponent implements Main\Engine
 		{
 			$this->error($result->getErrors()[0]);
 		}
+	}
+
+	private function connectMailboxByConnectionRequest(
+		int $connectionRequestId,
+		array $fields,
+		array $currentSite,
+	): ?array
+	{
+		$connectionRequestService = new Mail\Helper\Mailbox\MailboxConnectionRequestService();
+		if (!$connectionRequestService->isResponsibleAdmin())
+		{
+			$this->error(Loc::getMessage('MAIL_CLIENT_DENIED'));
+
+			return null;
+		}
+
+		$result = [];
+		$connectError = null;
+
+		$requestResult = $connectionRequestService->connectMailboxByRequest(
+			$connectionRequestId,
+			static function (int $requesterId) use ($fields, $currentSite, &$result, &$connectError): int
+			{
+				if (!MailAccess::hasCurrentUserAccessToConnectMailboxToUser($requesterId))
+				{
+					$connectError = Loc::getMessage('MAIL_CLIENT_DENIED');
+
+					return 0;
+				}
+
+				$mailboxConnectDTO = MailboxConnectDTO::createFromFormFieldsForConnect(
+					$fields,
+					$currentSite,
+					$requesterId,
+				);
+
+				$mailboxConnector = new MailboxConnector();
+				$result = $mailboxConnector->connectMailboxWithCustomCrm($mailboxConnectDTO);
+				if (!$mailboxConnector->getSuccess())
+				{
+					$connectError = $mailboxConnector->getErrors()[0];
+
+					return 0;
+				}
+
+				return (int)($result['id'] ?? 0);
+			},
+		);
+
+		if ($connectError !== null)
+		{
+			$this->error($connectError);
+
+			return null;
+		}
+
+		$mailboxId = (int)($requestResult->getData()['mailboxId'] ?? 0);
+		if ($mailboxId <= 0 && !$requestResult->isSuccess())
+		{
+			$errorCodes = array_map(static fn (Main\Error $error) => $error->getCode(), $requestResult->getErrors());
+			$messageCode = match (true)
+			{
+				in_array(MailboxConnectionRequestService::ERROR_REQUEST_BUSY, $errorCodes, true)
+					=> 'MAIL_CLIENT_CONFIG_CONNECTION_REQUEST_BUSY',
+				in_array(MailboxConnectionRequestService::ERROR_REQUEST_NOT_PENDING, $errorCodes, true)
+					=> 'MAIL_CLIENT_CONFIG_CONNECTION_REQUEST_NOT_PENDING',
+				default => 'MAIL_CLIENT_FORM_ERROR',
+			};
+			$this->error(Loc::getMessage($messageCode));
+
+			return null;
+		}
+
+		$isCompleted = $mailboxId > 0 && $requestResult->isSuccess();
+
+		return [
+			'id' => $mailboxId,
+			'senderName' => $result['senderName'] ?? null,
+			'connectionRequestCompleted' => $isCompleted,
+			'pendingCount' => $isCompleted ? ($requestResult->getData()['pendingCount'] ?? null) : null,
+		];
 	}
 
 	protected function error($error, $isOAuth = false, $isSender = false)

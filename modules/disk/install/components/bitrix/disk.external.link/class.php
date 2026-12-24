@@ -40,6 +40,7 @@ use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Disk\Controller\ShortLink;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Disk\Internals\Error\Error;
+use Bitrix\Disk\Internals\ObjectPathTable;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkOpenPolicy;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkPasswordService;
@@ -345,7 +346,9 @@ class CDiskExternalLinkComponent extends DiskComponent
 			'CANONICAL_URL' => $this->shortLinkOpening->getCanonicalUrl(),
 			'CODE' => $this->shortLinkOpening->getCode(),
 			'OPERATION' => ShortLink::OPERATION_CONTINUE,
-			'REQUESTED_MODE' => $this->shortLinkOpening->allowsEditBySource()
+			'REQUESTED_MODE' => !$this->shortLinkViewOnly
+				&& ($this->arParams['SHORT_LINK_MODE'] ?? null) !== ShortLink::MODE_VIEW
+				&& $this->shortLinkOpening->allowsEditBySource()
 				? ShortLink::MODE_EDIT
 				: ShortLink::MODE_VIEW
 			,
@@ -717,10 +720,15 @@ class CDiskExternalLinkComponent extends DiskComponent
 		$isBoard = $this->isBoardsHandler();
 		if ($isOfficeDocument || $isBoard)
 		{
-			if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
-				&& Vibeoffice\PortalReadiness::isConnecting())
+			if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice)
 			{
-				$this->showVibeofficeConnecting($file);
+				$mode = 'view';
+				if ($this->canAuthorizeVibeofficeEditor($file)
+					&& $this->authorizeForEditing(['NAME' => GuestUser::create()->getName()]))
+				{
+					$mode = 'edit';
+				}
+				$this->showVibeofficeShell($file, $mode);
 
 				return;
 			}
@@ -744,25 +752,9 @@ class CDiskExternalLinkComponent extends DiskComponent
 					$documentSession->setUserId(CurrentUser::get()->getId());
 				}
 
-				$createdSession = $this->getSessionServiceByFile($this->externalLink->getFile())
-					=== DocumentService::Vibeoffice
-						? $this->generateDocumentSession(
-							$this->externalLink->getFile(),
-							sessionType: DocumentSession::TYPE_EDIT,
-						)
-						: $documentSession->createEditSession()
-				;
+				$createdSession = $documentSession->createEditSession();
 				if (!$createdSession)
 				{
-					if (
-						isset($this->arResult['VIBEOFFICE_CLOSE_UNPROVEN'])
-						|| !empty($this->arResult['VIBEOFFICE_RETRY_EXPIRED'])
-					)
-					{
-						$this->showFileViewer(self::VIBEOFFICE_FILE_VIEWER);
-
-						return;
-					}
 					$this->showNotFoundPage();
 
 					return false;
@@ -948,10 +940,15 @@ class CDiskExternalLinkComponent extends DiskComponent
 			$documentViewer = $this->resolveDocumentViewer($this->defaultHandlerForView);
 			if ($documentViewer !== null && $passwordPassed && $isDocument)
 			{
-				if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
-					&& Vibeoffice\PortalReadiness::isConnecting())
+				if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice)
 				{
-					$this->showVibeofficeConnecting($file);
+					$editUrl = null;
+					if (!$this->shortLinkViewOnly && !$this->externalLink->isSpecificVersion() && $this->externalLink->allowEdit())
+					{
+						$editUrl = $this->shortLinkOpening?->getCanonicalUrl()
+							?? $this->getExternalLinkActionUrl(['hash' => $this->externalLink->getHash(), 'action' => 'goToEdit']);
+					}
+					$this->showVibeofficeShell($file, 'view', $editUrl);
 
 					return;
 				}
@@ -1184,74 +1181,37 @@ class CDiskExternalLinkComponent extends DiskComponent
 	private function generateDocumentSession(
 		File $file,
 		?Version $version = null,
-		?int $sessionType = null,
+		?DocumentService $service = null,
 	): ?DocumentSession
 	{
 		$documentSessionContext = new DocumentSessionContext($file->getId(), null, $this->externalLink->getId());
-		$service = $this->getSessionServiceByFile($file);
-
-		// Session manager per engine (ALG-EXTERNAL-VIEWER-DISPATCH): the vibeoffice manager writes
-		// SERVICE='vibeoffice' when the resolver picked vibeoffice (flag ON); otherwise (flag OFF, and
-		// flipchart, which keeps going through the OnlyOffice manager) the OnlyOffice manager is used —
-		// so with the flag off this is byte-for-byte the pre-vibeoffice path (zero regression).
-		$sessionManager = $service === DocumentService::Vibeoffice
-			? new Vibeoffice\DocumentSessionManager()
-			: new OnlyOffice\DocumentSessionManager();
+		// A folder link has no file of its own, so the caller passes the handler of the selected file.
+		$service ??= $this->getSessionServiceByFile($file);
+		if ($service === DocumentService::Vibeoffice)
+		{
+			return null;
+		}
+		$sessionManager = new OnlyOffice\DocumentSessionManager();
 		$sessionManager
 			->setUserId($this->getUser()->getId() ?: GuestUser::GUEST_USER_ID)
-			->setSessionType($sessionType ?? $this->getSessionType())
+			->setSessionType($this->getSessionType())
 			->setSessionContext($documentSessionContext)
 			->setService($service)
 		;
 		$this->setDocumentSource($sessionManager, $file, $version);
 
-		if ($sessionManager instanceof Vibeoffice\DocumentSessionManager && $sessionManager->requiresSharedAdmission())
+		if (!$sessionManager->lock())
 		{
-			$sessionManager->setSessionContext(new DocumentSessionContext(
-				(int)$file->getRealObjectId(), null, $this->externalLink->getId(),
-			));
-			$admission = $sessionManager->admitSharedEdit(
-				new Vibeoffice\OpeningBudget(
-					\Bitrix\Main\DI\ServiceLocator::getInstance()
-						->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-				),
-				Vibeoffice\PullRetryMark::fromRequest($this->request),
-			);
-			$this->arResult['VIBEOFFICE_RETRY_EXPIRED'] = $admission->getErrorCollection()
-				->getErrorByCode(Vibeoffice\PullRetryMark::ERROR_EXPIRED) !== null;
-			if ($this->shortLinkOpening !== null && $admission->getErrorCollection()->getErrorByCode(
-				Vibeoffice\HistoricalEditConfirmation::ERROR_CLOSE_UNPROVEN,
-			) !== null)
-			{
-				$navigation = Vibeoffice\OpenFailureScreen::shortLinkNavigation($this->shortLinkOpening);
-				unset($navigation['OPEN_ADMISSION_RETRY_POST']);
-				$this->arResult['VIBEOFFICE_CLOSE_UNPROVEN'] =
-					Vibeoffice\OpenFailureScreen::admissionParameters($admission, $navigation);
-				$this->arResult['PROTECTED_BY_PASSWORD'] = $this->externalLink->hasPassword();
-				$this->arResult['VALID_PASSWORD'] = $this->validatePassword();
-			}
-			$documentSession = $admission->isSuccess() ? $admission->getData()['session'] : null;
-		}
-		else
-		{
-			if (!$sessionManager->lock())
-			{
-				return null;
-			}
-
-			try
-			{
-				$documentSession = $sessionManager->findOrCreateSession();
-			}
-			finally
-			{
-				$sessionManager->unlock();
-			}
+			return null;
 		}
 
-		if ($sessionManager instanceof Vibeoffice\DocumentSessionManager)
+		try
 		{
-			$this->arResult['RESTRICTION_OUTCOME'] = $sessionManager->getRestrictionOutcome();
+			$documentSession = $sessionManager->findOrCreateSession();
+		}
+		finally
+		{
+			$sessionManager->unlock();
 		}
 
 		return $documentSession;
@@ -1924,33 +1884,62 @@ class CDiskExternalLinkComponent extends DiskComponent
 			$this->sendJsonErrorResponse();
 		}
 
-		$passwordPassed = !$this->arResult['PROTECTED_BY_PASSWORD'] || $this->arResult['VALID_PASSWORD'];
 		$isDocument = $this->isViewableDocument($file);
-		$documentViewer = $this->resolveDocumentViewer($this->defaultHandlerForView);
-		if (!$passwordPassed || !$isDocument || $documentViewer === null)
+		$documentHandler = $this->getHandlerForViewByFile($file);
+		// A shortcut keeps its own id. canOpenFolderFileInVibeoffice() stays false for every link.
+		if ($documentHandler instanceof Vibeoffice\VibeofficeHandler && !$this->canOpenFolderFileInVibeoffice($file))
+		{
+			$admittedShortcut = $file->isLink()
+				&& $this->defaultHandlerForView instanceof Vibeoffice\VibeofficeHandler
+				&& $this->validatePassword() === true
+				&& Vibeoffice\Open\EntryAdmission::resolve(
+					'external',
+					$this->vibeofficeEntry($file),
+					CurrentUser::get(),
+					readOnly: true,
+				) !== null
+			;
+			if (!$admittedShortcut)
+			{
+				$documentHandler = $this->defaultHandlerForView instanceof OnlyOffice\OnlyOfficeHandler
+					&& OnlyOffice\OnlyOfficeHandler::isEnabled()
+					&& OnlyOffice\Editor\ConfigBuilder::supportsFileExtension($file->getRealObject()?->getExtension() ?? '')
+						? $this->defaultHandlerForView
+						: null
+				;
+			}
+		}
+
+		$documentViewer = $this->resolveDocumentViewer($documentHandler);
+		if ($this->validatePassword() !== true || !$isDocument || $documentViewer === null)
 		{
 			$this->sendJsonErrorResponse();
 		}
 
-		$downloadUrl = $this->getExternalLinkActionUrl(
-			[
-				'hash' => $this->externalLink->getHash(),
-				'action' => 'downloadFileUnderFolder',
-				'token' => $token,
-				'path' => $path,
-				'fileId' => $fileId,
-			],
-		);
+		$folderAction = [
+			'hash' => $this->externalLink->getHash(),
+			'token' => $token,
+			'path' => $path,
+			'fileId' => $fileId,
+		];
+		$downloadUrl = $this->getExternalLinkActionUrl(['action' => 'downloadFileUnderFolder'] + $folderAction);
 
-		if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
-			&& Vibeoffice\PortalReadiness::isConnecting())
+		$service = $documentViewer === self::VIBEOFFICE_FILE_VIEWER
+			? DocumentService::Vibeoffice
+			: DocumentService::OnlyOffice;
+		if ($service === DocumentService::Vibeoffice)
 		{
-			$this->showVibeofficeConnecting($file, $downloadUrl);
+			$this->showVibeofficeShell(
+				$file,
+				'view',
+				downloadUrl: $downloadUrl,
+				viewUrl: $this->getExternalLinkActionUrl(['action' => 'showByOnlyOfficeViewer'] + $folderAction),
+			);
 
 			return;
 		}
 
-		$documentSession = $this->generateDocumentSession($file);
+		$documentSession = $this->generateDocumentSession($file, service: $service);
 		if (!$documentSession)
 		{
 			$this->sendJsonErrorResponse();
@@ -1968,6 +1957,21 @@ class CDiskExternalLinkComponent extends DiskComponent
 		}
 
 		$this->showFileViewer($documentViewer);
+	}
+
+	private function canOpenFolderFileInVibeoffice(File $file): bool
+	{
+		$folder = $this->externalLink->getFolder();
+
+		return !$file->isLink()
+			&& $folder instanceof Folder
+			&& (bool)ObjectPathTable::query()
+				->setSelect(['ID'])
+				->where('OBJECT_ID', (int)$file->getRealObjectId())
+				->where('PARENT_ID', (int)$folder->getRealObjectId())
+				->setLimit(1)
+				->fetch()
+		;
 	}
 
 	protected function processActionShowByGoogleViewer($path, $fileId)
@@ -2471,6 +2475,74 @@ class CDiskExternalLinkComponent extends DiskComponent
 		return $this->langId;
 	}
 
+	private function vibeofficeEntry(File $file): array
+	{
+		if ($this->shortLinkOpening !== null)
+		{
+			return ['code' => $this->shortLinkOpening->getCode()];
+		}
+
+		$entry = ['hash' => $this->externalLink->getHash()];
+		if ($this->externalLink->getObject() instanceof Folder)
+		{
+			$entry['objectId'] = (int)$file->getId();
+		}
+
+		return $entry;
+	}
+
+	private function canAuthorizeVibeofficeEditor(File $file): bool
+	{
+		if (!Vibeoffice\VibeofficeHandler::isEnabled() || Vibeoffice\PortalReadiness::isConnecting())
+		{
+			return false;
+		}
+
+		$user = CurrentUser::get();
+		$source = Vibeoffice\Open\EntryAdmission::resolve('external', $this->vibeofficeEntry($file), $user);
+		if (!$source || $source->version || !$source->link?->allowEdit()
+			|| $this->shortLinkViewOnly || !$source->file->getStorage()
+			|| !Vibeoffice\VibeofficeHandler::isEditable($source->file->getExtension()))
+		{
+			return false;
+		}
+		$refusal = (new \Bitrix\Disk\Internal\Service\Restrictions\EditingRestrictionResolver())
+			->findRefusal($source->file->getName(), $source->file);
+		if ($refusal !== null)
+		{
+			return false;
+		}
+
+		$lock = Configuration::isEnabledObjectLock() ? $source->file->getLock() : null;
+		$security = $source->file->getStorage()->getSecurityContext($user);
+
+		return $security && (!$lock || !$lock->isExclusive() || $lock->canUnlock($security->getUserId()));
+	}
+
+	private function showVibeofficeShell(
+		File $file,
+		string $mode,
+		?string $guestEditUrl = null,
+		?string $downloadUrl = null,
+		?string $viewUrl = null,
+	): void
+	{
+		$this->arResult['VIBEOFFICE_OPEN_SHELL'] = new Vibeoffice\Open\EntryShell(
+			'external',
+			$this->vibeofficeEntry($file),
+			$mode,
+			guestEditUrl: $guestEditUrl,
+			externalDownloadUrl: $this->vibeofficeDownloadUrl($file, $downloadUrl),
+			externalViewUrl: $viewUrl,
+		);
+		$this->showFileViewer(self::VIBEOFFICE_FILE_VIEWER);
+	}
+
+	private function vibeofficeDownloadUrl(File $file, ?string $folderDownloadUrl): ?string
+	{
+		return $this->canDownloadObjectByExternalLink($file) ? ($folderDownloadUrl ?? $this->getDownloadUrl()) : null;
+	}
+
 	private function showVibeofficeConnecting(File $file, ?string $downloadUrl = null): void
 	{
 		Vibeoffice\Cloud\CloudAutoConnectJournal::requestImmediateAttempt();
@@ -2510,17 +2582,7 @@ class CDiskExternalLinkComponent extends DiskComponent
 	{
 		$securityContext = $object->getStorage()?->getCurrentUserSecurityContext(true);
 
-		if (!$securityContext instanceof SecurityContext)
-		{
-			return false;
-		}
-
-		if ($object->canUpdate($securityContext))
-		{
-			return true;
-		}
-
-		return $this->downloadAccess->checkExternalLink($object, $this->externalLink);
+		return $this->downloadAccess->checkExternalLinkPage($object, $this->externalLink, $securityContext);
 	}
 
 	private function preloadDownloadAccessForExternalLinkObjects(
@@ -2754,28 +2816,6 @@ class CDiskExternalLinkComponent extends DiskComponent
 			'hash' => $this->externalLink->getHash(),
 			'action' => 'goToEdit',
 		]);
-	}
-
-	public function getVibeofficeTrustedOpening(): array
-	{
-		$session = $this->arResult['DOCUMENT_SESSION'] ?? null;
-		$file = $this->baseObject ?? $this->externalLink?->getFile();
-		if (!$session instanceof \Bitrix\Disk\Document\Models\DocumentSession || !$file instanceof File)
-		{
-			return [];
-		}
-
-		return [
-			'channel' => $this->fromUnifiedLink ? 'unified' : 'public',
-			'file' => $file,
-			'externalLink' => $this->externalLink,
-			'unifiedOptions' => $this->fromUnifiedLink ? $this->getUnifiedLinkOptions($file) : [],
-			'objectId' => (int)$file->getId(),
-			'attachedObjectId' => (int)$this->attachedObject?->getId(),
-			'versionId' => (int)$session->getVersionId(),
-			'type' => $session->getType(),
-			'editorMode' => \Bitrix\Disk\Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
-		];
 	}
 
 	private function getUnifiedLinkOptions(File $file): array

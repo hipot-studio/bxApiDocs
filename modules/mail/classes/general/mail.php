@@ -37,6 +37,7 @@ class CMail
 	const ERR_API_LONG_PASSWORD      = 114;
 	const ERR_API_OP_DENIED          = 115;
 	const ERR_API_OLD_TOKEN          = 116;
+	const ERR_API_SERVICE_DISCONTINUED = 117;
 
 	const ERR_API_DOMAIN_OCCUPIED    = 201;
 	const ERR_API_BAD_DOMAIN         = 202;
@@ -83,6 +84,8 @@ class CMail
 				return GetMessage('MAIL_ERR_API_OP_DENIED');
 			case self::ERR_API_OLD_TOKEN:
 				return getMessage('MAIL_ERR_API_OLD_TOKEN');
+			case self::ERR_API_SERVICE_DISCONTINUED:
+				return GetMessage('MAIL_ERR_API_SERVICE_DISCONTINUED');
 			case self::ERR_API_DOMAIN_OCCUPIED:
 				return GetMessage('MAIL_ERR_API_DOMAIN_OCCUPIED');
 			case self::ERR_API_BAD_DOMAIN:
@@ -1522,6 +1525,9 @@ class CAllMailBox
 		{
 			$strSql = "UPDATE b_mail_message_uid SET MESSAGE_ID = " . intval($message_id) . " WHERE ID = '" . $DB->forSql($msguid) . "' AND MAILBOX_ID = " . intval($mailbox_id);
 			$DB->Query($strSql);
+
+			// The letter is saved past the mailbox helper, so the projection is brought up to date here as well
+			\Bitrix\Mail\Helper\Message::syncConversationProjection((int)$mailbox_id, (int)$message_id);
 		}
 		return $message_id;
 	} // function GetMessage(...
@@ -2240,7 +2246,7 @@ class CAllMailMessage
 		}
 
 		// @TODO: MAX_ALLOWED_PACKET
-		$arFields['INDEX_VERSION'] = \Bitrix\Mail\Helper\MessageIndexStepper::INDEX_VERSION;
+		$arFields['INDEX_VERSION'] = \Bitrix\Mail\Helper\Message::INDEX_VERSION;
 		$arFields['SEARCH_CONTENT'] = \Bitrix\Mail\Helper\Message::prepareSearchContent(
 			$arFields,
 			$originalRecipients,

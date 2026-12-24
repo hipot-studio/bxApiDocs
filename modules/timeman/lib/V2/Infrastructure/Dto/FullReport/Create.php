@@ -25,8 +25,6 @@ final class Create implements Arrayable
 		public readonly ?array $tasks = null,
 		/** @var list<array<string, int|string|float|bool|null>>|null */
 		public readonly ?array $events = null,
-		/** @var list<array<string, int|string|float|bool|null>>|null */
-		public readonly ?array $files = null,
 		public readonly bool $autoFillDailyReports = false,
 		public readonly ?int $dateFrom = null,
 		public readonly ?int $dateTo = null,
@@ -49,7 +47,6 @@ final class Create implements Arrayable
 			plansText: self::mapString($props, 'plansText'),
 			tasks: self::mapTasks($props),
 			events: self::mapEvents($props),
-			files: self::mapFiles($props),
 			autoFillDailyReports: self::mapBool($props, 'autoFillDailyReports', false) ?? false,
 			dateFrom: self::mapInteger($props, 'dateFrom'),
 			dateTo: self::mapInteger($props, 'dateTo'),
@@ -66,7 +63,6 @@ final class Create implements Arrayable
 			'plansText' => $this->plansText,
 			'tasks' => $this->tasks,
 			'events' => $this->events,
-			'files' => $this->files,
 			'autoFillDailyReports' => $this->autoFillDailyReports,
 			'dateFrom' => $this->dateFrom,
 			'dateTo' => $this->dateTo,
@@ -83,7 +79,6 @@ final class Create implements Arrayable
 			plansText: $this->plansText,
 			tasks: $this->tasks,
 			events: $this->events,
-			files: $this->files,
 			autoFillDailyReports: $this->autoFillDailyReports,
 			dateFrom: $this->dateFrom,
 			dateTo: $this->dateTo,

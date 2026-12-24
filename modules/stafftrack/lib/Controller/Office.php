@@ -15,11 +15,14 @@ use Bitrix\StaffTrack\Controller\Trait\IntranetUserTrait;
 use Bitrix\StaffTrack\Dictionary\OfficeEmployeeErrorCode;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
 use Bitrix\StaffTrack\Infrastructure\ActionFilters\OfficeUnavailableFilter;
+use Bitrix\Stafftrack\Integration\Calendar\SettingsProvider;
 use Bitrix\StaffTrack\Internal\Service\Office\PhotoService;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffPlanService;
 use Bitrix\StaffTrack\Public\Command;
 use Bitrix\StaffTrack\Public\Command\Office\OfficeDto;
+use Bitrix\StaffTrack\Public\Provider\EmployeeOfficeProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficeAccessProvider;
+use Bitrix\StaffTrack\Public\Provider\OfficeNetworkProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficeProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficeStaffPreviewProvider;
 
@@ -40,6 +43,9 @@ class Office extends Controller
 	private const LEGACY_OFFICE_NOT_FOUND = 'OFFICE_NOT_FOUND';
 
 	private const EXTERNAL_USER = 'STAFFTRACK_OFFICE_EXTERNAL_USER';
+	private const PLATE_OFFICES_LIMIT = 50;
+	private const PLATE_FACES_LIMIT = 3;
+	private const ACCESS_REQUESTS_PREVIEW_LIMIT = 2;
 
 	/**
 	 * Every spelling a caller confirms the overlap of the zones in, lowercased. The payload of an action
@@ -110,6 +116,11 @@ class Office extends Controller
 					new CloseSession(),
 				],
 			],
+			'listPlateEmployees' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
 			'getPermissions' => [
 				'+prefilters' => [
 					new CloseSession(),
@@ -125,12 +136,22 @@ class Office extends Controller
 					new CloseSession(),
 				],
 			],
+			'getAccessRequestsPreview' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
 			'listAccessGrants' => [
 				'+prefilters' => [
 					new CloseSession(),
 				],
 			],
 			'listUnassignedEmployees' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
+			'countUnassignedEmployees' => [
 				'+prefilters' => [
 					new CloseSession(),
 				],
@@ -173,6 +194,21 @@ class Office extends Controller
 		return new Command\Office\AssignUnassignedEmployees($this->userId);
 	}
 
+	protected function getAssignFromProfileCommand(): Command\Office\AssignFromProfile
+	{
+		return new Command\Office\AssignFromProfile($this->userId);
+	}
+
+	protected function getUnassignFromProfileCommand(): Command\Office\UnassignFromProfile
+	{
+		return new Command\Office\UnassignFromProfile($this->userId);
+	}
+
+	protected function getEmployeeOfficeProvider(): EmployeeOfficeProvider
+	{
+		return new EmployeeOfficeProvider();
+	}
+
 	public function getAction(int $officeId): ?array
 	{
 		if (!$this->isCallerIntranetUser())
@@ -180,7 +216,15 @@ class Office extends Controller
 			return null;
 		}
 
-		return $this->buildOfficeResponse($officeId, self::LEGACY_OFFICE_NOT_FOUND);
+		$response = $this->buildOfficeResponse($officeId, self::LEGACY_OFFICE_NOT_FOUND);
+		if ($response === null)
+		{
+			return null;
+		}
+
+		$response['calendar'] = SettingsProvider::getInstance()->getWorkCalendar();
+
+		return $response;
 	}
 
 	public function listAction(): ?array
@@ -267,6 +311,44 @@ class Office extends Controller
 		];
 	}
 
+	public function listPlateEmployeesAction(array $officeIds = []): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeIds = array_slice(
+			array_values(array_unique(array_filter(
+				array_map('intval', $officeIds),
+				static fn(int $officeId): bool => $officeId > 0,
+			))),
+			0,
+			self::PLATE_OFFICES_LIMIT,
+		);
+
+		$offices = [];
+		$plateEmployees = $this->officeProvider->getPlateEmployees($officeIds, $this->userId, self::PLATE_FACES_LIMIT);
+		foreach ($plateEmployees as $officeId => $employees)
+		{
+			$offices[] = ['officeId' => $officeId, 'employees' => $employees->toArray()];
+		}
+
+		return ['offices' => $offices];
+	}
+
+	public function countUnassignedEmployeesAction(): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		return [
+			'count' => $this->officeProvider->getUnassignedEmployeesCount($this->userId),
+		];
+	}
+
 	public function listUnassignedEmployeesAction(int $afterUserId = 0): ?array
 	{
 		if (!$this->isCallerIntranetUser())
@@ -327,6 +409,8 @@ class Office extends Controller
 		array $excludedUserIds = [],
 		string $movesFingerprint = '',
 		string $addressEdited = 'N',
+		string $rememberNetwork = 'N',
+		string $networkFarConfirmed = 'N',
 	): ?array
 	{
 		if (!$this->isCallerIntranetUser())
@@ -374,11 +458,21 @@ class Office extends Controller
 			return null;
 		}
 
-		return [
+		$answer = [
 			'office' => $response['office'],
 			'assigned' => (int)($data['assigned'] ?? 0),
 			'photoErrors' => $this->describeErrors($data['photoErrors'] ?? []),
 		];
+
+		if ($rememberNetwork === 'Y')
+		{
+			$answer['networkRemembered'] = (new Command\Office\RememberOfficeNetwork($this->userId))
+				->execute((int)$data['id'], $this->getClientAddress(), $networkFarConfirmed === 'Y')
+				->isSuccess()
+			;
+		}
+
+		return $answer;
 	}
 
 	/**
@@ -604,6 +698,54 @@ class Office extends Controller
 		return $result->getData();
 	}
 
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[CloseSessionAttribute]
+	public function assignFromProfileAction(int $officeId, int $employeeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getAssignFromProfileCommand()->execute($officeDto, $employeeId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return [
+			'card' => $this->getEmployeeOfficeProvider()->getProfileCard($this->userId, $employeeId)->toArray(),
+		];
+	}
+
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[CloseSessionAttribute]
+	public function unassignFromProfileAction(int $officeId, int $employeeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getUnassignFromProfileCommand()->execute($officeDto, $employeeId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return [
+			'card' => $this->getEmployeeOfficeProvider()->getProfileCard($this->userId, $employeeId)->toArray(),
+		];
+	}
+
 	/**
 	 * The staff a new office would get, shown before it is created, or the change of the staff of an
 	 * office shown before its edit is saved: POST because the codes may be many, and the session is let
@@ -811,6 +953,28 @@ class Office extends Controller
 		return $result->getData();
 	}
 
+	public function getAccessRequestsPreviewAction(int $officeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = $this->getOfficeAccessProvider()->getRequestsPreview(
+			$officeId,
+			$this->userId,
+			self::ACCESS_REQUESTS_PREVIEW_LIMIT,
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
 	/**
 	 * The further pages of the accesses on the screen: the first one comes with the screen itself.
 	 *
@@ -964,6 +1128,89 @@ class Office extends Controller
 		}
 
 		return $result->getData();
+	}
+
+	public function getNetworkAction(int $officeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = (new OfficeNetworkProvider($this->userId))->getState($officeId, $this->getClientAddress());
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	public function rememberNetworkAction(int $officeId, string $farConfirmed = 'N'): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = (new Command\Office\RememberOfficeNetwork($this->userId))
+			->execute($officeId, $this->getClientAddress(), $farConfirmed === 'Y')
+		;
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $this->getNetworkAction($officeId);
+	}
+
+	public function checkNetworkDistanceAction(float $latitude, float $longitude): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = (new OfficeNetworkProvider($this->userId))
+			->checkDistance($this->getClientAddress(), $latitude, $longitude)
+		;
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	public function forgetNetworkAction(int $officeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = (new Command\Office\ForgetOfficeNetwork($this->userId))->execute($officeId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $this->getNetworkAction($officeId);
+	}
+
+	private function getClientAddress(): string
+	{
+		return (string)$this->getRequest()->getRemoteAddress();
 	}
 
 	/**

@@ -175,9 +175,59 @@ final class Dashboard
 		return $this->embeddedCredentials;
 	}
 
+	public function getSupersetDashboardData(): ?Dto\Dashboard
+	{
+		return $this->dashboardData;
+	}
+
 	public function getNativeFiltersConfig(): array
 	{
 		return $this->dashboardData?->nativeFilterConfig ?? [];
+	}
+
+	/** Known native controls; null means that the frame's initial state cannot be checked yet. */
+	public function getNativeFilterIds(?string $filterType = null, bool $withDefault = false): ?array
+	{
+		if ($this->dashboardData === null)
+		{
+			return null;
+		}
+
+		$ids = [];
+		foreach ($this->dashboardData->nativeFilterConfig as $filter)
+		{
+			if (($filter['type'] ?? null) === 'DIVIDER')
+			{
+				continue;
+			}
+
+			$id = $filter['id'] ?? null;
+			if (!is_string($id) || $id === '' || empty($filter['filterType']))
+			{
+				return null;
+			}
+			if ($filterType !== null && $filter['filterType'] !== $filterType)
+			{
+				continue;
+			}
+			if ($withDefault && $filter['filterType'] !== 'filter_company_structure')
+			{
+				$mask = $filter['defaultDataMask'] ?? [];
+				if (
+					empty($mask['filterState']['value'])
+					&& empty($mask['filterState']['selectedValues'])
+					&& empty($mask['extraFormData']['filters'])
+					&& empty($mask['extraFormData']['time_range'])
+					&& empty($filter['controlValues']['defaultToFirstItem'])
+				)
+				{
+					continue;
+				}
+			}
+			$ids[] = $id;
+		}
+
+		return $ids;
 	}
 
 	/**

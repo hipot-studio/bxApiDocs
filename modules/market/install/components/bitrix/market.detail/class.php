@@ -33,6 +33,7 @@ Loader::includeModule('market');
 class RestMarketDetail extends CBitrixComponent implements Loadable
 {
 	private const MARKET_APPLICATION_LIMIT_HELPER_CODE = 'limit_free_rest_hold';
+	private const VIBE_PLUS_APPLICATION_LIMIT_HELPER_CODE = 'limit_why_pay_tariff_vibe';
 
 	private array $appItem;
 	private int $version = 0;
@@ -298,7 +299,14 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 			&& !$canInstallApp
 		)
 		{
-			$this->arResult['ACCESS_HELPER_CODE'] = self::MARKET_APPLICATION_LIMIT_HELPER_CODE;
+			$applicationLimit = $this->arResult['VIBE_PLUS_APPLICATION_LIMIT'] ?? [];
+			$hasVibePlusOffer = ($applicationLimit['limit']['installationBlocked'] ?? false) === true
+				&& in_array('buy', array_column($applicationLimit['actions'] ?? [], 'type'), true)
+			;
+			$this->arResult['ACCESS_HELPER_CODE'] = $hasVibePlusOffer
+				? self::VIBE_PLUS_APPLICATION_LIMIT_HELPER_CODE
+				: self::MARKET_APPLICATION_LIMIT_HELPER_CODE
+			;
 			$this->arResult['ACCESS_ACTION']['type'] = 'infoHelper';
 			$this->arResult['ACCESS_ACTION']['code'] = $this->arResult['ACCESS_HELPER_CODE'];
 			$this->arResult['ACCESS_ACTION']['openMode'] = 'infoHelper';
@@ -343,6 +351,11 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 			Versions::getTextChanges($sanitizedVersions),
 			(array)($this->arResult['APP']['VERSION_DATES'] ?? [])
 		);
+
+		if (isset($this->arResult['APP']['TERMS']))
+		{
+			$this->arResult['APP']['TERMS'] = self::sanitizePartnerHtml((string)$this->arResult['APP']['TERMS']);
+		}
 
 		$this->arResult['APP']['SLIDER_ARROWS'] = (count($this->arResult['APP']['SLIDER_IMAGES']) > 2);
 
@@ -468,6 +481,24 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 		}
 
 		return $menu;
+	}
+
+	private static function sanitizePartnerHtml(string $html): string
+	{
+		$sanitizer = new \CBXSanitizer();
+		$sanitizer->SetLevel(\CBXSanitizer::SECURE_LEVEL_LOW);
+		$sanitizer->AddTags([
+			'em' => [],
+			'dl' => [],
+			'strike' => [],
+			'center' => [],
+			'figure' => [],
+			'figcaption' => [],
+			'nobr' => [],
+		]);
+		$sanitizer->ApplyDoubleEncode(false);
+
+		return (string)$sanitizer->SanitizeHtml($html);
 	}
 
 	private function shouldStartInstall(): bool

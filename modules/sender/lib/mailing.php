@@ -445,7 +445,7 @@ class MailingTable extends Entity\DataManager
 		return $result;
 	}
 
-	public static function updateChainTrigger($id)
+	public static function updateChainTrigger($id, bool $initializePreset = false)
 	{
 		// get first item of chain
 		$chainDb = MailingChainTable::getList(array(
@@ -506,6 +506,18 @@ class MailingTable extends Entity\DataManager
 			}
 		}
 
+
+		if ($initializePreset)
+		{
+			// Activation will register handlers for these rows.
+			$rows = [];
+			foreach ($mailingTriggerList as $settings)
+			{
+				$rows[] = $settings + ['MAILING_CHAIN_ID' => $chainId];
+			}
+
+			return $rows ? MailingTriggerTable::addMulti($rows, true) : null;
+		}
 
 		// add new, update exists, delete old rows
 		$triggerDb = MailingTriggerTable::getList(array(

@@ -2,7 +2,7 @@
 
 namespace Bitrix\Disk\Document;
 
-use Bitrix\Disk\Document\Contract\CloudImportInterface;
+use Bitrix\Disk\Document\Contract\CloudImportFolderPageInterface;
 use Bitrix\Disk\Document\Contract\FileCreatable;
 use Bitrix\Disk\Document\Upload\GoogleResumableUpload;
 use Bitrix\Disk\Internals\Error\Error;
@@ -19,7 +19,7 @@ use Bitrix\Main\Web\Json;
 
 Loc::loadMessages(__FILE__);
 
-class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, CloudImportInterface
+class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, CloudImportFolderPageInterface
 {
 	const API_URL_V2        = 'https://www.googleapis.com/drive/v2';
 	const API_URL_V3        = 'https://www.googleapis.com/drive/v3';
@@ -52,6 +52,12 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 	const ERROR_HTTP_LIST_FOLDER             = 'DISK_GOOGLE_HANDLER_22015';
 	const ERROR_EMBED_FILE_LINK              = 'DISK_GOOGLE_HANDLER_22016';
 	const ERROR_HTTP_PATCH                   = 'DISK_GOOGLE_HANDLER_22017';
+
+	private const WORKSPACE_EXPORT_EXTENSIONS = [
+		'application/vnd.google-apps.document' => 'docx',
+		'application/vnd.google-apps.spreadsheet' => 'xlsx',
+		'application/vnd.google-apps.presentation' => 'pptx',
+	];
 
 	/**
 	 * @inheritdoc
@@ -122,11 +128,11 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 			return $socGoogleOAuth->getUrl(
 				'opener',
 				$this->getScopes(),
-				array('BACKURL' => '#external-auth-ok')
+				['BACKURL' => '#external-auth-ok', 'APIKEY' => '']
 			);
 		}
 
-		return $socGoogleOAuth->getUrl('modal', $this->getScopes());
+		return $socGoogleOAuth->getUrl('modal', $this->getScopes(), ['APIKEY' => '']);
 	}
 
 	protected function getScopesForRemove(): array
@@ -156,7 +162,10 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 
 	protected function getOAuthServiceClass(): string
 	{
-		return \CSocServGoogleOAuth::class;
+		return \CSocServGoogleProxyOAuth::isProxyAuth()
+			? \CSocServGoogleProxyOAuth::class
+			: \CSocServGoogleOAuth::class
+		;
 	}
 
 	/**
@@ -195,7 +204,9 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 			return null;
 		}
 
-		return \COption::GetOptionString('socialservices', 'google_appid') ?? '';
+		return (string)\CSocServAuth::GetOption(
+			\CSocServGoogleProxyOAuth::isProxyAuth() ? 'google_proxy_appid' : 'google_appid',
+		);
 	}
 
 	/**
@@ -215,7 +226,9 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 			return null;
 		}
 
-		return \COption::GetOptionString('socialservices', 'google_app_api_key');
+		return (string)\CSocServAuth::GetOption(
+			\CSocServGoogleProxyOAuth::isProxyAuth() ? 'google_proxy_api_key' : 'google_app_api_key',
+		);
 	}
 
 	/**
@@ -780,26 +793,48 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 	 */
 	public function listFolder($path, $folderId)
 	{
+		return $this->listFolderInternal($path, $folderId, false, null)['items'] ?? null;
+	}
+
+	public function listPickerFolderPage(string $path, string $folderId, ?string $cursor): ?array
+	{
+		return $this->listFolderInternal($path, $folderId, true, $cursor);
+	}
+
+	private function listFolderInternal(mixed $path, mixed $folderId, bool $includeWorkspaceExports, ?string $cursor): ?array
+	{
 		if($path === '/')
 		{
 			$folderId = 'root';
 		}
 
-		$http = new HttpClient(array(
-			'socketTimeout' => 10,
-			'streamTimeout' => 30,
-			'version' => HttpClient::HTTP_1_1,
-		));
+		$mimeConditions = [
+			"mimeType contains 'application/vnd.google-apps.folder'",
+			"not mimeType contains 'application/vnd.google-apps.'",
+		];
+		if ($includeWorkspaceExports)
+		{
+			foreach (array_keys(self::WORKSPACE_EXPORT_EXTENSIONS) as $mimeType)
+			{
+				$mimeConditions[] = "mimeType = '{$mimeType}'";
+			}
+		}
+		$mimeQuery = implode(' or ', $mimeConditions);
+		$params = [
+			'q' => "'{$folderId}' in parents and trashed=false and ({$mimeQuery})",
+			'fields' => 'files/id,files/mimeType,files/webViewLink,files/size,files/name,files/version,files/modifiedTime',
+		];
+		if ($includeWorkspaceExports)
+		{
+			$params['fields'] .= ',nextPageToken';
+			$params['pageToken'] = $cursor;
+		}
+
+		$http = $this->createFolderHttpClient();
 		$http->setHeader('Content-Type', 'application/json; charset=UTF-8');
 		$http->setHeader('Authorization', "Bearer {$this->getAccessToken()}");
 
-		if(
-			$http->get(
-				self::API_URL_V3 . "/files?q='{$folderId}'+in+parents+and+trashed=false+and+(mimeType+contains+'application/vnd.google-apps.folder'+or+not+mimeType+contains+'application/vnd.google-apps.')&" . http_build_query(array(
-					'fields' => 'files/id,files/mimeType,files/webViewLink,files/size,files/name,files/version,files/modifiedTime',
-				))
-			) === false
-		)
+		if ($http->get(self::API_URL_V3 . '/files?' . http_build_query($params)) === false)
 		{
 			$errorString = implode('; ', array_keys($http->getError()));
 			$this->errorCollection[] = new Error(
@@ -814,14 +849,15 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 		}
 
 		$items = Json::decode($http->getResult());
-		if($items === null)
+		if (!is_array($items))
 		{
 			$this->errorCollection[] = new Error(
 				'Could not decode response as json', self::ERROR_BAD_JSON
 			);
 			return null;
 		}
-		if(!isset($items['files']))
+		$files = $items['files'] ?? ($includeWorkspaceExports ? [] : null);
+		if (!is_array($files))
 		{
 			$this->errorCollection[] = new Error(
 				'Could not find items in response', self::ERROR_HTTP_LIST_FOLDER
@@ -830,37 +866,44 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 		}
 
 		$reformatItems = array();
-		foreach($items['files'] as $item)
+		foreach ($files as $item)
 		{
 			$isFolder = $item['mimeType'] === 'application/vnd.google-apps.folder';
 			$dateTime = new \DateTime($item['modifiedTime']);
+			$name = $item['name'];
+			if ($includeWorkspaceExports && is_string($name))
+			{
+				$name = self::getWorkspaceExportFileName($name, $item['mimeType']);
+			}
+			$size = $isFolder ? '' : ($item['size'] ?? '');
+			if (!$includeWorkspaceExports && empty($size))
+			{
+				$size = '';
+			}
 			$reformatItems[$item['id']] = array(
 				'id' => $item['id'],
-				'name' => $item['name'],
+				'name' => $name,
 				'type' => $isFolder? 'folder' : 'file',
 
-				'size' => $isFolder? '' : \CFile::formatSize($item['size']),
-				'sizeInt' => $isFolder? '' : $item['size'],
+				'size' => $size === '' ? '' : \CFile::formatSize($size),
+				'sizeInt' => $size,
 				'modifyBy' => '',
 				'modifyDate' => $dateTime->format('d.m.Y'),
 				'modifyDateInt' => $dateTime->getTimestamp(),
 				'provider' => static::getCode(),
 			);
 
-			if(!$isFolder && empty($item['size']))
-			{
-				//Google.Drive doesn't show size of google documents. We should export docs
-				$reformatItems[$item['id']]['size'] = $reformatItems[$item['id']]['sizeInt'] = '';
-			}
-
 			if(!$isFolder)
 			{
-				$reformatItems[$item['id']]['ext'] = getFileExtension($item['name']);
+				$reformatItems[$item['id']]['ext'] = getFileExtension($name);
 			}
 		}
 		unset($item);
 
-		return $reformatItems;
+		return [
+			'items' => $reformatItems,
+			'nextCursor' => $includeWorkspaceExports ? ($items['nextPageToken'] ?? null) : null,
+		];
 	}
 
 	public function checkHttpResponse(HttpClient $http)
@@ -1194,6 +1237,18 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 		return isset($googleMimeTypes[$ext])? $googleMimeTypes[$ext] : null;
 	}
 
+	/** @internal */
+	public static function getWorkspaceExportFileName(string $name, string $mimeType): string
+	{
+		$extension = self::WORKSPACE_EXPORT_EXTENSIONS[$mimeType] ?? null;
+		if ($name === '' || $extension === null || mb_strtolower(getFileExtension($name)) === $extension)
+		{
+			return $name;
+		}
+
+		return $name . '.' . $extension;
+	}
+
 	private function getExportMimeByInternalMimeType($internalMimeType)
 	{
 		if(!$this->isGoogleDocument($internalMimeType))
@@ -1201,16 +1256,10 @@ class GoogleHandler extends DocumentHandler implements IViewer, FileCreatable, C
 			return $internalMimeType;
 		}
 
-		$googleMimeTypes = array(
-			'application/vnd.google-apps.document' => 'docx',
-			'application/vnd.google-apps.spreadsheet' => 'xlsx',
-			'application/vnd.google-apps.presentation' => 'pptx',
-		);
-
 		$filename = 'f';
-		if(isset($googleMimeTypes[$internalMimeType]))
+		if (isset(self::WORKSPACE_EXPORT_EXTENSIONS[$internalMimeType]))
 		{
-			$filename = $filename . '.' . $googleMimeTypes[$internalMimeType];
+			$filename .= '.' . self::WORKSPACE_EXPORT_EXTENSIONS[$internalMimeType];
 		}
 
 		return TypeFile::getMimeTypeByFilename($filename);

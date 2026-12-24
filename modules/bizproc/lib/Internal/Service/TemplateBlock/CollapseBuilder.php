@@ -8,10 +8,17 @@ use Bitrix\Bizproc\Activity\Dto\NodePorts;
 use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
 use Bitrix\Bizproc\Workflow\Template\Fragment\ReferenceRewriter;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
+
+Loc::loadMessages(__FILE__);
 
 final class CollapseBuilder
 {
+	private const MAX_CONTROL_PORT_TITLE_LENGTH = 255;
+	private const CONTROL_PORT_TITLE_SEPARATOR = ': ';
+	private const MAX_CONTROL_PORT_TITLE_SUFFIX = ' (' . PHP_INT_MAX . ')';
+
 	public function __construct(private readonly CollapseAnalyzer $analyzer = new CollapseAnalyzer())
 	{}
 
@@ -137,6 +144,9 @@ final class CollapseBuilder
 		$outerLinks = [];
 		$inputs = [];
 		$outputs = [];
+		$inputTitles = [];
+		$outputTitles = [];
+		$nodeTitles = [];
 		$hasInternalInput = [];
 		foreach ($connections as $connection)
 		{
@@ -162,7 +172,13 @@ final class CollapseBuilder
 					$inputs[$endpoint] = 'i' . count($inputs);
 					$contract['ControlInputs'][] = [
 						'Id' => $inputs[$endpoint],
-						'Title' => $this->portTitle($byId[$to], $connection['targetPortId']),
+						'Title' => $this->controlPortTitle(
+							$byId[$to],
+							$connection['targetPortId'],
+							$nodeTitles,
+							$inputTitles,
+							isInput: true,
+						),
 						'Targets' => [$endpoint],
 					];
 				}
@@ -177,7 +193,13 @@ final class CollapseBuilder
 					$outputs[$endpoint] = 'o' . count($outputs);
 					$contract['ControlOutputs'][] = [
 						'Id' => $outputs[$endpoint],
-						'Title' => $this->portTitle($byId[$from], $connection['sourcePortId']),
+						'Title' => $this->controlPortTitle(
+							$byId[$from],
+							$connection['sourcePortId'],
+							$nodeTitles,
+							$outputTitles,
+							isInput: false,
+						),
 						'Sources' => [$endpoint],
 					];
 				}
@@ -189,17 +211,21 @@ final class CollapseBuilder
 		if ($inputs === [])
 		{
 			$targets = [];
+			$firstTarget = null;
 			foreach ($inner as $block)
 			{
 				if (!isset($hasInternalInput[$block['id']]))
 				{
 					$targets[] = $block['id'] . ':i0';
+					$firstTarget ??= $block;
 				}
 			}
-			if ($targets !== [])
+			if ($firstTarget !== null)
 			{
 				$contract['ControlInputs'][] = [
-					'Id' => 'i0', 'Title' => $this->portTitle($inner[0], 'i0'), 'Targets' => $targets,
+					'Id' => 'i0',
+					'Title' => $this->controlPortTitle($firstTarget, 'i0', $nodeTitles, $inputTitles, isInput: true),
+					'Targets' => $targets,
 				];
 			}
 		}
@@ -207,17 +233,96 @@ final class CollapseBuilder
 		return [$innerLinks, $outerLinks];
 	}
 
-	private function portTitle(array $block, string $id): string
+	private function nodeTitle(array $block): string
 	{
-		foreach (NodePorts::fromArray($block['ports'] ?? [])->toArray() as $port)
+		$activity = $block['activity'];
+		$nodeTitle = $activity['Properties']['Title'] ?? '';
+		$nodeTitle = is_string($nodeTitle) ? trim($nodeTitle) : '';
+		if ($nodeTitle === $block['id'] || $nodeTitle === ($activity['Name'] ?? null))
 		{
-			if ($port['id'] === $id && is_string($port['title'] ?? null))
-			{
-				return $port['title'];
-			}
+			return '';
 		}
 
-		return (string)($block['activity']['Properties']['Title'] ?? $id);
+		return $this->limitTitle($nodeTitle, self::MAX_CONTROL_PORT_TITLE_LENGTH);
+	}
+
+	private function controlPortTitle(
+		array $block,
+		string $id,
+		array &$nodeTitles,
+		array &$usedTitles,
+		bool $isInput,
+	): string
+	{
+		$nodeTitle = $nodeTitles[$block['id']] ??= $this->nodeTitle($block);
+		$portTitle = '';
+		foreach (NodePorts::fromArray($block['ports'] ?? [])->toArray() as $port)
+		{
+			if ($port['id'] !== $id)
+			{
+				continue;
+			}
+
+			$title = trim($port['title']);
+			if ($title !== $id && preg_match('/^[io][0-9]+$/D', $title) !== 1)
+			{
+				$portTitle = $this->limitTitle($title, self::MAX_CONTROL_PORT_TITLE_LENGTH);
+			}
+
+			break;
+		}
+
+		if ($nodeTitle === '' && $portTitle === '')
+		{
+			$portTitle = $isInput
+				? (string)Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_COLLAPSE_DEFAULT_INPUT_TITLE')
+				: (string)Loc::getMessage('BIZPROC_TEMPLATE_BLOCK_COLLAPSE_DEFAULT_OUTPUT_TITLE')
+			;
+		}
+
+		return $this->reserveTitle($nodeTitle, $portTitle, $usedTitles);
+	}
+
+	private function reserveTitle(string $nodeTitle, string $portTitle, array &$usedTitles): string
+	{
+		$separator = $nodeTitle !== '' && $portTitle !== '' ? self::CONTROL_PORT_TITLE_SEPARATOR : '';
+		$availableLength = self::MAX_CONTROL_PORT_TITLE_LENGTH - strlen(self::MAX_CONTROL_PORT_TITLE_SUFFIX);
+		$availableLength -= strlen($separator);
+		[$nodeTitle, $portTitle] = $this->limitTitleParts($nodeTitle, $portTitle, $availableLength);
+		$title = $nodeTitle . $separator . $portTitle;
+		$uniqueTitle = $title;
+		$suffix = $usedTitles[$title] ?? 2;
+		while (isset($usedTitles[$uniqueTitle]))
+		{
+			$uniqueTitle = $title . ' (' . $suffix . ')';
+			$suffix++;
+		}
+		$usedTitles[$title] = $suffix;
+		$usedTitles[$uniqueTitle] ??= 2;
+
+		return $uniqueTitle;
+	}
+
+	private function limitTitleParts(string $nodeTitle, string $portTitle, int $availableLength): array
+	{
+		if ($nodeTitle === '' || $portTitle === '')
+		{
+			return [$this->limitTitle($nodeTitle, $availableLength), $this->limitTitle($portTitle, $availableLength)];
+		}
+
+		$nodeBudget = max(
+			intdiv($availableLength, 2),
+			$availableLength - mb_strlen($portTitle, 'UTF-8'),
+		);
+		$nodeTitle = $this->limitTitle($nodeTitle, $nodeBudget);
+		$portBudget = $availableLength - mb_strlen($nodeTitle, 'UTF-8');
+
+		return [$nodeTitle, $this->limitTitle($portTitle, $portBudget)];
+	}
+
+	private function limitTitle(string $title, int $maxLength): string
+	{
+		return rtrim(mb_substr($title, 0, $maxLength, 'UTF-8'));
 	}
 
 	private function rewriteActivity(array $activity, array $map): array

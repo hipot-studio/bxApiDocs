@@ -51,6 +51,7 @@ Loc::loadMessages(__FILE__);
  * <li> UNIQUE_CODE string optional
  * <li> HAS_UPLOAD_CLEANUP_MARKER bool optional
  * <li> NAME_KEY string(64) optional
+ * <li> ENCRYPTION_STATE int optional (null: not checked, see ContentEncryptionState)
  * </ul>
  *
  * @package Bitrix\Disk
@@ -357,6 +358,9 @@ class ObjectTable extends DataManager
 			),
 			'NAME_KEY' => array(
 				'data_type' => 'string',
+			),
+			'ENCRYPTION_STATE' => array(
+				'data_type' => 'integer',
 			),
 			'ALLOW_DOWNLOAD_ON_READ' => array(
 				'data_type' => '\Bitrix\Disk\Internals\ObjectOptionsTable',

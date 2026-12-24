@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk\Bitrix24Disk;
 
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
@@ -43,6 +44,8 @@ final class TreePathResolver
 	 * @var array<int, int[]>
 	 */
 	private array $realToLink = [];
+	/** @var array<int, true> links left out of the tree as covered by another link */
+	private array $coveredLinkIds = [];
 
 	/** @var array<int, ?string> linkId => path (memoized) */
 	private array $linkPathCache = [];
@@ -62,11 +65,19 @@ final class TreePathResolver
 	 */
 	private array $ancestorsCache = [];
 
-	public function __construct(int $storageId, int $rootObjectId, SecurityContext $securityContext)
+	private SubtreeStorageShare $subtreeStorageShare;
+
+	public function __construct(
+		int $storageId,
+		int $rootObjectId,
+		SecurityContext $securityContext,
+		?SubtreeStorageShare $subtreeStorageShare = null,
+	)
 	{
 		$this->storageId = $storageId;
 		$this->rootObjectId = $rootObjectId;
 		$this->securityContext = $securityContext;
+		$this->subtreeStorageShare = $subtreeStorageShare ?? new SubtreeStorageShare();
 		$this->connection = Application::getConnection();
 	}
 
@@ -174,6 +185,7 @@ final class TreePathResolver
 	{
 		$this->symlinks = null;
 		$this->realToLink = [];
+		$this->coveredLinkIds = [];
 		$this->linkPathCache = [];
 		$this->linkResolutionInProgress = [];
 		$this->objectPathCache = [];
@@ -199,6 +211,10 @@ final class TreePathResolver
 		}
 
 		$this->ensureSymlinks();
+		if (isset($this->coveredLinkIds[$objectId]))
+		{
+			return null;
+		}
 
 		// Ensure ancestor + name + code data is loaded for this id.
 		$ancestors = $this->getAncestors($objectId);
@@ -507,6 +523,7 @@ final class TreePathResolver
 
 		$this->symlinks = [];
 		$this->realToLink = [];
+		$this->coveredLinkIds = [];
 
 		$storageId = $this->storageId;
 		$deletedTypeNone = (int)ObjectTable::DELETED_TYPE_NONE;
@@ -515,7 +532,7 @@ final class TreePathResolver
 		// First-level symlinks: rows in user's own storage where REAL_OBJECT_ID != ID.
 		// Uses index IX_DISK_O_4 (STORAGE_ID, DELETED_TYPE, TYPE).
 		$sqlFirstLevel = "
-			SELECT ID, NAME, PARENT_ID, REAL_OBJECT_ID, CREATE_TIME
+			SELECT ID, NAME, PARENT_ID, REAL_OBJECT_ID, CREATE_TIME, SYNC_UPDATE_TIME
 			FROM b_disk_object
 			WHERE STORAGE_ID = {$storageId}
 			  AND DELETED_TYPE = {$deletedTypeNone}
@@ -535,7 +552,11 @@ final class TreePathResolver
 				'name' => (string)$row['NAME'],
 				'parentId' => (int)$row['PARENT_ID'],
 				'realObjectId' => $realId,
-				'createTime' => $this->coerceDateTime($row['CREATE_TIME']),
+				// the later of the two marks, as NewDiskStorage::buildSelfTree() takes it
+				'createTime' => $this->laterOf(
+					$this->coerceDateTime($row['CREATE_TIME']),
+					$this->coerceDateTime($row['SYNC_UPDATE_TIME']),
+				),
 				'isReplica' => false,
 			];
 			$realIds[$realId] = true;
@@ -563,6 +584,35 @@ final class TreePathResolver
 			foreach ($this->connection->query($sqlExists) as $row)
 			{
 				$existsInOwnStorage[(int)$row['ID']] = true;
+			}
+		}
+
+		// A foreign link covered by another one (its target is seen inside the target of the other one, or it is
+		// a later duplicate) is left out as NewDiskStorage::buildSelfTree() leaves it out: no row of its own,
+		// no routing of its target, no second walk of the subtree.
+		$realObjectIdByForeignLinkId = [];
+		foreach ($firstLevel as $id => $link)
+		{
+			if (!isset($existsInOwnStorage[$link['realObjectId']]))
+			{
+				$realObjectIdByForeignLinkId[$id] = $link['realObjectId'];
+			}
+		}
+		$coveredIds = (new FolderLinkCoverage())->findCoveredLinkIds(
+			$realObjectIdByForeignLinkId,
+			$this->securityContext,
+		);
+		if ($coveredIds)
+		{
+			foreach ($coveredIds as $coveredId)
+			{
+				unset($firstLevel[$coveredId]);
+				$this->coveredLinkIds[$coveredId] = true;
+			}
+			$realIds = [];
+			foreach ($firstLevel as $link)
+			{
+				$realIds[$link['realObjectId']] = true;
 			}
 		}
 
@@ -738,7 +788,20 @@ final class TreePathResolver
 				}
 			}
 
-			foreach ($candidates as $cand)
+			// A link given more than once (it lies below targets of this level nested one in another) is marked
+			// a replica by its repeated row, as before. The first candidate of a real object becomes its primary
+			// link: the one with the smallest id among the links given once, as on the first level, and not
+			// the one the form of the search of its target happened to give first. A repeated link routes its
+			// real object only when no other link of the level does, and stays a replica then too.
+			$rowCountById = array_count_values(array_column($candidates, 'id'));
+			$uniqueCandidates = array_values(array_column($candidates, null, 'id'));
+			usort(
+				$uniqueCandidates,
+				static fn(array $a, array $b): int =>
+					[$rowCountById[$a['id']] > 1, $a['id']] <=> [$rowCountById[$b['id']] > 1, $b['id']]
+			);
+
+			foreach ($uniqueCandidates as $cand)
 			{
 				$id = $cand['id'];
 				$rid = $cand['realObjectId'];
@@ -748,7 +811,7 @@ final class TreePathResolver
 					|| isset($ownAtThisLevel[$rid])
 					|| isset($reachableUnderRouted[$rid]);
 
-				$cand['isReplica'] = $isReplica;
+				$cand['isReplica'] = $isReplica || $rowCountById[$id] > 1;
 				$this->symlinks[$id] = $cand;
 
 				if (!$isReplica)
@@ -771,11 +834,12 @@ final class TreePathResolver
 	/**
 	 * Folder symlinks lying below the given targets, visible to the user and not deleted.
 	 *
-	 * Mostly a target is the root of a storage, and its subtree is the whole storage - mostly files. For such
-	 * targets only the folders of their storages are read (IX_DISK_O_4) and checked against the closure;
-	 * walking the closure from the target would read every file of the storage. Other targets keep the
-	 * closure walk: a small folder in a big storage has a small subtree. A row may come twice, as from the
-	 * closure walk over nested targets before; the caller keeps the outcome of that.
+	 * Mostly the subtree of a target takes most of its storage (the root of a storage, or a folder holding most
+	 * of it, see SubtreeStorageShare) - mostly files. For such targets only the folders of their storages are
+	 * read (IX_DISK_O_4) and checked against the closure; walking the closure from the target would read every
+	 * file of the storage. Other targets keep the closure walk: a small folder in a big storage has a small
+	 * subtree. A row comes once per target it lies under in both forms, as the closure walk over nested targets
+	 * gives it; the caller marks the repeated one a replica, and that outcome is kept.
 	 *
 	 * No explicit o.STORAGE_ID filter in the closure walk (unlike baseline buildTreeFromLink, which pins
 	 * object.STORAGE_ID to the single link target's storage): it fans out over many targets at once, each
@@ -796,14 +860,20 @@ final class TreePathResolver
 			AND ({$rightSql})
 		";
 
-		$storageByRoot = $this->selectStorageIdsOfRoots($realIds);
+		$storageByRoot = $this->subtreeStorageShare->getStorageIdsForSubtrees($realIds);
 		$queries = [];
 		if ($storageByRoot)
 		{
 			$storageList = implode(',', array_unique($storageByRoot));
 			$rootList = implode(',', array_keys($storageByRoot));
+			// Targets other than roots may lie one inside another: the count repeats the row as the closure
+			// walk would, it is taken only for the few folders found.
 			$queries[] = "
-				SELECT o.ID, o.NAME, o.PARENT_ID, o.REAL_OBJECT_ID, o.CREATE_TIME
+				SELECT o.ID, o.NAME, o.PARENT_ID, o.REAL_OBJECT_ID, o.CREATE_TIME,
+					(
+						SELECT COUNT(*) FROM b_disk_object_path tp
+						WHERE tp.OBJECT_ID = o.ID AND tp.PARENT_ID IN ({$rootList}) AND tp.DEPTH_LEVEL > 0
+					) AS TARGET_COUNT
 				FROM b_disk_object o
 				WHERE o.STORAGE_ID IN ({$storageList})
 				  AND {$symlinkFilter}
@@ -833,34 +903,26 @@ final class TreePathResolver
 		{
 			foreach ($this->connection->query($sql) as $row)
 			{
-				$rows[] = $row;
+				$times = max(1, (int)($row['TARGET_COUNT'] ?? 1));
+				unset($row['TARGET_COUNT']);
+				for ($i = 0; $i < $times; $i++)
+				{
+					$rows[] = $row;
+				}
 			}
 		}
 
 		return $rows;
 	}
 
-	/**
-	 * @param int[] $objectIds
-	 * @return array<int, int> objectId => storageId, only for the objects that are roots of their storages
-	 */
-	private function selectStorageIdsOfRoots(array $objectIds): array
+	private function laterOf(?DateTime $first, ?DateTime $second): ?DateTime
 	{
-		$inList = implode(',', array_map('intval', $objectIds));
-		$sql = "
-			SELECT o.ID, o.STORAGE_ID
-			FROM b_disk_object o
-			INNER JOIN b_disk_storage s ON s.ID = o.STORAGE_ID AND s.ROOT_OBJECT_ID = o.ID
-			WHERE o.ID IN ({$inList})
-		";
-
-		$storageByRoot = [];
-		foreach ($this->connection->query($sql) as $row)
+		if ($first === null || ($second !== null && $second->getTimestamp() > $first->getTimestamp()))
 		{
-			$storageByRoot[(int)$row['ID']] = (int)$row['STORAGE_ID'];
+			return $second;
 		}
 
-		return $storageByRoot;
+		return $first;
 	}
 
 	private function coerceDateTime($value): ?DateTime

@@ -35,6 +35,8 @@ final class RouteWebPayload
 		'files',
 		'auto',
 		'dateCreate',
+		'sources',
+		'divergent',
 	];
 
 	private const POINT_SCOPE = 'point';

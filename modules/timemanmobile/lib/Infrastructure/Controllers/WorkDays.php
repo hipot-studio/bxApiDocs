@@ -10,6 +10,7 @@ use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Provider\Params\Pager;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
@@ -36,6 +37,16 @@ final class WorkDays extends Base
 
 	/** @var array<int, bool> */
 	private array $canReadWorktimeCache = [];
+
+	/**
+	 * @ajaxAction timemanmobile.WorkDays.getStaffTrackInstallation
+	 * @return array{installed: bool}
+	 */
+	#[CloseSession]
+	public function getStaffTrackInstallationAction(): array
+	{
+		return ['installed' => ModuleManager::isModuleInstalled('stafftrack')];
+	}
 
 	private function canReadWorktime(int $userId): bool
 	{

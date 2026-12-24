@@ -18,7 +18,7 @@ class SetViewTypeAction extends Action
 {
 	use PublicErrorsTrait;
 
-	public function run(int $entityTypeId, string $type)
+	public function run(int $entityTypeId, string $type): ?array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -32,6 +32,8 @@ class SetViewTypeAction extends Action
 			$errors = $this->markErrorsAsPublic($result->getErrors());
 			$this->addErrors($errors);
 		}
+
+		return null;
 	}
 
 	private function setViewType(int $entityTypeId, string $type): Result

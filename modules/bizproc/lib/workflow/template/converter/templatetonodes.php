@@ -17,9 +17,24 @@ use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinitionCollecti
 final class TemplateToNodes
 {
 	/**
-	 * @param bool $complexNodeConnectionsAvailable Verdict of the designer feature flag
-	 *     \Bitrix\BizprocDesigner\Public\Feature\Node\ComplexNodeConnectionsFlag, passed in by the editor. It
-	 *     gates the relations block of a node and the surface a translated node is served by
+	 * Every field of `Node.node` the converter writes on its own: they follow the catalog, the feature flags and
+	 * the interface language, so a person saving the scheme never edits them.
+	 */
+	public const SERVER_NODE_FIELDS = [
+		'type',
+		'servedByUnifiedPanel',
+		'colorIndex',
+		'icon',
+		'shouldShowAuxPorts',
+		'relationsAvailable',
+		'contentBlockColor',
+		'defaultTitle',
+	];
+
+	/**
+	 * @param bool $complexNodeConnectionsAvailable Verdict of the editor about the connections of complex
+	 *     nodes; the current editor always passes true. It gates the relations block of a node and the surface
+	 *     a translated node is served by
 	 *     ({@see \Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider::isSurfaceAvailableForNode()}).
 	 * @param Activities|null $catalog The catalog of the node and trigger activities, when the caller has
 	 *     already walked it out for a judgement of its own on the same request: the walk reads five folders and
@@ -119,7 +134,8 @@ final class TemplateToNodes
 			}
 			unset($activity['Children']);
 			foreach (['Links', 'InputNames', 'OutputNames', 'InputTypes', 'MaterializationError',
-				'InputRules', 'ConnectedInputPorts', 'TemplateBlockInputPolicy'] as $key)
+				'InputRules', 'ConnectedInputPorts', 'TemplateBlockInputPolicy',
+				'OutputRules', 'TemplateBlockOutputPolicy'] as $key)
 			{
 				unset($activity['Properties'][$key]);
 			}

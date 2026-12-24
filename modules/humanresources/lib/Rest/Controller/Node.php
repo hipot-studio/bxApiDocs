@@ -122,7 +122,7 @@ class Node extends RestController
 					accessFilter: new NodeAccessFilter(StructureAction::ViewAction, $this->userId),
 				),
 			)
-			->setSort(new NodeSort(sort: SortDirection::Asc))
+			->setSort(new NodeSort(sort: SortDirection::Asc, id: SortDirection::Asc))
 			->setLimit($limit)
 			->setOffset($offset)
 			->getAll()

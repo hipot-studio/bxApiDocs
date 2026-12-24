@@ -45,7 +45,7 @@ abstract class CAllTimeManReport
 		if (!self::CheckFields('ADD', $arFields))
 			return false;
 
-		if ($ID = $DB->Add('b_timeman_reports', $arFields, array('REPORT')))
+		if ($ID = $DB->Add('b_timeman_reports', self::encodeReport($arFields), array('REPORT')))
 		{
 			$arFields['ID'] = $ID;
 
@@ -74,14 +74,15 @@ abstract class CAllTimeManReport
 		if (!self::CheckFields('UPDATE', $arFields))
 			return false;
 
-		$strUpdate = $DB->PrepareUpdate('b_timeman_reports', $arFields);
+		$dbFields = self::encodeReport($arFields);
+		$strUpdate = $DB->PrepareUpdate('b_timeman_reports', $dbFields);
 
 		$query = 'UPDATE b_timeman_reports SET '.$strUpdate.' WHERE ID=\''.intval($ID).'\'';
 
 		$arBinds = array();
-		if(isset($arFields['REPORT']))
+		if(isset($dbFields['REPORT']))
 		{
-			$arBinds['REPORT'] = $arFields['REPORT'];
+			$arBinds['REPORT'] = $dbFields['REPORT'];
 		}
 
 		if (($dbRes = $DB->QueryBind($query, $arBinds)) && ($dbRes->AffectedRowsCount() > 0))
@@ -165,7 +166,7 @@ WHERE 1=1';
 			$strSql .= ' ORDER BY '.$strOrder;
 		}
 
-		return ($DB->Query($strSql));
+		return new CTimeManReportDBResult($DB->Query($strSql));
 	}
 
 	public static function Reopen($ENTRY_ID)
@@ -184,6 +185,30 @@ WHERE 1=1';
 		$query = 'UPDATE b_timeman_reports SET TIMESTAMP_X='.$DB->GetNowFunction().', ACTIVE=\'N\', USER_ID=\''.$USER->GetID().'\' WHERE ENTRY_ID=\''.intval($ENTRY_ID).'\' AND (REPORT_TYPE=\'ERR_OPEN\' OR REPORT_TYPE=\'ERR_CLOSE\' OR REPORT_TYPE=\'ERR_DURATION\')';
 
 		return $DB->Query($query);
+	}
+
+	private static function encodeReport(array $fields): array
+	{
+		if (isset($fields['REPORT']))
+		{
+			$fields['REPORT'] = \Bitrix\Main\Text\Emoji::encode($fields['REPORT']);
+		}
+
+		return $fields;
+	}
+}
+
+class CTimeManReportDBResult extends CDBResult
+{
+	public function Fetch()
+	{
+		$row = parent::Fetch();
+		if (is_array($row) && isset($row['REPORT']))
+		{
+			$row['REPORT'] = \Bitrix\Main\Text\Emoji::decode($row['REPORT']);
+		}
+
+		return $row;
 	}
 }
 ?>

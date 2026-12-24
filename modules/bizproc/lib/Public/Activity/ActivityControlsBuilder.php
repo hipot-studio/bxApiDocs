@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Public\Activity;
 
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\BaseType\EntitySelector;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDeclarations;
+use Bitrix\Bizproc\Internal\Entity\DocumentField\EntitySelectorConfigBuilder;
 use Bitrix\Bizproc\Internal\Service\User\UserValuePrinter;
+use Bitrix\Bizproc\Public\Activity\Service\RequiredSettingsService;
 use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockFieldAdapter;
 use Bitrix\Main\Localization\Loc;
 use Closure;
@@ -14,10 +18,18 @@ use Bitrix\Bizproc\Internal\Integration\Tasks\DocumentFieldTypes\ProjectType;
 
 class ActivityControlsBuilder
 {
+	/**
+	 * The key of `Settings` by which an entityselector property keeps the selector the server draws: its consumer
+	 * reaches that selector, so the control gets no meta.entitySelectorItems and the client never converts it.
+	 */
+	public const KEEP_SERVER_RENDERING_SETTING = 'keepServerRendering';
+
 	protected Configurator $configurator;
 	protected array $activity;
 	private ActivityControlsProjectContext $projectContext;
 	private ?array $printDocumentType = null;
+	private ?array $entitySelectorDocumentType = null;
+	private ?RequiredSettingsService $requiredSettingsService = null;
 
 	public function __construct(
 		Configurator $configurator,
@@ -38,6 +50,19 @@ class ActivityControlsBuilder
 	{
 		$builder = clone $this;
 		$builder->printDocumentType = $documentType;
+
+		return $builder;
+	}
+
+	/**
+	 * A copy of the builder whose entityselector controls get in meta.entitySelectorItems the selected items with
+	 * the titles the server rendering shows. Without the call, for a control the client leaves to the server
+	 * rendering, or when the items fail to load, the key is absent.
+	 */
+	public function withEntitySelectorItems(array $documentType): static
+	{
+		$builder = clone $this;
+		$builder->entitySelectorDocumentType = $documentType;
 
 		return $builder;
 	}
@@ -139,6 +164,13 @@ class ActivityControlsBuilder
 			}
 
 			$property['FieldName'] ??= $key;
+			if (array_key_exists('RequiredWhen', $property))
+			{
+				$property['Required'] = $this->getRequiredSettingsService()->isRequired(
+					$property,
+					$this->activity['Properties'] ?? [],
+				);
+			}
 			$value = $this->getCurrentValue($key, $property);
 			$templateBlockInput = TemplateBlockFieldAdapter::buildCapability(
 				$this->configurator->getActivityType(),
@@ -169,6 +201,7 @@ class ActivityControlsBuilder
 		$properties = [];
 		foreach ($propertiesData as $index => [$key, $property, $value, $templateBlockInput])
 		{
+			$property = self::normalizeClientProperty($property);
 			if (isset($printables[$index]))
 			{
 				$property['Printable'] = $printables[$index];
@@ -176,6 +209,7 @@ class ActivityControlsBuilder
 
 			$properties[] = new ActivityControlDto($property, $value, array_merge(
 				$this->buildMeta($key, $property, $value),
+				$this->buildEntitySelectorItemsMeta($property, $value),
 				$this->buildVisibilityMeta($key, $property),
 				$templateBlockInput === null ? [] : ['templateBlockInput' => $templateBlockInput],
 			));
@@ -228,6 +262,17 @@ class ActivityControlsBuilder
 	}
 
 	/**
+	 * The required state of a setting with `RequiredWhen` by the saved values. Visibility is left to the client,
+	 * which draws it, so a setting hidden by `Visibility` keeps the state of its `RequiredWhen`.
+	 */
+	private function getRequiredSettingsService(): RequiredSettingsService
+	{
+		$this->requiredSettingsService ??= new RequiredSettingsService(skipHiddenSettings: false);
+
+		return $this->requiredSettingsService;
+	}
+
+	/**
 	 * The service that prints the values of user controls.
 	 */
 	protected function createValuePrinter(): UserValuePrinter
@@ -240,27 +285,176 @@ class ActivityControlsBuilder
 		return $value === null || $value === '' || $value === [];
 	}
 
-	private function buildVisibilityMeta(string $propertyKey, array $property): array
+	private static function normalizeClientProperty(array $property): array
 	{
-		if (!array_key_exists('Visibility', $property))
+		foreach (['Depends', 'Visibility', 'RequiredWhen'] as $declarationKey)
+		{
+			if (is_array($property[$declarationKey] ?? null))
+			{
+				$property[$declarationKey] = self::normalizeClientDeclaration($property[$declarationKey]);
+			}
+		}
+		if (is_array($property['Visibility']['ValueKeys'] ?? null))
+		{
+			$property['Visibility']['ValueKeys'] = array_values($property['Visibility']['ValueKeys']);
+		}
+
+		return $property;
+	}
+
+	private static function normalizeClientDeclaration(array $declaration): array
+	{
+		if (is_array($declaration['Inputs'] ?? null))
+		{
+			foreach ($declaration['Inputs'] as $inputKey => $input)
+			{
+				if (is_array($input) && is_array($input['Allowed'] ?? null))
+				{
+					$declaration['Inputs'][$inputKey]['Allowed'] = array_values($input['Allowed']);
+				}
+			}
+		}
+		if (is_array($declaration['When'] ?? null))
+		{
+			$declaration['When'] = self::normalizeClientCondition($declaration['When']);
+		}
+		if (is_array($declaration['Cases'] ?? null))
+		{
+			foreach ($declaration['Cases'] as $caseKey => $case)
+			{
+				if (is_array($case) && is_array($case['When'] ?? null))
+				{
+					$declaration['Cases'][$caseKey]['When'] = self::normalizeClientCondition($case['When']);
+				}
+			}
+		}
+
+		return $declaration;
+	}
+
+	private static function normalizeClientCondition(array $when): array
+	{
+		if (($when['Op'] ?? null) === 'in' && is_array($when['Values'] ?? null))
+		{
+			$when['Values'] = array_values($when['Values']);
+		}
+		foreach (['all', 'any'] as $group)
+		{
+			if (!is_array($when[$group] ?? null))
+			{
+				continue;
+			}
+
+			$conditions = [];
+			foreach ($when[$group] as $condition)
+			{
+				$conditions[] = is_array($condition) ? self::normalizeClientCondition($condition) : $condition;
+			}
+			$when[$group] = $conditions;
+		}
+
+		return $when;
+	}
+
+	private function buildEntitySelectorItemsMeta(array $property, mixed $value): array
+	{
+		if ($this->entitySelectorDocumentType === null || ($property['Type'] ?? null) !== FieldType::ENTITYSELECTOR)
 		{
 			return [];
 		}
 
-		$values = [];
-		$inputs = is_array($property['Visibility']) ? ($property['Visibility']['Inputs'] ?? []) : [];
-		foreach (is_array($inputs) ? $inputs : [] as $key => $input)
+		if (self::staysOnServerRendering($property))
 		{
-			if (array_key_exists($key, $this->activity['Properties'] ?? []))
+			return [];
+		}
+
+		$selectedValue = is_array($value)
+			? array_values(array_filter($value, static fn($item) => !\CBPActivity::isExpression($item)))
+			: $value
+		;
+		if (\CBPActivity::isExpression($selectedValue))
+		{
+			return ['entitySelectorItems' => []];
+		}
+
+		try
+		{
+			$fieldType = new FieldType($property, $this->entitySelectorDocumentType, EntitySelector::class);
+			$options = $fieldType->getOptions();
+			$config =
+				(new EntitySelectorConfigBuilder($fieldType, $selectedValue))
+					->setSettings($fieldType->getSettings())
+					->setOptions(is_array($options) ? $options : null)
+					->build()
+			;
+		}
+		catch (\Throwable)
+		{
+			return [];
+		}
+
+		return ['entitySelectorItems' => array_values($config['items'] ?? [])];
+	}
+
+	/**
+	 * The one place deciding that an entityselector control stays with the server rendering: what the `select`
+	 * type of bizproc.fields does not repeat, and a property that keeps the server selector by
+	 * KEEP_SERVER_RENDERING_SETTING. The client converts only a control with meta.entitySelectorItems.
+	 */
+	private static function staysOnServerRendering(array $property): bool
+	{
+		$settings = is_array($property['Settings'] ?? null) ? $property['Settings'] : [];
+		$dialogOptions = is_array($settings['dialogOptions'] ?? null) ? $settings['dialogOptions'] : [];
+
+		if (
+			($dialogOptions['footerOptions'] ?? null)
+			|| ($settings['openLinkInSlider'] ?? null) === true
+			|| ($settings['useObjectResponse'] ?? null) === true
+			|| ($dialogOptions['hideOnSelect'] ?? null) === false
+			|| ($settings[self::KEEP_SERVER_RENDERING_SETTING] ?? null) === true
+			|| self::isProjectControl($property)
+		)
+		{
+			return true;
+		}
+
+		$dialogEntities = is_array($dialogOptions['entities'] ?? null) ? $dialogOptions['entities'] : [];
+		foreach ($dialogEntities as $entity)
+		{
+			if (($entity['id'] ?? null) === ProjectType::getType())
 			{
-				$values[$key] = $this->activity['Properties'][$key];
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function buildVisibilityMeta(string $propertyKey, array $property): array
+	{
+		if (
+			!array_key_exists('Visibility', $property)
+			&& !array_key_exists('Depends', $property)
+			&& !array_key_exists('RequiredWhen', $property)
+		)
+		{
+			return [];
+		}
+
+		$declarations = SettingDeclarations::fromProperty($property);
+		$properties = $this->activity['Properties'] ?? [];
+		$values = [];
+		foreach ([$declarations->visibility, $declarations->depends, $declarations->requiredWhen] as $declaration)
+		{
+			if ($declaration !== null)
+			{
+				$values += array_intersect_key($properties, $declaration->inputs);
 			}
 		}
 
 		return [
 			'settingKey' => $propertyKey,
 			'visibilityValues' => $values,
-			'visibilityActive' => \Bitrix\Bizproc\Internal\Config\SettingsVisibility::isEnabled(),
 		];
 	}
 

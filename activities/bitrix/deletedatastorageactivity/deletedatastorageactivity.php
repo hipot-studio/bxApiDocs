@@ -10,6 +10,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\ContentBlockScopeConsumerInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\ActivityControlsBuilder;
 use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Activity\Dto\ContentBlock;
 use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
@@ -309,6 +310,8 @@ class CBPDeleteDataStorageActivity extends BaseActivity implements IBPConfigurab
 				'Type' => FieldType::ENTITYSELECTOR,
 				'Settings' => [
 					'entity' => ['id' => 'bizproc-storage'],
+					// The renderer of the node takes the dialog of the server by its id.
+					ActivityControlsBuilder::KEEP_SERVER_RENDERING_SETTING => true,
 					'dialogOptions' => [
 						'width' => 445,
 						'height' => 300,
@@ -340,14 +343,14 @@ class CBPDeleteDataStorageActivity extends BaseActivity implements IBPConfigurab
 			'DynamicFilterFields' => [
 				'Name' => Loc::getMessage('BIZPROC_SDA_FILTER_FIELDS_PROPERTY'),
 				'Visibility' => [
-					'Version' => 1,
 					'Inputs' => [
 						'StorageId' => ['Kind' => 'id', 'FieldName' => 'storage_id', 'Default' => 0],
 						'StorageCode' => ['Kind' => 'string', 'FieldName' => 'storage_code', 'Default' => ''],
 						'DeleteMode' => [
 							'Kind' => 'enum',
 							'FieldName' => 'delete_mode',
-							'Allowed' => [self::DELETE_MODE_MULTIPLE, self::DELETE_MODE_ALL],
+							// a mode not chosen yet is known, so the filter stays hidden until it is chosen
+							'Allowed' => ['', self::DELETE_MODE_MULTIPLE, self::DELETE_MODE_ALL],
 						],
 					],
 					'When' => [

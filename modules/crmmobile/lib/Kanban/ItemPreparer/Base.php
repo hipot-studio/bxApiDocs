@@ -299,6 +299,7 @@ abstract class Base
 			$field->title = (
 				Loc::getMessage("CRMMOBILE_KANBAN_ITEM_PREPARER_BASE_TOTAL_SUM_{$this->getEntityType()}")
 				?? Loc::getMessage('CRMMOBILE_KANBAN_ITEM_PREPARER_BASE_TOTAL_SUM')
+				?? ''
 			);
 			$field->config['largeFont'] = true;
 		}

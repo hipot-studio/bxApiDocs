@@ -12,6 +12,7 @@ use Bitrix\MessageService\Sender\Result\MessageStatus;
 use Bitrix\MessageService\Sender\Result\SendMessage;
 
 use Bitrix\MessageService;
+use Bitrix\MessageService\Providers;
 
 Loc::loadMessages(__FILE__);
 
@@ -60,6 +61,9 @@ class SmsAssistentBy extends Sender\BaseConfigurable
 			'user' => $fields['account_user'],
 			'password' => $fields['account_password'],
 		);
+
+		$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+		(new Providers\CallbackAuth\TokenManager($this->getId(), $this->optionManager))->ensure();
 
 		$result = $this->callPlainApi('credits', $params);
 		if ($result->isSuccess())
@@ -140,8 +144,12 @@ class SmsAssistentBy extends Sender\BaseConfigurable
 			'recipient' => $messageFields['MESSAGE_TO'],
 			'message' => $this->prepareMessageBodyForSend($messageFields['MESSAGE_BODY']),
 			'validity_period' => 24,
-			'webhook_url' => $this->getCallbackUrl()
 		];
+		$callbackUrl = $this->findCallbackUrl();
+		if ($callbackUrl !== null)
+		{
+			$message['webhook_url'] = $callbackUrl;
+		}
 
 		if (ModuleManager::isModuleInstalled('bitrix24'))
 		{
@@ -326,7 +334,7 @@ class SmsAssistentBy extends Sender\BaseConfigurable
 		return $this;
 	}
 
-	private function callPlainApi($command, array $params = []): Sender\Result\HttpRequestResult
+	protected function callPlainApi($command, array $params = []): Sender\Result\HttpRequestResult
 	{
 		$url = sprintf(self::PLAIN_API_URL, $command);
 

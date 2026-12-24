@@ -156,14 +156,50 @@ class SmsRu extends Sender\BaseConfigurable
 		if ($result->isSuccess())
 		{
 			$this->setOption('is_confirmed', true);
-			$callBackResult = $this->callExternalMethod('callback/add', array(
+			$callbackUrl = $this->findCallbackUrl();
+			$callBackResult = $callbackUrl === null ? null : $this->callExternalMethod('callback/add', array(
 				'embed_id' => $embedId,
-				'url' => $this->getCallbackUrl()
+				'url' => $callbackUrl
 			));
-			if ($callBackResult->isSuccess())
+			if ($callBackResult?->isSuccess())
 			{
 				$this->setOption('callback_set', true);
 			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Re-registers the callback URL kept by the provider without a new embed/confirm step.
+	 *
+	 * The saved embed_id is enough for callback/add; clear_options is never called here because it
+	 * would drop the credentials together with the token.
+	 */
+	public function resetCallback(): Result
+	{
+		if (!$this->isRegistered())
+		{
+			return (new Result())->addError(new Error('Provider is not registered.'));
+		}
+
+		try
+		{
+			$callbackUrl = $this->getCallbackUrl();
+		}
+		catch (MessageService\Providers\CallbackAuth\HostNotConfiguredException $exception)
+		{
+			return (new Result())->addError(new Error($exception->getMessage()));
+		}
+
+		$result = $this->callExternalMethod('callback/add', [
+			'embed_id' => $this->getOption('embed_id'),
+			'url' => $callbackUrl,
+		]);
+
+		if ($result->isSuccess())
+		{
+			$this->setOption('callback_set', true);
 		}
 
 		return $result;
@@ -351,7 +387,7 @@ class SmsRu extends Sender\BaseConfigurable
 		return $this;
 	}
 
-	private function callExternalMethod($method, $params): Sender\Result\HttpRequestResult
+	protected function callExternalMethod($method, $params): Sender\Result\HttpRequestResult
 	{
 		$url = 'https://sms.ru/'.$method;
 

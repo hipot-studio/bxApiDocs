@@ -126,7 +126,7 @@ class DepartmentFeatureToggle
 	public function setEnabledDepartments(string $moduleId, string $deptsOptionKey, array $nodeIds): void
 	{
 		$normalized = array_values(array_unique(array_filter(array_map('intval', $nodeIds), static fn(int $id) => $id > 0)));
-		Option::set($moduleId, $deptsOptionKey, json_encode($normalized));
+		Option::set($moduleId, $deptsOptionKey, json_encode($normalized, JSON_THROW_ON_ERROR));
 		$this->invalidateSubtreeCache($deptsOptionKey);
 		$this->invalidateUserDepartmentsCache();
 	}

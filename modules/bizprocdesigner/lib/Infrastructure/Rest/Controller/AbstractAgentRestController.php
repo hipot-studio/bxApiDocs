@@ -23,6 +23,7 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\OperationAut
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\UserAdminResolver;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\ValidationContextFactory;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentTemplateMetadataValidator;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\ConvertedOutputReferenceChecker;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\GraphLimitsValidator;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\ValidationProfile;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\SaveWorkflowValidator;
@@ -393,15 +394,20 @@ abstract class AbstractAgentRestController extends RestController
 	 * judge against ({@see ValidationContextFactory}), so it is assembled here rather than passing the source
 	 * alone - a bound template with no context would let a forged storage node through unchecked.
 	 */
-	protected function validateGraph(array $graph, WorkflowTemplateIdentifier $identifier): Result
+	protected function validateGraph(
+		array $graph,
+		WorkflowTemplateIdentifier $identifier,
+		bool $isolateConverterFailure = false,
+	): Result
 	{
 		$userId = $this->currentUserId();
 		$isUserAdmin = UserAdminResolver::isAdmin($userId);
+		$context = (new ValidationContextFactory())->create($identifier, RequestSource::Rest, $userId, $isUserAdmin);
 
 		$validateResult = (new SaveWorkflowValidator(
 			input: $graph,
 			documentType: $identifier->documentDescription,
-			context: (new ValidationContextFactory())->create($identifier, RequestSource::Rest, $userId, $isUserAdmin),
+			context: $context,
 		))->validate();
 
 		if (!$validateResult instanceof AgentWorkflowValidationResult)
@@ -418,7 +424,55 @@ abstract class AbstractAgentRestController extends RestController
 			pools: Container::getAgentWorkflowResolverService()->getBoundPools($identifier),
 		);
 
-		return $postLayoutResult->isSuccess() ? $validateResult : $postLayoutResult;
+		if (!$postLayoutResult->isSuccess())
+		{
+			return $postLayoutResult;
+		}
+
+		try
+		{
+			$convertedDraft = Container::getAgentDraftService()->convert(
+				$identifier,
+				$userId,
+				$validateResult->blocks,
+				$validateResult->connections,
+				RequestSource::Rest,
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			if (!$isolateConverterFailure)
+			{
+				throw $exception;
+			}
+
+			Container::getDefaultLogger()->error(
+				'Agent graph conversion failed in the dry run for template {templateId}, user {userId}: {error}',
+				[
+					'templateId' => (int)($identifier->templateId ?? 0),
+					'userId' => $userId,
+					'error' => mb_substr(
+						preg_replace('/[[:cntrl:]]+/', ' ', $exception::class . ': ' . $exception->getMessage()) ?? '',
+						0,
+						256,
+					),
+				],
+			);
+
+			return $validateResult;
+		}
+
+		$checkResult = (new ConvertedOutputReferenceChecker())->check(
+			$validateResult,
+			$convertedDraft,
+			$graph['blocks'] ?? null,
+			$context,
+		);
+
+		return $checkResult instanceof AgentWorkflowValidationResult
+			? $checkResult->withConvertedDraft($convertedDraft)
+			: $checkResult
+		;
 	}
 
 	/** @param array{blocks: mixed, connections: mixed} $graph */
@@ -426,6 +480,7 @@ abstract class AbstractAgentRestController extends RestController
 		FieldsStructure $fields,
 		array $graph,
 		WorkflowTemplateIdentifier $identifier,
+		bool $isolateConverterFailure = false,
 	): Result
 	{
 		$currentMetadata = Container::getAgentWorkflowResolverService()->getEffectiveMetadata($identifier);
@@ -439,7 +494,7 @@ abstract class AbstractAgentRestController extends RestController
 			return $metadataResult;
 		}
 
-		$graphResult = $this->validateGraph($graph, $identifier);
+		$graphResult = $this->validateGraph($graph, $identifier, $isolateConverterFailure);
 
 		return $graphResult instanceof AgentWorkflowValidationResult
 			? $graphResult->withTemplateMetadata($metadataResult->metadata)

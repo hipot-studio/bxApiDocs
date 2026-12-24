@@ -6,12 +6,14 @@ namespace Bitrix\Disk\Document\Vibeoffice\Clients;
 
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Config\Configuration;
+use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DiagnosticContext;
 use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
+use Bitrix\Disk\Document\Vibeoffice\SaveRecoveryLock;
 use Bitrix\Disk\Document\Vibeoffice\SaveRecoveryReference;
 use Psr\Log\LoggerInterface;
 
@@ -26,19 +28,31 @@ use Psr\Log\LoggerInterface;
  * outside any DB transaction.
  */
 final class ProtocolClient implements
-	ProtocolClientInterface,
+	DeliveryNudgeClientInterface,
+	EditAvailabilityClientInterface,
 	RevokeDeadlineClientInterface,
 	LegacyRecoveryClientInterface,
 	SaveRecoveryClientInterface,
 	RetainedRetirementClientInterface
 {
-	private const OPEN_CAPABILITIES = ['X-VO-Accept-Open' => 'save-refused-v1, filetype-not-editable-v1'];
+	private const EDIT_AVAILABILITY_TTL = 2;
+	private const OPEN_CAPABILITIES = [
+		'X-VO-Accept-Open' => 'save-refused-v1, filetype-not-editable-v1, main-state-open-v1',
+	];
+	/**
+	 * What a build before main-state-open-v1 announced: an attempt it started stays bound to this value.
+	 * The constant and the legacy fingerprint built from it can go once no such attempt can exist any more:
+	 * after a release that announces main-state-open-v1 has been installed for longer than an open attempt
+	 * and its pending registry row live (MaintenanceAgent::PENDING_TTL_SECONDS).
+	 */
+	private const LEGACY_OPEN_CAPABILITIES = 'save-refused-v1, filetype-not-editable-v1';
 	private const LOGGABLE_PLATFORM_CODES = [
 		'save_refused', 'doc_full', 'file_too_large', 'filetype_not_editable',
 		'unsupported_filetype', 'no_capacity', 'saving_in_progress',
 		'session_closing', 'open_in_progress', 'failover_in_progress', 'open_session_closed',
 		'not_active', 'no_editor_session', 'editor_key_mismatch', 'open_identity_mismatch', 'stale_attempt',
 		'pull_failed', 'pull_timeout', 'room_not_absent', 'open_operation_sealed', 'retirement_not_ready',
+		'state_unavailable',
 	];
 
 	private string $baseUrl;
@@ -87,6 +101,79 @@ final class ProtocolClient implements
 			'open',
 			$docKey,
 		);
+	}
+
+	public function editAvailability(string $hostDocKey): Result
+	{
+		if (!$this->isTrustedTransport())
+		{
+			return $this->legacyRecoveryError('vibeoffice_untrusted_transport');
+		}
+		// Only the platform hint is shared. Each poll and subsequent OPEN checks the caller's grant.
+		$id = OpenFingerprint::digest([$this->baseUrl, $this->signer->getKeyIdentity(), $hostDocKey]);
+		$dir = '/disk/vibeoffice/edit_availability';
+		$cache = Cache::createInstance(['actual_data' => true]);
+		$cache->noOutput();
+		$readHint = static function () use ($cache, $id, $dir): ?Result {
+			if ($cache->initCache(self::EDIT_AVAILABILITY_TTL, $id, $dir))
+			{
+				$entry = $cache->getVars();
+				if (($entry['until'] ?? 0) > microtime(true))
+				{
+					return (new Result())->setData($entry['hint']);
+				}
+			}
+			return null;
+		};
+		$hint = $readHint();
+		if ($hint !== null)
+		{
+			return $hint;
+		}
+
+		return SaveRecoveryLock::tryRun(
+			'vo_poll_' . substr($id, 0, 48),
+			'disk_vo_edit_poll',
+			function () use ($cache, $id, $dir, $hostDocKey, $readHint): Result {
+				// Another worker may have finished between the first miss and acquiring the lock.
+				$hint = $readHint();
+				if ($hint !== null)
+				{
+					return $hint;
+				}
+				$result = $this->requestEditAvailability($hostDocKey);
+				if ($result->isSuccess())
+				{
+					$cache->forceRewriting(true);
+					$cache->startDataCache(self::EDIT_AVAILABILITY_TTL, $id, $dir);
+					$cache->endDataCache(['until' => microtime(true) + self::EDIT_AVAILABILITY_TTL, 'hint' => $result->getData()]);
+				}
+				return $result;
+			},
+			(new Result())->setData(['editable' => false, 'retry_after_s' => 2]),
+		);
+	}
+
+	private function requestEditAvailability(string $hostDocKey): Result
+	{
+		$result = $this->send(
+			HttpClient::HTTP_GET, '/v1/documents/' . self::encodeSegment($hostDocKey) . '/edit-availability',
+			null, hrtime(true) / 1e9 + 5, route: '/v1/documents/{docKey}/edit-availability',
+			operation: 'editAvailability', documentKey: $hostDocKey, expectedStatus: 200,
+		);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+		$data = $result->getData();
+		$editable = $data['editable'] ?? null;
+		$delay = $data['retry_after_s'] ?? null;
+		if (!is_bool($editable) || !is_int($delay) || $delay < 0 || $delay > intdiv(2147483647, 1000)
+			|| ($editable ? $delay !== 0 : $delay === 0))
+		{
+			return $this->legacyRecoveryError('vibeoffice_response_invalid');
+		}
+		return $result->setData(['editable' => $editable, 'retry_after_s' => $delay]);
 	}
 
 	public function getWebhookSignatureStatus(?float $deadline = null): Result
@@ -173,6 +260,11 @@ final class ProtocolClient implements
 		if (is_int($data['delivery_id'] ?? null) && $data['delivery_id'] > 0)
 		{
 			$recovery['delivery_id'] = $data['delivery_id'];
+		}
+		$lastEditor = $data['last_editor'] ?? null;
+		if ($body === null && is_string($lastEditor) && preg_match('/^vp1_[a-f0-9]{32}$/D', $lastEditor) === 1)
+		{
+			$recovery['last_editor'] = $lastEditor;
 		}
 
 		return (new Result())->setData($recovery);
@@ -322,8 +414,16 @@ final class ProtocolClient implements
 	/**
 	 * Fingerprint of the open request exactly as {@see self::open()} sends it, with the egress
 	 * authorization values masked and budget_ms excluded. Null when masking is ambiguous.
+	 *
+	 * With $legacyCapabilities it is the fingerprint the same request had in a build before
+	 * main-state-open-v1, so a send of an attempt started there is still recognised.
 	 */
-	public function fingerprintOpen(string $docKey, array $body, string $sourceBinding): ?string
+	public function fingerprintOpen(
+		string $docKey,
+		array $body,
+		string $sourceBinding,
+		bool $legacyCapabilities = false,
+	): ?string
 	{
 		unset($body['user']['image']);
 		$rawBody = OpenFingerprint::encodeBody($body);
@@ -333,7 +433,10 @@ final class ProtocolClient implements
 			return null;
 		}
 		$capabilities = '';
-		foreach (self::OPEN_CAPABILITIES as $name => $value)
+		$announced = $legacyCapabilities
+			? ['X-VO-Accept-Open' => self::LEGACY_OPEN_CAPABILITIES]
+			: self::OPEN_CAPABILITIES;
+		foreach ($announced as $name => $value)
 		{
 			$capabilities .= OpenFingerprint::lengthPrefixed($name) . OpenFingerprint::lengthPrefixed($value);
 		}
@@ -515,7 +618,12 @@ final class ProtocolClient implements
 				: $result;
 		}
 
-		$data = $result->getData();
+		return self::validateRetirementReadiness($docKey, $result->getData());
+	}
+
+	/** The protected transport and every consumer agree on the key, state and placement. */
+	public static function validateRetirementReadiness(string $docKey, array $data): Result
+	{
 		$state = $data['state'] ?? null;
 		$placement = $data['closed_outcome_unknown'] ?? null;
 		if (($data['contract'] ?? null) !== 'retirement-readiness-v1'
@@ -524,7 +632,7 @@ final class ProtocolClient implements
 			|| !array_key_exists('closed_outcome_unknown', $data)
 			|| ($placement !== null && ($state !== 'ready' || !self::isValidClosedOutcomePlacement($placement))))
 		{
-			return $this->legacyRecoveryError('vibeoffice_retirement_readiness_invalid');
+			return (new Result())->addError(new Error('Vibeoffice could not confirm document recovery.', 'vibeoffice_retirement_readiness_invalid'));
 		}
 
 		return (new Result())->setData([
@@ -695,6 +803,32 @@ final class ProtocolClient implements
 			operation: 'forcesave',
 			documentKey: $docKey,
 		);
+	}
+
+	public function nudgeDeliveries(string $hostDocKey, string $event, float $deadline): Result
+	{
+		if (!in_array($event, [self::FILE_RESTORED, self::FILE_DELETED], true))
+		{
+			return (new Result())->addError(new Error('Unknown Vibeoffice delivery nudge event.', 'vibeoffice_nudge_event'));
+		}
+
+		try
+		{
+			return $this->send(
+				HttpClient::HTTP_POST,
+				'/v1/documents/' . self::encodeSegment($hostDocKey) . '/deliveries/nudge',
+				['event' => $event],
+				$deadline,
+				route: '/v1/documents/{docKey}/deliveries/nudge',
+				operation: 'nudgeDeliveries',
+				documentKey: $hostDocKey,
+				expectedStatus: 200,
+			);
+		}
+		catch (\Throwable)
+		{
+			return (new Result())->addError(new Error('Vibeoffice server is not available.', 'vibeoffice_transport_unknown'));
+		}
 	}
 
 	public function updateMeta(string $docKey, string $title): Result
@@ -889,6 +1023,14 @@ final class ProtocolClient implements
 				));
 			}
 
+			if ($operation === 'nudgeDeliveries' && $httpStatus === 404)
+			{
+				$diagnosticResult = 'ok';
+				$diagnosticCode = null;
+
+				return $result;
+			}
+
 			if ($httpStatus >= 200 && $httpStatus < 300)
 			{
 				if ($expectedStatus !== null && !in_array($httpStatus, (array)$expectedStatus, true))
@@ -942,6 +1084,12 @@ final class ProtocolClient implements
 				{
 					$diagnosticResult = 'error';
 					$diagnosticCode = 'response_invalid';
+					if ($operation === 'nudgeDeliveries')
+					{
+						return $result->addError(new Error(
+							'Invalid Vibeoffice delivery nudge response.', 'vibeoffice_response_invalid',
+						));
+					}
 				}
 			}
 			else
@@ -1038,7 +1186,7 @@ final class ProtocolClient implements
 					'httpStatus' => $httpStatus,
 					'platformCode' => $platformCode,
 					'conflict_code_state' => $conflictCodeState,
-					'retry_after_s' => in_array($httpStatus, [409, 504], true)
+					'retry_after_s' => in_array($httpStatus, [409, 503, 504], true)
 						? ($platformError['retryAfter'] ?? null)
 						: null,
 					'duration_ms' => max(0, (int)floor((hrtime(true) - $startedAt) / 1e6)),
@@ -1096,6 +1244,15 @@ final class ProtocolClient implements
 
 	private function isValidDiagnosticResponse(string $operation, string $rawResponse): bool
 	{
+		if ($operation === 'nudgeDeliveries')
+		{
+			$data = $this->decodeBody($rawResponse);
+
+			return ($data['contract'] ?? null) === 'delivery-nudge-v1'
+				&& is_int($data['nudged'] ?? null)
+				&& $data['nudged'] >= 0;
+		}
+
 		if ($rawResponse === '')
 		{
 			return $operation !== 'open';

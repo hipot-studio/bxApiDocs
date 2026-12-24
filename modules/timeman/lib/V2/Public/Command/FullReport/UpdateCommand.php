@@ -16,6 +16,8 @@ class UpdateCommand extends AbstractCommand
 	 * @param ?string $reportText Optional. If empty and autoFillDailyReports=true, report will be built from daily reports.
 	 * @param ?int $dateFrom If provided together with dateTo, overrides period from CUserReportFull::GetReportInfo().
 	 * @param ?int $dateTo If provided together with dateFrom, overrides period from CUserReportFull::GetReportInfo().
+	 * @param ?string $baseReportText The marked up text the report text was edited from as plain text.
+	 * The untouched lines get their markup back from it; without it the text is saved as sent.
 	 */
 	public function __construct(
 		#[PositiveNumber]
@@ -30,6 +32,7 @@ class UpdateCommand extends AbstractCommand
 		public readonly ?int $dateTo = null,
 		public readonly ?string $mark = null,
 		public readonly ?string $type = null,
+		public readonly ?string $baseReportText = null,
 	)
 	{
 	}

@@ -5,10 +5,12 @@ namespace Bitrix\Disk\Bitrix24Disk\Legacy;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Bitrix24Disk\Legacy\Exceptions\UnexpectedNextIdException;
 use Bitrix\Disk\Bitrix24Disk\PageState;
+use Bitrix\Disk\Bitrix24Disk\SubtreeStorageShare;
 use Bitrix\Disk\Bitrix24Disk\TreePathResolver;
 use Bitrix\Disk\Bitrix24Disk\TreeNode;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Service\Sharing\FolderLinkCoverage;
 use Bitrix\Disk\Internals\Collection\CustomHeap;
 use Bitrix\Disk\Internals\Collection\FixedArray;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -39,6 +41,7 @@ class NewDiskStorage extends DiskStorage
 	/** @var bool */
 	private $isLoadedTree = false;
 	private ?TreePathResolver $pathResolver = null;
+	private ?SubtreeStorageShare $subtreeStorageShare = null;
 
 	public function getSnapshot($version = 0, PageState $pageState = null, PageState &$nextPageState = null)
 	{
@@ -259,6 +262,7 @@ class NewDiskStorage extends DiskStorage
 		}
 
 		$count = 0;
+		$lastGivenItem = null;
 		foreach($fetchedItems as $item)
 		{
 			if($count === 0)
@@ -285,6 +289,7 @@ class NewDiskStorage extends DiskStorage
 				break;
 			}
 
+			$lastGivenItem = $item;
 			$formattedItem = $this->formatObjectRowToResponse($item);
 			if(!$formattedItem || $formattedItem['path'] === '/')
 			{
@@ -562,7 +567,11 @@ class NewDiskStorage extends DiskStorage
 		$rootObjectId = (int)$link->realObjectId;
 
 		// Resolved before the query is built: the rights expression is given the same cut.
-		$cursor = $pageState->getCursor();
+		// A state given by another link (gone or turned into a replica since) holds a position of that link:
+		// this one has never been given, so it starts from scratch.
+		$isOwnState = (int)$pageState->getNextId() === (int)$link->id;
+		$cursor = $isOwnState ? $pageState->getCursor() : null;
+		$startFrom = $isOwnState ? $this->getLinkPageStartFrom($pageState) : null;
 		if (
 			!$cursor &&
 			$internalVersion > 0 &&
@@ -578,17 +587,40 @@ class NewDiskStorage extends DiskStorage
 		// Without a cursor every row of the subtree is a candidate, and the epoch says exactly that.
 		$candidatesChangedSince = $changedSince ?? DateTime::createFromTimestamp(0);
 
-		$offset = $cursor ? (int)$pageState->getOffset() : 0;
-
-		$visibleIds = $this->selectVisibleIdsFromLink(
+		$offset = $isOwnState && $cursor ? (int)$pageState->getOffset() : 0;
+		$rightsExpression = $securityContext->getSqlExpressionForSubtreeList(
+			'%1$s',
+			'%2$s',
 			$rootObjectId,
-			$securityContext->getSqlExpressionForSubtreeList('%1$s', '%2$s', $rootObjectId, $candidatesChangedSince),
-			$changedSince,
-			$offset + $pageSize + 1,
-			$this->getStorageIdOfRootObject($rootObjectId),
+			$candidatesChangedSince
 		);
-		//we want to skip values which were on previous page.
-		$objectIds = array_slice($visibleIds, $offset, $pageSize + 1);
+		$storageIdOfRoot = $this->getSubtreeStorageShare()->getStorageIdForSubtree($rootObjectId);
+
+		if ($startFrom !== null)
+		{
+			// The page goes on from the position of its first item: its cost does not grow with the position
+			// inside one second of sync, and an object changed between the pages does not shift the neighbours.
+			$objectIds = $this->selectVisibleIdsFromLink(
+				$rootObjectId,
+				$rightsExpression,
+				$changedSince,
+				$pageSize + 1,
+				$storageIdOfRoot,
+				$startFrom,
+			);
+		}
+		else
+		{
+			$visibleIds = $this->selectVisibleIdsFromLink(
+				$rootObjectId,
+				$rightsExpression,
+				$changedSince,
+				$offset + $pageSize + 1,
+				$storageIdOfRoot,
+			);
+			//we want to skip values which were on previous page.
+			$objectIds = array_slice($visibleIds, $offset, $pageSize + 1);
+		}
 		if ($objectIds && $expectedFirstId !== null && $objectIds[0] != $expectedFirstId)
 		{
 			throw new UnexpectedNextIdException("{$expectedFirstId} vs {$objectIds[0]}");
@@ -620,6 +652,7 @@ class NewDiskStorage extends DiskStorage
 		}
 
 		$count = 0;
+		$lastGivenItem = null;
 		foreach($fetchedItems as $item)
 		{
 			if($count === 0)
@@ -646,6 +679,7 @@ class NewDiskStorage extends DiskStorage
 				break;
 			}
 
+			$lastGivenItem = $item;
 			$formattedItem = $this->formatObjectRowToResponse($item);
 			if(
 				!$formattedItem ||
@@ -683,9 +717,10 @@ class NewDiskStorage extends DiskStorage
 				->setStep($pageState::STEP_SYMLINKS)
 				->setNextId($link->id)
 				->setCursor($nextCursor)
-				->setDataByStep(array(
-					'lid' => $nextId
-				))
+				->setDataByStep([
+					'lid' => $nextId,
+					'pid' => $this->getLastGivenIdInSecond($lastGivenItem, (int)$nextCursor),
+				])
 			;
 		}
 	}
@@ -696,17 +731,19 @@ class NewDiskStorage extends DiskStorage
 	 * after a long pause most of the changed objects may be foreign to the user, and checking the rights
 	 * for every one of them made the query very slow.
 	 *
-	 * When the root is the root of a storage, its subtree is the storage, and the candidates are taken by
-	 * the storage and the time of sync: the index gives the order and the walk stops on the limit, instead
-	 * of reading the whole subtree through the closure. Only a few batches are taken so, the rest of the walk
-	 * goes through the closure. The rights query keeps the closure filter, so the result does not depend on
-	 * that.
+	 * When the subtree may be replaced by its storage (the root of a storage, or a folder holding most of it,
+	 * see SubtreeStorageShare), the candidates are taken by the storage and the time of sync: the index gives
+	 * the order and the walk stops on the limit, instead of reading the whole subtree through the closure.
+	 * Only a few batches are taken so, the rest of the walk goes through the closure. The rights query keeps
+	 * the closure filter, so the result does not depend on that.
 	 *
 	 * @param int $rootObjectId
 	 * @param string $rightsExpression
 	 * @param DateTime|null $changedSince
 	 * @param int $limit
-	 * @param int|null $storageIdOfRoot storage of which $rootObjectId is the root, if it is.
+	 * @param int|null $storageIdOfRoot storage the subtree of $rootObjectId may be replaced by, if any.
+	 * @param array|null $startFrom position ['SYNC_UPDATE_TIME' => DateTime, 'ID' => int] the walk starts from,
+	 * inclusive; the object at the position itself may be gone.
 	 * @return int[]
 	 */
 	private function selectVisibleIdsFromLink(
@@ -715,10 +752,18 @@ class NewDiskStorage extends DiskStorage
 		?DateTime $changedSince,
 		int $limit,
 		?int $storageIdOfRoot = null,
+		?array $startFrom = null,
 	): array
 	{
 		$visibleIds = [];
 		$lastCandidate = null;
+		if ($startFrom !== null)
+		{
+			$lastCandidate = [
+				'SYNC_UPDATE_TIME' => $startFrom['SYNC_UPDATE_TIME'],
+				'ID' => (int)$startFrom['ID'] - 1,
+			];
+		}
 		$storageBatches = 0;
 		do
 		{
@@ -785,16 +830,61 @@ class NewDiskStorage extends DiskStorage
 		return array_slice($visibleIds, 0, $limit);
 	}
 
-	private function getStorageIdOfRootObject(int $objectId): ?int
+	/**
+	 * Position of the first item of the page, inclusive, kept by the previous page of the link: the time of sync
+	 * and the id. The page goes on strictly after the last item given in that second (pid, 0 when none was),
+	 * so an object getting the second after the page is not skipped. A state given before the pid was written
+	 * goes on from the first item of the next page (lid); a state with a cursor but with neither goes on by
+	 * the offset.
+	 */
+	private function getLinkPageStartFrom(PageState $pageState): ?array
 	{
-		$storageId = Application::getConnection()->queryScalar("
-			SELECT o.STORAGE_ID
-			FROM b_disk_object o
-			INNER JOIN b_disk_storage s ON s.ID = o.STORAGE_ID AND s.ROOT_OBJECT_ID = o.ID
-			WHERE o.ID = {$objectId}
-		");
+		$cursor = (int)$pageState->getCursor();
+		$data = $pageState->getDataByStep();
+		if ($cursor <= 0 || !is_array($data))
+		{
+			return null;
+		}
 
-		return $storageId ? (int)$storageId : null;
+		if (array_key_exists('pid', $data))
+		{
+			$startId = max(0, (int)$data['pid']) + 1;
+		}
+		else
+		{
+			$startId = isset($data['lid']) ? (int)$data['lid'] : 0;
+		}
+		if ($startId <= 0)
+		{
+			return null;
+		}
+
+		return [
+			'SYNC_UPDATE_TIME' => DateTime::createFromTimestamp($cursor),
+			'ID' => $startId,
+		];
+	}
+
+	/**
+	 * Id of the last item of the link given on the page, when it lies in the second the next page starts in;
+	 * 0 otherwise: nothing of that second has been given.
+	 */
+	private function getLastGivenIdInSecond(?array $lastGivenItem, int $second): int
+	{
+		$syncTime = $lastGivenItem['SYNC_UPDATE_TIME'] ?? null;
+		if (!$syncTime instanceof DateTime || $syncTime->getTimestamp() !== $second)
+		{
+			return 0;
+		}
+
+		return (int)$lastGivenItem['ID'];
+	}
+
+	private function getSubtreeStorageShare(): SubtreeStorageShare
+	{
+		$this->subtreeStorageShare ??= new SubtreeStorageShare();
+
+		return $this->subtreeStorageShare;
 	}
 
 	/**
@@ -876,7 +966,9 @@ class NewDiskStorage extends DiskStorage
 		$query = new Internals\Entity\Query($deletedLogTable::getEntity());
 		$query
 			->addSelect('*')
+			->registerRuntimeField($this->makeLiveObjectReference())
 			->addFilter('STORAGE_ID', $this->storage->getId())
+			->addFilter('=' . self::LIVE_OBJECT_REFERENCE . '.ID', null)
 			->addOrder('CREATE_TIME')
 			->addOrder('ID')
 			->setLimit($pageSize + 1)
@@ -993,6 +1085,7 @@ class NewDiskStorage extends DiskStorage
 			$node = $this->fillTreeData($folderRow);
 			if ($node->isLink() && !$this->isRealObjectExists($node))
 			{
+				$this->takeLaterSyncMarkOfLink($node, $folderRow['SYNC_UPDATE_TIME']);
 				$firstLevelLinks[] = $node;
 			}
 
@@ -1004,7 +1097,68 @@ class NewDiskStorage extends DiskStorage
 			$this->treeData[$this->storage->getRootObjectId()]->setAsRoot();
 		}
 
-		return [$firstLevelLinks, $maxVersion];
+		return [$this->dropCoveredLinks($firstLevelLinks), $maxVersion];
+	}
+
+	/**
+	 * A link of the storage marked as changed after its creation is given with its whole subtree, as the old API
+	 * gives it: a link covered by another one comes back to the client so (FolderLinkCoverage), its date of
+	 * creation kept.
+	 */
+	private function takeLaterSyncMarkOfLink(TreeNode $link, $syncUpdateTime): void
+	{
+		if (
+			$syncUpdateTime instanceof DateTime
+			&& (!$link->createDate instanceof DateTime || $syncUpdateTime->getTimestamp() > $link->createDate->getTimestamp())
+		)
+		{
+			$link->setCreateDate($syncUpdateTime);
+		}
+	}
+
+	/**
+	 * A link whose folder is already seen under another link gives the same objects a second path: the client takes
+	 * them for other objects. Such a link is left out of the tree, so its folder keeps the path under the outer one.
+	 *
+	 * @param TreeNode[] $firstLevelLinks
+	 * @return TreeNode[]
+	 */
+	private function dropCoveredLinks(array $firstLevelLinks): array
+	{
+		$realObjectIdByLinkId = [];
+		foreach ($firstLevelLinks as $link)
+		{
+			$realObjectIdByLinkId[(int)$link->id] = (int)$link->realObjectId;
+		}
+
+		$coveredIds = (new FolderLinkCoverage())->findCoveredLinkIds(
+			$realObjectIdByLinkId,
+			$this->storage->getSecurityContext($this->userId),
+		);
+		if (!$coveredIds)
+		{
+			return $firstLevelLinks;
+		}
+
+		$coveredIds = array_flip($coveredIds);
+		$keptLinks = [];
+		foreach ($firstLevelLinks as $link)
+		{
+			if (isset($coveredIds[(int)$link->id]))
+			{
+				unset($this->treeData[$link->id], $this->treeData[TreeNode::TREE_SYMLINK_PREFIX . $link->realObjectId]);
+
+				continue;
+			}
+			$keptLinks[] = $link;
+		}
+		// A dropped duplicate may have taken the alias of the real folder from the kept link.
+		foreach ($keptLinks as $link)
+		{
+			$this->treeData[TreeNode::TREE_SYMLINK_PREFIX . $link->realObjectId] = $link;
+		}
+
+		return $keptLinks;
 	}
 
 	/**
@@ -1092,7 +1246,8 @@ class NewDiskStorage extends DiskStorage
 			$this->pathResolver = new TreePathResolver(
 				(int)$this->storage->getId(),
 				(int)$this->storage->getRootObjectId(),
-				$this->storage->getSecurityContext($this->userId)
+				$this->storage->getSecurityContext($this->userId),
+				$this->getSubtreeStorageShare(),
 			);
 		}
 		return $this->pathResolver;
@@ -1120,7 +1275,8 @@ class NewDiskStorage extends DiskStorage
 		}
 
 		$cache = Data\Cache::createInstance();
-		if ($cache->initCache(15768000, 'new_storage_tr_' . $this->storage->getId(), 'disk'))
+		// the key has the version of the tree: a tree cached before the covered links were left out is not read
+		if ($cache->initCache(15768000, 'new_storage_tr2_' . $this->storage->getId(), 'disk'))
 		{
 			$cachedVars = $cache->getVars();
 			$this->treeData = $cachedVars[0];

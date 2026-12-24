@@ -10,7 +10,6 @@ use Bitrix\Bizproc\Internal\Access\PermissionCache;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Repository\Access\AccessRepositoryInterface;
 use Bitrix\Bizproc\Result;
-use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 
@@ -38,6 +37,8 @@ use Bitrix\Main\Localization\Loc;
 final class RolePermissionService
 {
 	public const ERROR_MANUAL_START_CONFIRMATION_REQUIRED = 'BIZPROC_MANUAL_START_CONFIRMATION_REQUIRED';
+	public const ERROR_MANUAL_START_FIXTURE_EXPIRED = 'BIZPROC_MANUAL_START_FIXTURE_EXPIRED';
+	public const ACCESS_PERMISSIONS_LOCK = ManualStartRightsOption::LOCK_NAME;
 
 	private DelegationScopeValidator $validator;
 	private AccessRepositoryInterface $repository;
@@ -67,19 +68,25 @@ final class RolePermissionService
 		array $deletedUserGroups = [],
 		bool $preserveInexpressibleValues = false,
 		bool $manualStartRightsConfirmed = false,
+		string $manualStartRightsFixtureTag = '',
+		string $manualStartRightsFixtureOwnerToken = '',
 	): Result
 	{
 		$result = new Result();
-		$connection = Application::getConnection();
-		$lockName = 'bizproc_access_permissions_' . $userId;
-		// Portable advisory lock (MySQL GET_LOCK / PgSQL advisory lock), never raw MySQL-only SQL.
-		if (!$connection->lock($lockName, 10))
+		// One primary connection owns the lock through the complete read+write cycle. MySQL 5.6 supports only
+		// one GET_LOCK per connection, so the role matrix and fixture option share this lock rather than nest.
+		$lockName = self::ACCESS_PERMISSIONS_LOCK;
+		$transactionActive = false;
+		try
 		{
-			$result->addError(new Error('Unable to acquire access permissions lock'));
+			$connection = ManualStartRightsOption::acquireAccessPermissionsLock();
+		}
+		catch (\Throwable $exception)
+		{
+			$result->addError(new Error($exception->getMessage()));
 
 			return $result;
 		}
-
 		try
 		{
 			$validation = $this->validator->validate($userId, $userGroups, $deletedUserGroups);
@@ -87,10 +94,26 @@ final class RolePermissionService
 			{
 				return $validation;
 			}
+			if (
+				$manualStartRightsFixtureTag !== ''
+				&& !ManualStartRightsOption::isFixtureLeaseActive(
+					$manualStartRightsFixtureTag,
+					$manualStartRightsFixtureOwnerToken,
+				)
+			)
+			{
+				$result->addError(new Error(
+					'Manual-start fixture lease has expired',
+					self::ERROR_MANUAL_START_FIXTURE_EXPIRED,
+				));
 
+				return $result;
+			}
+			$manualStartRightsEnabled = ManualStartRightsOption::isEnabledFromMaster();
+			$manualStartRightsFixtureOwned = ManualStartRightsOption::isFixtureOwnedEnable();
 			$enablesManualStartRights
-				= !ManualStartRightsOption::isEnabled()
-				&& $this->grantsNewManualStart($userGroups);
+				= (!$manualStartRightsEnabled || ($manualStartRightsFixtureOwned && $manualStartRightsFixtureTag === ''))
+				&& $this->grantsNewManualStart($userGroups, $manualStartRightsFixtureOwned);
 			if ($enablesManualStartRights && !$manualStartRightsConfirmed)
 			{
 				$result->addError(new Error(
@@ -102,10 +125,17 @@ final class RolePermissionService
 			}
 
 			$affectedRoleIds = [];
+			$createdRoleIds = [];
+			$fixtureRoleIds = [];
 			$structural = !empty($deletedUserGroups);
+			$manualStartPermissionChanged = false;
 			$connection->startTransaction();
+			$transactionActive = true;
 			$existingRoleIds = array_values(array_unique(array_filter(
-				array_map(static fn (array $userGroup): int => (int)($userGroup['id'] ?? 0), $userGroups),
+				[
+					...array_map(static fn (array $userGroup): int => (int)($userGroup['id'] ?? 0), $userGroups),
+					...array_map('intval', $deletedUserGroups),
+				],
 				static fn (int $roleId): bool => $roleId > 0,
 			)));
 			$currentRoleNames = [];
@@ -135,6 +165,8 @@ final class RolePermissionService
 				$deletedRoleId = (int)$deletedRoleId;
 				if ($deletedRoleId > 0)
 				{
+					$manualStartPermissionChanged = $manualStartPermissionChanged
+						|| !empty($this->manualStartValuesOf($currentPermissions[$deletedRoleId] ?? []));
 					$this->deleteRole($deletedRoleId);
 					$affectedRoleIds[$deletedRoleId] = $deletedRoleId;
 				}
@@ -166,7 +198,12 @@ final class RolePermissionService
 				if ($isNewRole)
 				{
 					$roleId = (int)$saveRole->getData()['id'];
+					$createdRoleIds[] = $roleId;
 					$affectedRoleIds[$roleId] = $roleId;
+					if ($manualStartRightsFixtureTag !== '')
+					{
+						$fixtureRoleIds[] = $roleId;
+					}
 				}
 				elseif (($currentRoleNames[$roleId] ?? null) !== $name)
 				{
@@ -191,12 +228,19 @@ final class RolePermissionService
 					);
 				}
 
-				if ($isNewRole || $this->permissionsRequireUpdate(
-					$currentPermissions[$roleId] ?? [],
-					$roleId,
-					$desired,
-				))
+				$permissionsChanged = $isNewRole || $this->permissionsRequireUpdate(
+						$currentPermissions[$roleId] ?? [],
+						$roleId,
+						$desired,
+					);
+				if ($permissionsChanged)
 				{
+					$currentManualStartValues = $this->manualStartValuesOf($currentPermissions[$roleId] ?? []);
+					$desiredManualStartValues = $this->manualStartValuesOf(
+						$this->buildRows($roleId, $desired),
+					);
+					$manualStartPermissionChanged = $manualStartPermissionChanged
+						|| $currentManualStartValues !== $desiredManualStartValues;
 					$this->replacePermissions($roleId, $desired);
 					$affectedRoleIds[$roleId] = $roleId;
 				}
@@ -214,27 +258,84 @@ final class RolePermissionService
 					}
 				}
 			}
-
 			if ($enablesManualStartRights)
 			{
-				ManualStartRightsOption::enable();
+				if ($manualStartRightsFixtureOwned)
+				{
+					ManualStartRightsOption::promoteFixtureOwnedEnableInTransaction();
+				}
+				else
+				{
+					ManualStartRightsOption::setValueInTransaction(ManualStartRightsOption::VALUE_ENABLED);
+					if ($manualStartRightsFixtureTag !== '')
+					{
+						ManualStartRightsOption::recordFixtureOwnerInTransaction($manualStartRightsFixtureTag);
+					}
+				}
+			}
+			elseif (
+				$manualStartPermissionChanged
+				&& $manualStartRightsFixtureTag === ''
+				&& $manualStartRightsEnabled
+				&& !$manualStartRightsFixtureOwned
+			)
+			{
+				// A permanent rights edit while the model is enabled is a concurrent change. Bump the same
+				// generation so fixture cleanup preserves the enabled model instead of rolling it back.
+				ManualStartRightsOption::recordPermissionChangeInTransaction();
+			}
+			$manualStartRightsGeneration = ManualStartRightsOption::getGeneration();
+			if ($fixtureRoleIds !== [])
+			{
+				// Keep fixture ownership in the same transaction as newly created roles so cleanup can
+				// remove every role that committed before it cancels the lease.
+				ManualStartRightsOption::recordFixtureRoles($manualStartRightsFixtureTag, $fixtureRoleIds);
 			}
 
 			$connection->commitTransaction();
-			$this->invalidateCache($affectedRoleIds, $structural);
+			$transactionActive = false;
+			if ($enablesManualStartRights || ($manualStartPermissionChanged && $manualStartRightsFixtureTag === ''))
+			{
+				// Invalidate cached options after every related row has committed; don't rewrite the option here.
+				ManualStartRightsOption::invalidateOptionCache();
+			}
+			$lockName = '';
+			ManualStartRightsOption::releaseAccessPermissionsLock($connection);
 
+			$result->setData([
+				'manualStartRightsOptionChanged' => $enablesManualStartRights,
+				'manualStartRightsOptionGeneration' => $manualStartRightsGeneration,
+				'createdRoleIds' => $createdRoleIds,
+			]);
+			// Cache invalidation may fan out to other nodes. Do it after releasing the DB lock so a slow
+			// invalidation does not block unrelated permission saves.
+			$this->invalidateCache($affectedRoleIds, $structural);
 			return $result;
 		}
 		catch (\Throwable $e)
 		{
-			$connection->rollbackTransaction();
+			if ($transactionActive)
+			{
+				$connection->rollbackTransaction();
+			}
 			$result->addError(new Error($e->getMessage()));
 
 			return $result;
 		}
 		finally
 		{
-			$connection->unlock($lockName);
+			if ($lockName !== '')
+			{
+				$lockName = '';
+				try
+				{
+					ManualStartRightsOption::releaseAccessPermissionsLock($connection);
+				}
+				catch (\Throwable $exception)
+				{
+					$result->addError(new Error($exception->getMessage()));
+				}
+			}
 		}
 	}
 
@@ -392,7 +493,7 @@ final class RolePermissionService
 		return PermissionDictionary::isSentinelValue($value) || $value > 0;
 	}
 
-	private function grantsNewManualStart(array $userGroups): bool
+	private function grantsNewManualStart(array $userGroups, bool $manualStartRightsFixtureOwned): bool
 	{
 		$desiredByRole = [];
 		foreach ($userGroups as $userGroup)
@@ -416,7 +517,7 @@ final class RolePermissionService
 
 		if (!$desiredByRole)
 		{
-			return false;
+			return $manualStartRightsFixtureOwned && $this->expandsManualStartRecipients($userGroups, []);
 		}
 
 		$committedRowsByRole = [];
@@ -428,6 +529,63 @@ final class RolePermissionService
 		foreach ($desiredByRole as $roleId => $values)
 		{
 			if (array_diff($values, $this->manualStartValuesOf($committedRowsByRole[$roleId] ?? [])))
+			{
+				return true;
+			}
+		}
+
+		return $manualStartRightsFixtureOwned
+			&& $this->expandsManualStartRecipients($userGroups, $committedRowsByRole);
+	}
+
+	/** Adding a member to an existing manual-start grant expands who can launch with a fixture-owned Y. */
+	private function expandsManualStartRecipients(array $userGroups, array $committedRowsByRole): bool
+	{
+		$roleIds = [];
+		foreach ($userGroups as $userGroup)
+		{
+			$roleId = (int)($userGroup['id'] ?? 0);
+			if (
+				$roleId > 0
+				&& (array_key_exists('members', $userGroup) || array_key_exists('accessCodes', $userGroup))
+			)
+			{
+				$roleIds[] = $roleId;
+			}
+		}
+		$roleIds = array_values(array_unique($roleIds));
+		if ($roleIds === [])
+		{
+			return false;
+		}
+
+		foreach ($this->repository->getPermissionsByRoleIds($roleIds) as $permission)
+		{
+			$committedRowsByRole[(int)$permission->getRoleId()][] = $permission;
+		}
+		$currentRelationsByRole = $this->repository->getAccessCodesByRoleIds($roleIds);
+
+		foreach ($userGroups as $userGroup)
+		{
+			$roleId = (int)($userGroup['id'] ?? 0);
+			if (
+				$roleId <= 0
+				|| (!array_key_exists('members', $userGroup) && !array_key_exists('accessCodes', $userGroup))
+			)
+			{
+				continue;
+			}
+
+			$manualStartRows = $this->buildRows($roleId, $this->desiredByPermission($userGroup));
+			$manualStartValues = $this->manualStartValuesOf($manualStartRows);
+			if ($manualStartValues === [] || !array_diff($manualStartValues, [PermissionDictionary::VALUE_NO]))
+			{
+				continue;
+			}
+
+			$desiredRelations = array_keys($this->memberRelations($userGroup));
+			$currentRelations = $currentRelationsByRole[$roleId] ?? [];
+			if (array_diff($desiredRelations, $currentRelations))
 			{
 				return true;
 			}

@@ -340,7 +340,7 @@ class AddressResolveQueueWorker
 	 * the rest of them behind the seek, and the next pass steps over them. They are taken as soon as any pass
 	 * moves something and drops the seek: a delay of one walk of the queue, never a loss.
 	 *
-	 * @param array<int, array{CHECK_IN_ID: int}> $rows
+	 * @param non-empty-array<int, array{CHECK_IN_ID: int}> $rows
 	 */
 	private static function rememberSeek(bool $hasMoved, array $rows): void
 	{
@@ -436,7 +436,7 @@ class AddressResolveQueueWorker
 			$day = getdate($pointDate);
 			foreach (self::VIEWER_DAY_SHIFTS as $shift)
 			{
-				$dates[date('Y-m-d', mktime(12, 0, 0, $day['mon'], $day['mday'] + $shift, $day['year']))] = true;
+				$dates[date('Y-m-d', (int)mktime(12, 0, 0, $day['mon'], $day['mday'] + $shift, $day['year']))] = true;
 			}
 		}
 
@@ -453,9 +453,14 @@ class AddressResolveQueueWorker
 	 * @param array<int, array{CHECK_IN_ID: int, VIEWER_ID: int, USER_ID: int, POINT_DATE: int}> $rows
 	 * @param int $deadline unix time the lookup of the coordinates must stop at
 	 * @return array{
-	 *     0: array<string, array{geohash: string, latitude: float, longitude: float, rows: array<int, array>}>,
-	 *     1: array<int, array>,
-	 *     2: array<int, array>,
+	 *     0: array<string, array{
+	 *         geohash: string,
+	 *         latitude: float,
+	 *         longitude: float,
+	 *         rows: list<array{CHECK_IN_ID: int, VIEWER_ID: int, USER_ID: int, POINT_DATE: int}>,
+	 *     }>,
+	 *     1: list<array{CHECK_IN_ID: int, VIEWER_ID: int, USER_ID: int, POINT_DATE: int}>,
+	 *     2: list<array{CHECK_IN_ID: int, VIEWER_ID: int, USER_ID: int, POINT_DATE: int}>,
 	 *     3: ?string
 	 * } cells to ask about, rows with no coordinates anywhere, rows nothing was decided about, and what
 	 *   cut the lookup short - AddressQueueRepository::STOPPED_BY_*, null when nothing did

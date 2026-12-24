@@ -6,8 +6,10 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Fields;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Timeman\Helper\TimeDictionary;
 use Bitrix\Timeman\Helper\TimeHelper;
+use Bitrix\Timeman\Integration\StaffTrack\CheckIn;
 use Bitrix\Timeman\Model\Schedule\Schedule;
 use Bitrix\Timeman\Model\Schedule\ScheduleTable;
 use Bitrix\Timeman\Model\Schedule\Shift\Shift;
@@ -16,7 +18,9 @@ use Bitrix\Timeman\Model\Schedule\ShiftPlan\ShiftPlan;
 use Bitrix\Timeman\Model\Schedule\Violation\ViolationRulesCollection;
 use Bitrix\Timeman\Model\Schedule\Violation\ViolationRules;
 use Bitrix\Timeman\Model\Schedule\Violation\ViolationRulesTable;
+use Bitrix\Timeman\Model\Worktime\Record\AutoClosePlan;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
+use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordCollection;
 use Bitrix\Timeman\Provider\Schedule\ScheduleProvider;
 use Bitrix\Timeman\Provider\Schedule\ShiftPlanProvider;
 use Bitrix\Timeman\Repository\Schedule\ViolationRulesRepository;
@@ -428,46 +432,71 @@ class WorktimeAgentManager
 		}
 	}
 
-	public function createAutoClosingAgent(WorktimeRecord $record, ?Schedule $schedule, ?Shift $shift)
+	public function createAutoClosingAgent(
+		WorktimeRecord $record,
+		?Schedule $schedule,
+		?Shift $shift,
+		?AutoClosePlan $plan = null,
+	)
 	{
-		$recordManager = new WorktimeRecordManager(
-			$record,
-			$schedule,
-			$shift,
-			TimeHelper::getInstance()->getUserDateTimeNow($record->getUserId()),
-			new ShiftsManager(
-				$record->getUserId(),
-				$this->scheduleProvider->findSchedulesCollectionByUserId($record->getUserId()),
-				$this->shiftPlanProvider
-			)
-		);
 		if (
-			!$recordManager->getSchedule()
-			|| !$recordManager->getSchedule()->isAutoClosing()
-			|| $recordManager->getRecord()->getRecordedStopTimestamp() > 0
-			|| $recordManager->getRecord()->getAutoClosingAgentId() > 0
+			!$schedule?->isAutoClosing()
+			|| (int)$record->get('RECORDED_STOP_TIMESTAMP') > 0
+			|| (int)$record->get('AUTO_CLOSING_AGENT_ID') > 0
 		)
 		{
 			return;
 		}
-		$recordStopUtcTimestamp = $recordManager->buildStopTimestampForAutoClose();
-		if ($recordStopUtcTimestamp === null)
+
+		if ($plan !== null)
+		{
+			// CAgent otherwise subtracts the request user's offset from NEXT_EXEC.
+			\CTimeZone::Disable();
+			try
+			{
+				$this->registerAutoClosingAgent(
+					$record,
+					AutoCloseWorktimeAgent::class . '::runPlannedCloseRecord',
+					DateTime::createFromTimestamp($plan->runAt)->toString(),
+				);
+			}
+			finally
+			{
+				\CTimeZone::Enable();
+			}
+
+			return;
+		}
+
+		$userId = (int)$record->get('USER_ID');
+		$recordManager = new WorktimeRecordManager(
+			$record,
+			$schedule,
+			$shift,
+			TimeHelper::getInstance()->getUserDateTimeNow($userId),
+			new ShiftsManager(
+				$userId,
+				$this->scheduleProvider->findSchedulesCollectionByUserId($userId),
+				$this->shiftPlanProvider,
+			),
+		);
+		$stopAt = $recordManager->buildStopTimestampForAutoClose();
+		if ($stopAt === null || $stopAt <= (int)$record->get('ACTUAL_START_TIMESTAMP'))
 		{
 			return;
 		}
 
-		if ($recordStopUtcTimestamp <= $recordManager->getRecord()->getActualStartTimestamp())
-		{
-			return;
-		}
+		$nextExec = $this->buildNextExecForAutoClosingAgent($schedule, $record, $stopAt);
+		$this->registerAutoClosingAgent($record, AutoCloseWorktimeAgent::class . '::runCloseRecord', $nextExec);
+	}
 
-		$nextExec = $this->buildNextExecForAutoClosingAgent($recordManager, $recordStopUtcTimestamp);
-
+	private function registerAutoClosingAgent(WorktimeRecord $record, string $name, string|\DateTime $nextExec): void
+	{
 		$agentId = $this->addAgent([
 			'PARAMS' => [
-				'recordId' => $recordManager->getRecord()->getId(),
+				'recordId' => (int)$record->get('ID'),
 			],
-			'NAME' => 'Bitrix\\Timeman\\Service\\Agent\\AutoCloseWorktimeAgent::runCloseRecord',
+			'NAME' => $name,
 			'MODULE_ID' => 'timeman',
 			'ACTIVE' => 'Y',
 			'IS_PERIOD' => 'N',
@@ -476,28 +505,27 @@ class WorktimeAgentManager
 		]);
 		if ($agentId > 0)
 		{
-			$recordManager->getRecord()->setAutoClosingAgentId($agentId);
+			$record->set('AUTO_CLOSING_AGENT_ID', (int)$agentId);
 		}
 	}
 
-	private function buildNextExecForAutoClosingAgent(WorktimeRecordManager $recordManager, $recordStopUtcTimestamp)
+	private function buildNextExecForAutoClosingAgent(Schedule $schedule, WorktimeRecord $record, int $stopAt): \DateTime
 	{
-		$schedule = $recordManager->getSchedule();
+		$userId = (int)$record->get('USER_ID');
 		if (
-			\Bitrix\Timeman\Integration\Stafftrack\CheckIn::isCheckInStartEnabled()
+			CheckIn::isCheckInStartEnabled()
 			&& ($schedule->isFixed() || $schedule->isFlextime())
 		)
 		{
 			return $this->buildStartOfNextDayByUserTime(
-				$this->buildAutoClosingAgentAnchor($schedule, $recordManager->getRecord(), $recordStopUtcTimestamp),
-				$recordManager->getRecord()->getUserId()
+				$this->buildAutoClosingAgentAnchor($schedule, $record, $stopAt),
+				$userId
 			);
 		}
 
 		// The absolute stop instant fires NEXT_EXEC as-is; read it in the employee's real IANA zone
 		// (date-aware), not the legacy "offset as of now" synthetic zone.
-		return (new \DateTime('@' . $recordStopUtcTimestamp))
-			->setTimezone(TimeHelper::getInstance()->getUserDateTimeZone($recordManager->getRecord()->getUserId()));
+		return (new \DateTime('@' . $stopAt))->setTimezone(TimeHelper::getInstance()->getUserDateTimeZone($userId));
 	}
 
 	private function buildAutoClosingAgentAnchor(Schedule $schedule, WorktimeRecord $record, $recordStopUtcTimestamp): int
@@ -510,7 +538,7 @@ class WorktimeAgentManager
 			: (int)$record->getRecordedStartTimestamp();
 	}
 
-	private function buildStartOfNextDayByUserTime($timestamp, $userId)
+	private function buildStartOfNextDayByUserTime($timestamp, $userId): \DateTime
 	{
 		// Start of the next LOCAL day in the employee's real IANA zone on the event date (date-aware):
 		// midnight is resolved through the live DST-aware zone, so the boundary does not drift by an hour
@@ -523,11 +551,25 @@ class WorktimeAgentManager
 		return $startOfNextDay;
 	}
 
-	public function createAutoClosingAgentForRecords(\Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordCollection $records)
+	public function createAutoClosingAgentForRecords(WorktimeRecordCollection $records): void
 	{
+		$recordIds = [];
 		foreach ($records as $record)
 		{
-			$this->createAutoClosingAgent($record, $record->obtainSchedule(), $record->obtainShift());
+			if ((int)$record->get('AUTO_CLOSING_AGENT_ID') === 0)
+			{
+				$recordIds[] = (int)$record->get('ID');
+			}
+		}
+		$plans = $this->worktimeRepository->findAutoClosePlans($recordIds);
+		foreach ($records as $record)
+		{
+			$this->createAutoClosingAgent(
+				$record,
+				$record->obtainSchedule(),
+				$record->obtainShift(),
+				$plans[(int)$record->get('ID')] ?? null,
+			);
 		}
 	}
 
@@ -550,7 +592,7 @@ class WorktimeAgentManager
 		return $result;
 	}
 
-	public function addAutoClosingAgents(Schedule $schedule, $shiftCollection = null)
+	public function addAutoClosingAgents(Schedule $schedule, $shiftCollection = null): WorktimeServiceResult
 	{
 		$shiftCollection = $shiftCollection === null ? new ShiftCollection() : $shiftCollection;
 		$result = new WorktimeServiceResult();

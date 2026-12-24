@@ -1,10 +1,11 @@
 <?php
+
 declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Integration\BI\Dashboard\DocumentFieldTypes;
 
 use Bitrix\Bizproc\BaseType\IntType;
-use Bitrix\Main\Config\Option;
+use Bitrix\Bizproc\Public\Feature\AiAgent\BiDashboardAgentFlag;
 use Bitrix\Main\Localization\Loc;
 
 class BIDashboardType extends IntType
@@ -21,7 +22,7 @@ class BIDashboardType extends IntType
 
 	public static function isTypeAvailable(): bool
 	{
-		return Option::get('bizproc', 'bitrix_ai_bi_dashboard_available', 'N') === 'Y'
+		return BiDashboardAgentFlag::isEnabledForPortal()
 			&& isModuleInstalled('biconnector')
 		;
 	}

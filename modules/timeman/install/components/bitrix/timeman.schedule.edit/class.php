@@ -15,6 +15,7 @@ use Bitrix\Timeman\Helper\Form\Schedule\CalendarFormHelper;
 use Bitrix\Timeman\Helper\Form\Schedule\ScheduleFormHelper;
 use Bitrix\Timeman\Helper\UserHelper;
 use Bitrix\Timeman\Integration\Intranet\Settings;
+use Bitrix\Timeman\Integration\StaffTrack\CheckIn;
 use Bitrix\Timeman\Model\Schedule\Calendar\CalendarTable;
 use Bitrix\Timeman\Model\Schedule\Calendar\EO_Calendar_Collection;
 use Bitrix\Timeman\Model\Schedule\ScheduleTable;
@@ -162,6 +163,8 @@ class TimemanScheduleComponent extends \Bitrix\Timeman\Component\BaseComponent
 		$this->arResult['hintMinDayDuration'] = Loc::getMessage('TIMEMAN_SCHEDULE_EDIT_HINT_MIN_DAY_DURATION');
 		$this->arResult['hintHoursLackForPeriod'] = Loc::getMessage('TIMEMAN_SCHEDULE_HOURS_LACK_FOR_PERIOD_HINT');
 		$this->arResult['hintEditDay'] = Loc::getMessage('TIMEMAN_SCHEDULE_EDIT_HINT_EDIT_DAY');
+		$this->arResult['isCheckInStartEnabled'] = CheckIn::isCheckInStartEnabled();
+		$this->arResult['hintAutoCloseMode'] = Loc::getMessage('TIMEMAN_SCHEDULE_EDIT_HINT_AUTO_CLOSE_MODE');
 		if ($this->arResult['ENTITY_CODE'])
 		{
 			if (EntityCodesHelper::isUser($this->arResult['ENTITY_CODE']))

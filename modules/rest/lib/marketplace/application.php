@@ -296,7 +296,14 @@ class Application
 						}
 						else
 						{
-							$addResult = AppTable::add($appFieldsToSave);
+							try
+							{
+								$addResult = AppTable::add($appFieldsToSave);
+							}
+							catch (Main\DB\DuplicateEntryException)
+							{
+								return $result;
+							}
 						}
 
 						$appId = $addResult->isSuccess() ? (int)$addResult->getId() : 0;
@@ -349,7 +356,14 @@ class Application
 								CRestUtil::notifyInstall($appFields);
 							}
 
-							if (isset($appDetailInfo['MENU_TITLE']) && is_array($appDetailInfo['MENU_TITLE']))
+							if (
+								is_array($appDetailInfo['MENU_TITLE'] ?? null)
+								&& !in_array(
+									$appDetailInfo['TYPE'],
+									[AppTable::TYPE_CONFIGURATION, AppTable::TYPE_BIC_DASHBOARD],
+									true,
+								)
+							)
 							{
 								foreach ($appDetailInfo['MENU_TITLE'] as $lang => $langName)
 								{

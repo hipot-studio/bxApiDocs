@@ -2303,10 +2303,19 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	/**
 	 * @inheritDoc
 	 */
-	public function getChartById(int $id, ?User $user = null): IntegratorResponse
+	public function getChartById(
+		int $id,
+		?User $user = null,
+		int $streamTimeout = 0,
+		bool $arbitrateServiceFailure = true,
+	): IntegratorResponse
 	{
 		$requestParams = ['id' => $id];
-		$request = $this->createDefaultRequest(self::PROXY_ACTION_GET_CHART);
+		$request = $this->createArbitratedRequest(self::PROXY_ACTION_GET_CHART, $arbitrateServiceFailure);
+		if ($streamTimeout > 0)
+		{
+			$request->setSenderHttpClientParams(['streamTimeout' => $streamTimeout], deferUntilDispatch: true);
+		}
 		if ($user !== null)
 		{
 			$requestParams += $this->getActAsParams();

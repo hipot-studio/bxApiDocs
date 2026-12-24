@@ -9,6 +9,8 @@ use Bitrix\HumanResources\Item;
 use Bitrix\HumanResources\Item\Collection\HcmLink\FieldValueCollection;
 use Bitrix\HumanResources\Model;
 use Bitrix\HumanResources\Model\HcmLink\FieldValueTable;
+use Bitrix\Main\Application;
+use Bitrix\Main\ORM;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\Type\DateTime;
 
@@ -42,23 +44,45 @@ class FieldValueRepository implements Contract\Repository\HcmLink\FieldValueRepo
 	protected function getModelByUnique(
 		int $entityId,
 		int $fieldId,
+		bool $forUpdate = false,
 	): ?Model\HcmLink\FieldValue
 	{
 		$query = FieldValueTable::query()
-		   ->setSelect(['*'])
-		   ->setFilter(['=EMPLOYEE_ID' => $entityId, '=FIELD_ID' => $fieldId])
-		   ->setLimit(1)
+			->setSelect(['*'])
+			->where('EMPLOYEE_ID', $entityId)
+			->where('FIELD_ID', $fieldId)
+			->setLimit(1)
 		;
+		if (!$forUpdate)
+		{
+			return $query->fetchObject();
+		}
 
-		return $query->fetchObject();
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$result = $query->getEntity()->getConnection()->query($query->getQuery() . ' FOR UPDATE');
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+		if ($query->isFetchModificationRequired())
+		{
+			$result->addFetchDataModifier([$query, 'fetchDataModificationCallback']);
+		}
+
+		return (new ORM\Query\Result($query, $result))->fetchObject();
 	}
 
 	public function getByUnique(
 		int $entityId,
 		int $fieldId,
+		bool $forUpdate = false,
 	): ?Item\HcmLink\FieldValue
 	{
-		$model = $this->getModelByUnique($entityId, $fieldId);
+		$model = $this->getModelByUnique($entityId, $fieldId, $forUpdate);
 
 		return  $model ? $this->getItemFromModel($model): null;
 	}

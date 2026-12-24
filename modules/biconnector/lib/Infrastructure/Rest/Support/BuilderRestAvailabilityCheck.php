@@ -18,7 +18,9 @@ use Bitrix\Main\Result;
  * except one marked #[DescribesApi].
  *
  * A builder switched off on the tariff is told apart first: the operation would report it as a temporarily
- * unavailable dashboard, and a repeat would not help. Then a caller without a user is refused, then
+ * unavailable dashboard, and a repeat would not help. A tariff with the builder but without BI rights is
+ * refused the same way, with its own reason: without the rights every employee passes all the checks.
+ * Then a caller without a user is refused, then
  * RestAvailability decides. The refusals carry FEATURE_DISABLED, ACCESS_DENIED and BI_UNAVAILABLE.
  */
 final class BuilderRestAvailabilityCheck implements BuilderAvailabilityCheck
@@ -28,6 +30,11 @@ final class BuilderRestAvailabilityCheck implements BuilderAvailabilityCheck
 		if (!Feature::isBuilderEnabled())
 		{
 			return Refusal::error(FailureCode::FeatureDisabled, 'BI Builder is not available on this tariff.');
+		}
+
+		if (!Feature::isBiBuilderRightsEnabled())
+		{
+			return Refusal::rightsTariff();
 		}
 
 		if ($userId <= 0)

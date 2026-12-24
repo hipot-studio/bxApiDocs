@@ -12,6 +12,7 @@ use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\UseCase\Worktime\Manage;
 use Bitrix\Timeman\Service\Worktime\Result\WorktimeServiceResult;
 use Bitrix\Timeman\V2\Internal\DI\Container;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
 
 class CTimeManUser
 {
@@ -165,6 +166,12 @@ class CTimeManUser
 		$recordForm->device = $extraInformation['DEVICE'] ?? null;
 		$recordForm->recordedStartDateFormatted = $extraInformation['CUSTOM_DATE'] ?? null;
 
+		$startContext = $extraInformation['START_CONTEXT'] ?? null;
+		if ($startContext instanceof StartContext)
+		{
+			$recordForm->startContext = $startContext;
+		}
+
 		if (($lastEntry = $this->_getLastData()) && $lastEntry['TASKS'])
 		{
 			$arTasks = $this->getTasks($lastEntry['TASKS'], true);
@@ -209,7 +216,21 @@ class CTimeManUser
 
 				return $data;
 			}
-			if ($result->getErrors()[0]->getCode() === WorktimeServiceResult::ERROR_FOR_USER)
+			if (WorktimeServiceResult::isStartBlockedError($result->getErrors()[0]))
+			{
+				$APPLICATION->ThrowException(
+					$result->getErrors()[0]->getMessage(),
+					WorktimeServiceResult::START_BLOCKED
+				);
+			}
+			elseif (WorktimeServiceResult::isStartLocationRequiredError($result->getErrors()[0]))
+			{
+				$APPLICATION->ThrowException(
+					$result->getErrors()[0]->getMessage(),
+					WorktimeServiceResult::START_LOCATION_REQUIRED
+				);
+			}
+			elseif ($result->getErrors()[0]->getCode() === WorktimeServiceResult::ERROR_FOR_USER)
 			{
 				$APPLICATION->ThrowException($result->getErrors()[0]->getMessage(), 'ALERT_WARNING');
 			}
@@ -769,14 +790,13 @@ class CTimeManUser
 					$arNewEvents = CCalendarEvent::GetList($arFilter);
 					if (count($arNewEvents) > 0)
 					{
+					$timeFormat = IsAmPmMode() ? 'g:i a' : 'H:i';
 						foreach ($arNewEvents as $arEvent)
 						{
+						$eventTime = CCalendarEvent::GetEventFromToForUser($arEvent, $this->USER_ID);
 							if ($arEvent['RRULE'])
 							{
-								$ts_from = MakeTimeStamp($arEvent['DT_FROM']);
-								$ts_to = MakeTimeStamp($arEvent['DT_TO']);
-
-								if ($ts_to < $ts || $ts_from > $ts + 86399)
+							if ($eventTime['TS_TO'] < $ts || $eventTime['TS_FROM'] > $ts + 86399)
 								{
 									continue;
 								}
@@ -788,8 +808,10 @@ class CTimeManUser
 								'CREATED_BY' => $arEvent['CREATED_BY'],
 								'NAME' => $arEvent['NAME'],
 								'DETAIL_TEXT' => $arEvent['DESCRIPTION'],
-								'DATE_FROM' => $arEvent['DT_FROM'],
-								'DATE_TO' => $arEvent['DT_TO'],
+							'DATE_FROM' => $eventTime['DATE_FROM'],
+							'DATE_TO' => $eventTime['DATE_TO'],
+							'TIME_FROM' => FormatDate($timeFormat, $eventTime['TS_FROM']),
+							'TIME_TO' => FormatDate($timeFormat, $eventTime['TS_TO']),
 								'IMPORTANCE' => $arEvent['IMPORTANCE'],
 								'ACCESSIBILITY' => $arEvent['ACCESSIBILITY'],
 							];

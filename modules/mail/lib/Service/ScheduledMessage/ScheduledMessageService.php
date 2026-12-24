@@ -439,11 +439,43 @@ class ScheduledMessageService
 			$retainedAttachments = array_values(array_intersect_key($ownedById, array_fill_keys($retainIds, true)));
 		}
 
+		$largeSourceIds = [];
+		if (array_key_exists('LARGE_ATTACHMENTS', $data) || (array)($oldRow['LARGE_ATTACHMENTS'] ?? []) !== [])
+		{
+			$body = (string)($data['BODY'] ?? $oldRow['BODY'] ?? '');
+			$retainedSourceIds = array_map(
+				static fn(array $file): int => (int)($file['SOURCE_OBJECT_ID'] ?? 0), $retainedAttachments,
+			);
+			$oldSets = array_values(array_filter(
+				(array)($oldRow['LARGE_ATTACHMENTS'] ?? []),
+				static fn(array $set): bool => array_intersect((array)($set['fileIds'] ?? []), $retainedSourceIds) !== []
+					|| str_contains(html_entity_decode($body, ENT_QUOTES | ENT_HTML5, 'UTF-8'), (string)($set['publicUrl'] ?? '')),
+			));
+			$allAttachments = array_merge($retainedAttachments, (array)($data['ATTACHMENTS'] ?? []));
+			$largeResult = $this->largeAttachmentService->prepare(
+				$userId,
+				array_merge($oldSets, (array)($data['LARGE_ATTACHMENTS'] ?? [])),
+				$allAttachments,
+				$body,
+			);
+			if (!$largeResult->isSuccess())
+			{
+				return $largeResult;
+			}
+			$largeData = $largeResult->getData();
+			$data['LARGE_ATTACHMENTS'] = $largeData['largeAttachments'];
+			$largeSourceIds = array_values(array_intersect(
+				$largeData['sourceFileIds'], array_column((array)($data['ATTACHMENTS'] ?? []), 'OBJECT_ID'),
+			));
+		}
+
 		$newAttachments = null;
 		$createdAttachments = [];
 		if (array_key_exists('ATTACHMENTS', $data))
 		{
-			$attachmentResult = $this->attachmentService->copyForUser($userId, (array)$data['ATTACHMENTS']);
+			$attachmentResult = $largeSourceIds === []
+				? $this->attachmentService->copyForUser($userId, (array)$data['ATTACHMENTS'])
+				: $this->attachmentService->copyForUser($userId, (array)$data['ATTACHMENTS'], $largeSourceIds);
 			if (!$attachmentResult->isSuccess())
 			{
 				return $attachmentResult;
@@ -513,6 +545,13 @@ class ScheduledMessageService
 			{
 				$this->attachmentService->deleteCopies($removedAttachments);
 			}
+		}
+
+		if ($result->isSuccess())
+		{
+			$this->getDraftGateway()->completeAfterSchedule(
+				$userId, $data['DRAFT_ID'] ?? null, $data['DRAFT_REVISION'] ?? null,
+			);
 		}
 
 		return $result;

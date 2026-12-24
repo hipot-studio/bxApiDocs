@@ -11,7 +11,6 @@ use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
 use Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\Tpl;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Type\DateTime;
@@ -50,7 +49,7 @@ class SystemTemplateSchemeReader
 
 		[$blocks, $connections] = (new TemplateToNodes(
 			$tpl->getTemplate(),
-			Feature::instance()->areComplexNodeConnectionsAvailable(),
+			true,
 			baseContentBlockContext: $this->readableExpressionContextFactory()->createForAuthorizedSchema(
 				$templateRow,
 				$documentType,

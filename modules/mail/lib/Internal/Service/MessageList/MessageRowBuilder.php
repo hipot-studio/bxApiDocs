@@ -87,6 +87,7 @@ class MessageRowBuilder
 				$item,
 				$this->context->mailboxEmail,
 				$this->avatarConfigs,
+				$this->context->findMailboxEmail((int)($item['MAILBOX_ID'] ?? 0)),
 			),
 			'subject' => $this->resolveSubject($item),
 			'labels' => $this->labelsByMailbox[(int)$item['MAILBOX_ID']][$messageId] ?? [],

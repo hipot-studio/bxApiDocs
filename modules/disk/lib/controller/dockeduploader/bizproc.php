@@ -6,6 +6,9 @@ namespace Bitrix\Disk\Controller\DockedUploader;
 
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Enum\DockedUpload\ItemType;
+use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
+use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
 use Bitrix\Disk\Internals\Engine\Controller;
 use Bitrix\Disk\Internal\Service\DockedUpload\BizProcParameterDescriptorProvider;
 use Bitrix\Disk\Internal\Service\DockedUpload\BizProcParametersValidator;
@@ -64,7 +67,8 @@ final class BizProc extends Controller
 		CurrentUser $currentUser,
 		array $parameters = [],
 		int $targetFolderId = 0,
-		int $targetFileId = 0
+		int $targetFileId = 0,
+		?int $itemId = null,
 	): ?array
 	{
 		$userId = (int)$currentUser->getId();
@@ -74,7 +78,7 @@ final class BizProc extends Controller
 		$storage = Storage::loadById($storageId, ['ROOT_OBJECT']);
 		if (
 			$storage === null
-			|| !$this->canAccessTarget($storage, $scenario, $targetFolderId, $targetFileId, $userId)
+			|| !$this->canAccessTarget($storage, $scenario, $targetFolderId, $targetFileId, $userId, $itemId)
 		)
 		{
 			$this->addError(new Error('Access denied', 'DISK_DOCKED_ACCESS_DENIED'));
@@ -101,7 +105,8 @@ final class BizProc extends Controller
 		string $scenario,
 		CurrentUser $currentUser,
 		int $targetFolderId = 0,
-		int $targetFileId = 0
+		int $targetFileId = 0,
+		?int $itemId = null,
 	): ?array
 	{
 		$userId = (int)$currentUser->getId();
@@ -111,7 +116,7 @@ final class BizProc extends Controller
 		$storage = Storage::loadById($storageId, ['ROOT_OBJECT']);
 		if (
 			$storage === null
-			|| !$this->canAccessTarget($storage, $scenario, $targetFolderId, $targetFileId, $userId)
+			|| !$this->canAccessTarget($storage, $scenario, $targetFolderId, $targetFileId, $userId, $itemId)
 		)
 		{
 			$this->addError(new Error('Access denied', 'DISK_DOCKED_ACCESS_DENIED'));
@@ -164,9 +169,15 @@ final class BizProc extends Controller
 		string $scenario,
 		int $targetFolderId,
 		int $targetFileId,
-		int $userId
+		int $userId,
+		?int $itemId,
 	): bool
 	{
+		if ($scenario === self::SCENARIO_CREATE && $itemId !== null)
+		{
+			return $targetFileId === 0 && $this->canAccessCreateItem($storage, $targetFolderId, $userId, $itemId);
+		}
+
 		$storageId = (int)$storage->getId();
 		$folderResolver = $this->getFolderResolver();
 
@@ -193,6 +204,48 @@ final class BizProc extends Controller
 		$root = $storage->getRootObject();
 
 		return $root !== null && $folderResolver->canAddToFolder($root, $storage, $userId);
+	}
+
+	private function canAccessCreateItem(Storage $storage, int $targetFolderId, int $userId, int $itemId): bool
+	{
+		if ($itemId <= 0 || $targetFolderId <= 0)
+		{
+			return false;
+		}
+
+		$item = (new DockedUploadItemRepository())->getById($itemId);
+		$storageId = (int)$storage->getId();
+		if (
+			$item === null
+			|| $item->getItemType() !== ItemType::File
+			|| (int)$item->getTargetFileId() !== 0
+			|| $item->getTargetFolderId() !== $targetFolderId
+			|| $item->getStorageId() !== $storageId
+		)
+		{
+			return false;
+		}
+
+		$queueRepository = ServiceLocator::getInstance()->get(DockedUploadQueueRepositoryInterface::class);
+		$queue = $queueRepository->getById((int)$item->getQueueId());
+		if ($queue === null || (int)$queue->getUserId() !== $userId)
+		{
+			return false;
+		}
+
+		$folder = Folder::loadById($targetFolderId);
+		if ($folder === null || (int)$folder->getStorageId() !== $storageId)
+		{
+			return false;
+		}
+
+		$folderResolver = $this->getFolderResolver();
+		$scopeFolderId = $queue->getUnifiedLinkFolderId();
+
+		return $scopeFolderId === null
+			? $folderResolver->canAddToFolder($folder, $storage, $userId)
+			: $folderResolver->canAddToUnifiedLinkFolder($folder, $userId, $scopeFolderId)
+		;
 	}
 
 	private function getFolderResolver(): FolderResolverService

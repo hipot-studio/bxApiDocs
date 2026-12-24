@@ -21,6 +21,8 @@ use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookScopeResolver;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
+use Bitrix\Disk\Internal\Service\Audit\AuditAvailabilityService;
+use Bitrix\Disk\Internal\Service\Audit\AuditCaptureService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\TypeFile;
@@ -39,6 +41,8 @@ use Psr\Log\LoggerInterface;
 
 final class SavedDocumentWriter implements SavedDocumentWriterInterface
 {
+	/** The platform no longer has the saved file of a delivery whose version is not written. */
+	public const ERROR_SAVED_FILE_MISSING = 'vibeoffice_saved_file_missing';
 	private const FALLBACK_SESSION_BATCH_SIZE = 100;
 	private const NOTIFICATION_LOCK_CONNECTION = 'disk_vo_notification';
 
@@ -47,6 +51,8 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 	private array $ownerCandidates = [];
 	private int $ownerCandidatesExamined = 0;
+	/** @var array{ledgerId: int, copyId: int, payload: array, authorId: int}|null */
+	private ?array $preparedCopyAuthor = null;
 
 	public function __construct(
 		private readonly DocumentStateRepository $repository = new DocumentStateRepository(),
@@ -68,6 +74,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 	public function prepare(int $ledgerId, array $payload): Result
 	{
+		$this->preparedCopyAuthor = null;
 		$delivery = $this->getDelivery($ledgerId);
 		if (!$this->matchesDelivery($delivery, $payload))
 		{
@@ -85,6 +92,13 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		{
 			return $this->failure('The saved document state is unavailable.', delivery: $delivery, reason: 'state_missing');
 		}
+		if ($this->repository->isDeliveryCoveredBySaveRecoveryCopy($state, $delivery, $recoveryRecord))
+		{
+			return $this->failure(
+				'The saved delivery is covered by the recovery copy.',
+				'vibeoffice_save_recovery_mismatch', $delivery, 'stage_file', 'scope_unwritable',
+			);
+		}
 		if ($this->isApplied($delivery) || $this->getPreviousSnapshot($state, $delivery))
 		{
 			return (new Result())->setData(['stagedFile' => []]);
@@ -98,6 +112,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		{
 			return (new Result())->setData(['stagedFile' => []]);
 		}
+		$this->prepareConflictCopyAuthor($state, $delivery, $payload);
 		if ((int)$delivery['STAGED_FILE_ID'] > 0)
 		{
 			$staged = \CFile::GetFileArray((int)$delivery['STAGED_FILE_ID']);
@@ -132,8 +147,13 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		$download = $downloader->download($url);
 		if (!$download->isSuccess())
 		{
+			// The version of this delivery is not written: it is checked above, before the download.
+			$missing = $this->supportsSavedApplyAck && SavedFileDownloader::isMissingFile($download);
+
 			return $this->failure(
-				'Could not download the saved document.', 'download_failed', $delivery, 'download', 'download_failed',
+				'Could not download the saved document.',
+				$missing ? self::ERROR_SAVED_FILE_MISSING : 'download_failed',
+				$delivery, 'download', 'download_failed',
 				static fn(): array => SavedFileDownloader::failureDiagnostic($download),
 			);
 		}
@@ -258,6 +278,14 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 	public function apply(int $ledgerId, array $payload, array $stagedFile): Result
 	{
+		$preparedCopyAuthor = $this->preparedCopyAuthor;
+		$this->preparedCopyAuthor = null;
+		if ($preparedCopyAuthor !== null && (
+			$preparedCopyAuthor['ledgerId'] !== $ledgerId || $preparedCopyAuthor['payload'] !== $payload
+		))
+		{
+			$preparedCopyAuthor = null;
+		}
 		$delivery = $this->getDelivery($ledgerId);
 		if (!$this->matchesDelivery($delivery, $payload))
 		{
@@ -287,7 +315,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 		$writingLedger = false;
 		$result = $this->repository->withLockedDocument($key, function (array $state, ?File $file) use (
-			$ledgerId, $payload, $stagedFile, $hashedFileId, $hash, $canRecordRefusal, &$writingLedger,
+			$ledgerId, $payload, $stagedFile, $hashedFileId, $hash, $canRecordRefusal, $preparedCopyAuthor, &$writingLedger,
 		): Result {
 			$delivery = $this->getDelivery($ledgerId, true);
 			if ($delivery && $delivery['STATUS'] === DeliveryTable::STATUS_DONE
@@ -307,6 +335,13 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			}
 			$source = $payload['source'] ?? null;
 			$recoveryRecord = SaveRecoveryReference::readCopyRecord($state);
+			if ($delivery && $this->repository->isDeliveryCoveredBySaveRecoveryCopy($state, $delivery, $recoveryRecord))
+			{
+				return $this->failure(
+					'The saved delivery is covered by the recovery copy.',
+					'vibeoffice_save_recovery_mismatch', $delivery, 'write_version', 'scope_unwritable',
+				);
+			}
 			if (
 				$canRecordRefusal
 				&& ($payload['accept_saved_trash_defer_v1'] ?? false) === true
@@ -315,18 +350,25 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				&& $this->canDeferTrashSave($state, $file, $delivery, $payload, $hashedFileId, $hash)
 			)
 			{
-				$writingLedger = true;
-				$deferred = DeliveryTable::update($ledgerId, ['REASON' => DeliveryTable::REASON_FILE_IN_TRASH]);
-				if (!$deferred->isSuccess())
+				$firstTrashDeferral = !in_array($delivery['REASON'], DeliveryTable::DEFERRED_TRASH_SAVE_REASONS, true);
+				if ($delivery['REASON'] !== DeliveryTable::REASON_FILE_IN_TRASH)
 				{
-					return (new Result())->addErrors($deferred->getErrors());
+					$writingLedger = true;
+					$deferred = DeliveryTable::update($ledgerId, ['REASON' => DeliveryTable::REASON_FILE_IN_TRASH]);
+					if (!$deferred->isSuccess())
+					{
+						return (new Result())->addErrors($deferred->getErrors());
+					}
 				}
 
-				return (new Result())->setData(['trashSave' => [
-					'deliveryId' => (int)$delivery['DELIVERY_ID'],
-					'snapshotSeq' => (int)$delivery['SNAPSHOT_SEQ'],
-					'deferredRecorded' => true,
-				]]);
+				return (new Result())->setData([
+					'trashSave' => [
+						'deliveryId' => (int)$delivery['DELIVERY_ID'],
+						'snapshotSeq' => (int)$delivery['SNAPSHOT_SEQ'],
+						'deferredRecorded' => true,
+					],
+					'firstTrashDeferral' => $firstTrashDeferral,
+				]);
 			}
 
 			if ($canRecordRefusal && (int)$state['SESSION_TYPE'] === DocumentSession::TYPE_VIEW && $hash?->isSuccess()
@@ -371,7 +413,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				}
 				$failure = $this->failure(
 					'A protected final save is still pending.', delivery: $delivery,
-					stage: 'write_version', reason: 'scope_unwritable',
+					stage: 'write_version', reason: 'older_save_in_trash',
 				);
 
 				return (new Result())->setData(['retryFailure' => $failure]);
@@ -382,6 +424,11 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			$knownIdentity = ($placement['identityKnown'] ?? false) && !$placement['legacy'];
 			$rejection = $knownIdentity ? $this->repository->getPlacementRejection($state, $placement) : null;
 			$knownScope = $knownIdentity && $this->repository->matchesDeliveryNamespace($state, $delivery);
+			// The platform vouches that every newer room already holds this snapshot, so a closed earlier room
+			// of the shared document may still write it.
+			$priorRoomClaim = $knownScope && ($placement['newerRoomsContainSnapshot'] ?? false)
+				&& SharedSessionScope::version($state) === 1
+				&& $this->repository->isKnownHistoricalPlacement($state, $placement['editorKey'], $placement['rev']);
 			$recoveryCopy = $recovery['copy'] || $recoveryRecord !== null;
 			$preserveRestoredForgotten = $forgotten
 				&& ($deferred || $this->mayOverlapRestoredSave($state, $delivery, $payload));
@@ -406,7 +453,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				}
 			}
 			if (($delivery['OUTCOME'] ?? null) === DeliveryTable::OUTCOME_IGNORED
-				&& ($delivery['REASON'] ?? null) === 'foreign_scope' && !$historical)
+				&& ($delivery['REASON'] ?? null) === 'foreign_scope' && !$historical && !$priorRoomClaim)
 			{
 				return $this->failure(
 					'The earlier document revision could not be verified.', delivery: $delivery,
@@ -418,7 +465,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			{
 				return $this->failure(
 					'The saved document scope is not writable.', delivery: $delivery,
-					stage: 'write_version', reason: 'scope_unwritable',
+					stage: 'write_version', reason: 'file_in_trash_undeferred',
 				);
 			}
 			$coversDeferredSave = $this->supportsSavedApplyAck && $recoveryRecord === null
@@ -434,7 +481,9 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				$writingLedger = true;
 				return $this->markIgnored($ledgerId, 'stale_snapshot', $delivery);
 			}
-			if ($rejection !== null && !(
+			$priorRoomApplied = $priorRoomClaim && $rejection === 'foreign_scope'
+				&& (int)$delivery['SNAPSHOT_SEQ'] > (int)$state['LAST_SNAPSHOT_SEQ'];
+			if ($rejection !== null && !$priorRoomApplied && !(
 				$preserveForgotten && $rejection === 'foreign_scope'
 				&& ($historical || $this->scopeResolver->findOriginatingEditSession(
 					$state, $placement['editorKey'], $placement['rev'],
@@ -488,7 +537,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			{
 				return $this->failure(
 					'A protected final save is still pending.', delivery: $delivery,
-					stage: 'write_version', reason: 'scope_unwritable',
+					stage: 'write_version', reason: 'older_save_in_trash',
 				);
 			}
 			$scope = $this->scopeResolver->resolveState($state['HOST_DOC_KEY']);
@@ -498,12 +547,26 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 				return $scope;
 			}
+			$departing = $this->source?->departing === true;
+			$late = $recovery['legacyAfterShared'] || ($departing
+				&& $this->repository->hasEditStateInCurrentNamespace((int)$file->getRealObjectId()));
+			$conflict = $late || (bool)$state['CONFLICTED'] || (int)$state['EXPECTED_FILE_ID'] !== (int)$file->getFileId()
+				|| (int)$state['EXPECTED_CONTENT_VERSION'] !== (int)$file->getGlobalContentVersion()
+				|| (string)$state['EXPECTED_ETAG'] !== (string)$file->getEtag();
+			$users = $payload['users'] ?? null;
+			$subject = is_array($users) ? ($users[0] ?? null) : null;
+			$copyEditor = ($conflict || $preserveForgotten) && $knownScope && is_string($subject)
+				? (new CopyOwner($this->repository))->resolveLastEditor(
+					$state, $file, $subject, $placement['editorKey'], $placement['rev'],
+					$placement['newerRoomsContainSnapshot'] ?? false, $departing ? $this->source->namespace : null,
+				)
+				: null;
 			$knownOwnerRequired = $recoveryRecord !== null || $replayingRetainedSave;
-			$ownerId = !$knownOwnerRequired
+			$ownerId = $copyEditor ?? (!$knownOwnerRequired
 				? $this->resolveOwner($file, $this->scopeResolver->iterateSessions($state['HOST_DOC_KEY'], $state))
 				: $this->scopeResolver->findReadableOriginatingOwner(
 					$state, $file, $placement['editorKey'], $placement['rev'],
-				);
+				));
 			if ($knownOwnerRequired && $ownerId === null)
 			{
 				return $this->failure(
@@ -560,7 +623,8 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 				return $failure;
 			}
-			if (!$preserveForgotten && ($placement['identityKnown'] ?? false) && !$placement['legacy'])
+			if (!$preserveForgotten && !$priorRoomApplied
+				&& ($placement['identityKnown'] ?? false) && !$placement['legacy'])
 			{
 				$advanced = (new SessionRegistry($this->repository))->advanceTerminalPlacementLocked(
 					$state, $placement['editorKey'], $placement['rev'],
@@ -574,13 +638,8 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 					return $this->markIgnored($ledgerId, $advanced->getData()['reason'] ?? 'foreign_scope', $delivery);
 				}
 			}
-			$late = $recovery['legacyAfterShared'] || ($this->source?->departing === true
-				&& $this->repository->hasEditStateInCurrentNamespace((int)$file->getRealObjectId()));
-			$conflict = $late || (bool)$state['CONFLICTED'] || (int)$state['EXPECTED_FILE_ID'] !== (int)$file->getFileId()
-				|| (int)$state['EXPECTED_CONTENT_VERSION'] !== (int)$file->getGlobalContentVersion()
-				|| (string)$state['EXPECTED_ETAG'] !== (string)$file->getEtag();
 			$stateFields = [];
-			$disableJoin = $late || ($this->source?->departing === true && $conflict)
+			$disableJoin = $late || ($departing && $conflict)
 				|| !$this->joinPolicy->isAllowed(
 					$state['HOST_DOC_KEY'],
 					(int)$file->getRealObjectId(),
@@ -592,13 +651,19 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			}
 			if ($conflict || $preserveForgotten)
 			{
+				$copyId = $preserveForgotten ? 0 : (int)$state['CONFLICT_OBJECT_ID'];
+				$authorId = ($preparedCopyAuthor['copyId'] ?? null) === $copyId
+					? $preparedCopyAuthor['authorId']
+					: null
+				;
 				$save = $this->saveConflictCopy(
 					$file,
 					$stagedFile,
 					$ownerId,
-					$preserveForgotten ? 0 : (int)$state['CONFLICT_OBJECT_ID'],
-					$participantFallbackUsed,
+					$copyId,
+					$participantFallbackUsed || $copyEditor !== null,
 					$preserveForgotten || $disableJoin,
+					$this->conflictCopyAuditOptions($state, $placement, $payload, $authorId),
 				);
 				if (!$save->isSuccess())
 				{
@@ -616,24 +681,28 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			}
 			else
 			{
-				$authorId = SharedSessionScope::version($state) === 1
+				$participantId = SharedSessionScope::version($state) === 1
 					? WebhookEventPolicy::resolveSharedVersionAuthorId(
-						$payload, new SessionRegistry($this->repository), $ownerId,
+						$payload, new SessionRegistry($this->repository), 0,
 					)
-					: WebhookEventPolicy::resolveVersionAuthorId($payload, $this->participantUserIds($state), $ownerId)
+					: WebhookEventPolicy::resolveVersionAuthorId($payload, $this->participantUserIds($state), 0)
 				;
-				$writeOptions = $this->versionWriteOptions($state, $policy);
-				$version = $file->addVersion($stagedFile, $authorId, $disableJoin, $writeOptions);
+				$writeOptions = $this->versionWriteOptions($state, $policy, $payload, $participantId);
+				$version = $file->addVersion($stagedFile, $participantId ?: $ownerId, $disableJoin, $writeOptions);
 				if (!$version || (int)$file->getFileId() !== $fileId)
 				{
-					$this->logFailure(
-						$delivery, 'write_version', 'version_write_failed',
-						!$version ? fn(): array => $file->getErrors() : null,
-					);
+					$modelReason = !$version ? SaveFailureDiagnostic::reasonFromErrors($file->getErrors()) : null;
+					$reason = match ($modelReason)
+					{
+						'format_restricted', 'quota_exceeded' => $modelReason,
+						default => 'version_write_failed',
+					};
 
-					return (new Result())->addError(new Error(
-						'Could not apply the saved document version.', 'vibeoffice_saved_write_failed',
-					));
+					return $this->failure(
+						'Could not apply the saved document version.',
+						$reason === 'format_restricted' ? 'format_restricted' : 'vibeoffice_saved_write_failed',
+						$delivery, 'write_version', $reason,
+					);
 				}
 				$resultFile = $file;
 				$versionId = (int)$version->getId();
@@ -642,6 +711,12 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 					'EXPECTED_CONTENT_VERSION' => (int)$file->getGlobalContentVersion(),
 					'EXPECTED_ETAG' => (string)$file->getEtag(),
 				];
+			}
+			if ($priorRoomApplied && array_key_exists('TERMINAL_PROOF', $stateFields))
+			{
+				$stateFields['TERMINAL_PROOF'] = $this->repository->getTerminalProofAfterPriorRoomSave(
+					$state, $stateFields,
+				);
 			}
 			$receiptSource = $source ?? 'legacy';
 			if ($coversDeferredSave
@@ -684,22 +759,31 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				return (new Result())->addErrors($update->getErrors());
 			}
 
-			return $this->markApplied(
+			$applied = $this->markApplied(
 				$ledgerId, $receipt, $delivery, $coversDeferredSave,
-				$preserveForgotten ? DeliveryTable::REASON_FORGOTTEN_COPY : null,
+				match (true)
+				{
+					$preserveForgotten => DeliveryTable::REASON_FORGOTTEN_COPY,
+					$conflict && ($late || $departing || $forgotten) => DeliveryTable::REASON_STALE_SESSION_COPY,
+					default => null,
+				},
 				$appliedAt,
 				(int)$state['ID'],
 			);
+
+			return $priorRoomApplied && $applied->isSuccess()
+				? $applied->setData(['priorRoomApplied' => true] + $applied->getData())
+				: $applied;
 		}, lockObject: true, auditFileChanges: true);
 
 		$trashSave = $result->getData()['trashSave'] ?? null;
 		if ($result->isSuccess() && $trashSave !== null)
 		{
-			return (new Result())->addError(new Error(
-				'The saved document is in the trash.',
-				WebhookProcessor::ERROR_SAVED_FILE_IN_TRASH,
-				$trashSave,
-			));
+			return (new Result())
+				->addError(new Error('The saved document is in the trash.', WebhookProcessor::ERROR_SAVED_FILE_IN_TRASH,
+					$trashSave))
+				->setData(['firstTrashDeferral' => $result->getData()['firstTrashDeferral']])
+			;
 		}
 
 		if ($writingLedger && $result instanceof DatabaseFailureResult)
@@ -829,7 +913,9 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 				}
 				if ((int)$file->getId() !== $originalObjectId)
 				{
-					$notify = $this->notifier->notify($original, $file, $sessions, $originalObjectId);
+					$notify = $this->notifier->notify(
+						$original, $file, (int)$file->getCreatedBy(), $completion['copyReason'], $sessions, $originalObjectId,
+					);
 					if (!$notify->isSuccess())
 					{
 						$this->logFailure(
@@ -1230,20 +1316,33 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		return (new Result())->addErrors($update->getErrors());
 	}
 
-	private function versionWriteOptions(array $state, array $policy): array
+	private function versionWriteOptions(array $state, array $policy, array $payload, int $participantId): array
 	{
-		$options = ['commentAttachedObjects' => false];
-		if (!($policy['identityKnown'] ?? false) || !enum_exists(WriteOperationContext::class))
+		$isShared = SharedSessionScope::version($state) === 1;
+		$session = ($policy['identityKnown'] ?? false) && enum_exists(WriteOperationContext::class)
+			? $this->scopeResolver->findOriginatingEditSession($state, $policy['editorKey'], $policy['rev'])
+			: null
+		;
+		$options = ['commentAttachedObjects' => false, 'editorSessionAudit' => null];
+		if ($participantId > 0 && ($policy['identityKnown'] ?? false))
 		{
-			return $options;
+			$authorId = $isShared
+				? (is_string(WebhookEventPolicy::getSingleAuditSubject($payload)) ? $participantId : null)
+				: ($session !== null ? WebhookEventPolicy::resolveAuditParticipantId($payload, [$participantId]) : null)
+			;
+			if ($authorId !== null)
+			{
+				$options['editorSessionAudit'] = $this->editorSessionAuditData(
+					$state['HOST_DOC_KEY'], $policy['editorKey'], $authorId,
+				);
+			}
 		}
-		$session = $this->scopeResolver->findOriginatingEditSession($state, $policy['editorKey'], $policy['rev']);
 		if ($session === null)
 		{
 			return $options;
 		}
 		$openingUserId = $session->getUserId();
-		if ($openingUserId <= 0 && SharedSessionScope::version($state) === 1)
+		if ($openingUserId <= 0 && $isShared)
 		{
 			$openingUserId = $session->getOwnerId();
 		}
@@ -1252,6 +1351,87 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			WriteOperationContext::OPTION_KEY => WriteOperationContext::EditingSession,
 			WriteOperationContext::OPTION_KEY_EDITING_SESSION_STARTED_AT => $session->getCreateTime()->getTimestamp(),
 			WriteOperationContext::OPTION_KEY_EDITING_SESSION_OWNER_ID => $openingUserId,
+		];
+	}
+
+	private function prepareConflictCopyAuthor(array $state, array $delivery, array $payload): void
+	{
+		$copyId = (int)$state['CONFLICT_OBJECT_ID'];
+		if ($copyId <= 0 || DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock())
+		{
+			return;
+		}
+
+		AuditCaptureService::runFailOpen(function () use ($state, $delivery, $payload, $copyId): Result {
+			if (!ServiceLocator::getInstance()->get(AuditAvailabilityService::class)->canCollect())
+			{
+				return new Result();
+			}
+			$placement = $this->classifyPlacement($delivery, $payload);
+			$options = $this->conflictCopyAuditOptions($state, $placement, $payload);
+			$resolveAuthor = $options['editorSessionAudit']['authorId'] ?? null;
+			$authorId = $resolveAuthor instanceof \Closure ? $resolveAuthor() : null;
+			if ($authorId !== null)
+			{
+				$this->preparedCopyAuthor = [
+					'ledgerId' => (int)$delivery['ID'],
+					'copyId' => $copyId,
+					'payload' => $payload,
+					'authorId' => $authorId,
+				];
+			}
+
+			return new Result();
+		});
+	}
+
+	private function conflictCopyAuditOptions(
+		array $state,
+		array $placement,
+		array $payload,
+		?int $preparedAuthorId = null,
+	): array
+	{
+		$subject = WebhookEventPolicy::getSingleAuditSubject($payload);
+		if (!($placement['identityKnown'] ?? false) || $subject === null)
+		{
+			return ['editorSessionAudit' => null];
+		}
+		$hostDocKey = $state['HOST_DOC_KEY'];
+		$editorKey = $placement['editorKey'];
+		if ($preparedAuthorId !== null)
+		{
+			return ['editorSessionAudit' => $this->editorSessionAuditData($hostDocKey, $editorKey, $preparedAuthorId)];
+		}
+		$rev = $placement['rev'];
+		$resolveAuthor = function () use (
+			$state, $hostDocKey, $editorKey, $rev, $payload, $subject,
+		): ?int {
+			if (SharedSessionScope::version($state) === 1)
+			{
+				return is_string($subject)
+					? (new SessionRegistry($this->repository))->resolveActorForPlacement(
+						$hostDocKey, $subject, $editorKey, $rev,
+					)
+					: null;
+			}
+			if ($this->scopeResolver->findOriginatingEditSession($state, $editorKey, $rev) === null)
+			{
+				return null;
+			}
+
+			return WebhookEventPolicy::resolveAuditParticipantId($payload, $this->participantUserIds($state));
+		};
+
+		return ['editorSessionAudit' => $this->editorSessionAuditData($hostDocKey, $editorKey, $resolveAuthor)];
+	}
+
+	private function editorSessionAuditData(string $hostDocKey, string $editorKey, int|\Closure $authorId): array
+	{
+		return [
+			'editor' => 'vibeoffice',
+			'session' => hash('sha256', serialize([$hostDocKey, $editorKey])),
+			'authorId' => $authorId,
 		];
 	}
 
@@ -1265,14 +1445,20 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		array $stagedFile,
 		int $ownerId,
 		int $copyId,
-		bool $participantFallbackUsed,
+		bool $requireSelectedOwner,
 		bool $disableJoin,
+		array $auditOptions,
 	): Result
 	{
+		$name = ConflictCopyService::getNameForOriginal($file);
+		$extension = $file->getExtension();
+		$originalObjectId = (int)$file->getId();
 		$boundOwnerId = $copyId > 0 ? (int)(File::loadById($copyId)?->getCreatedBy() ?? 0) : 0;
-		if ($boundOwnerId > 0 && (!$participantFallbackUsed || $boundOwnerId === $ownerId))
+		if ($boundOwnerId > 0 && (!$requireSelectedOwner || $boundOwnerId === $ownerId))
 		{
-			$save = $this->copyService->save($file, $stagedFile, $boundOwnerId, $copyId, $disableJoin);
+			$save = $this->copyService->save(
+				$name, $extension, $stagedFile, $boundOwnerId, $copyId, $disableJoin, $originalObjectId, $auditOptions,
+			);
 			if ($save->isSuccess()
 				|| !$save->getErrorCollection()->getErrorByCode(ConflictCopyService::ERROR_STALE_COPY))
 			{
@@ -1280,7 +1466,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 			}
 		}
 
-		return $this->copyService->save($file, $stagedFile, $ownerId, null, $disableJoin);
+		return $this->copyService->save($name, $extension, $stagedFile, $ownerId, null, $disableJoin, $originalObjectId);
 	}
 
 	/**
@@ -1302,6 +1488,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 	{
 		$this->ownerCandidates = [];
 		$this->ownerCandidatesExamined = 0;
+		$userExists = [];
 		foreach ($sessions as $session)
 		{
 			$id = (int)$session->getOwnerId();
@@ -1313,7 +1500,17 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 				continue;
 			}
-			if (!UserTable::getById($id)->fetch())
+			if ($session->isDropPending() && !$session->isDropPendingKeepingSave())
+			{
+				// the revoke of rights took the save away from the session; it is kept only to repeat the revoke
+				$this->recordOwnerCandidate([
+					'source' => 'session_owner', 'candidate_id' => $id, 'rejection' => 'save_revoked',
+				], $session);
+
+				continue;
+			}
+			$userExists[$id] ??= UserTable::getRowById($id, ['select' => ['ID']]) !== null;
+			if (!$userExists[$id])
 			{
 				$this->recordOwnerCandidate([
 					'source' => 'session_owner', 'candidate_id' => $id,
@@ -1345,7 +1542,8 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 
 			return 0;
 		}
-		if (!UserTable::getById($id)->fetch())
+		$userExists[$id] ??= UserTable::getRowById($id, ['select' => ['ID']]) !== null;
+		if (!$userExists[$id])
 		{
 			$this->recordOwnerCandidate([
 				'source' => 'file_created_by', 'candidate_id' => $id,
@@ -1606,7 +1804,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 	{
 		$this->logFailure($delivery, $stage, $reason, details: $details);
 
-		return (new Result())->addError(new Error($message, $code));
+		return (new Result())->addError(new Error($message, $code, ['reasonCode' => $reason]));
 	}
 
 	private function getLedgerExceptionResult(\Throwable $exception): ?DatabaseFailureResult

@@ -10,8 +10,9 @@ use Bitrix\Main\UserTable;
 
 /**
  * Single query-layer source of truth for telling a real (non-virtual) user apart.
- * A real user is a UserTable row with IS_REAL_USER = 'Y' (EXTERNAL_AUTH_ID is not one of
+ * A real user is a UserTable row matching the REAL_USER expression (EXTERNAL_AUTH_ID is empty or not one of
  * UserTable::getExternalUserTypes()); the expression is resolved by main, never duplicated here.
+ * REAL_USER is used instead of IS_REAL_USER because the latter is a CASE that cannot use the b_user index.
  * Member-oriented methods (applyToMemberQuery, memberCondition) require the caller to already
  * constrain the query to ENTITY_TYPE = USER.
  */
@@ -29,7 +30,7 @@ final class RealUserFilter
 
 	public static function applyToUserQuery(Query $query): Query
 	{
-		return $query->where('IS_REAL_USER', 'Y');
+		return $query->where('REAL_USER', 'expr', true);
 	}
 
 	/**
@@ -47,7 +48,7 @@ final class RealUserFilter
 		$rows = UserTable::query()
 			->setSelect(['ID'])
 			->whereIn('ID', $userIds)
-			->where('IS_REAL_USER', 'Y')
+			->where('REAL_USER', 'expr', true)
 			->fetchAll()
 		;
 
@@ -68,7 +69,7 @@ final class RealUserFilter
 	{
 		return UserTable::query()
 			->setSelect(['ID'])
-			->where('IS_REAL_USER', 'Y')
+			->where('REAL_USER', 'expr', true)
 		;
 	}
 }

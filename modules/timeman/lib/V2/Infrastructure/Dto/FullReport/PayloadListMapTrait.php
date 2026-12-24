@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Timeman\V2\Infrastructure\Dto\FullReport;
 
+use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReportTaskUrl;
+
 trait PayloadListMapTrait
 {
 	/**
@@ -28,6 +30,11 @@ trait PayloadListMapTrait
 				}
 
 				$tasks[$index]['TIME'] = $time;
+			}
+
+			if (array_key_exists('URL', $task))
+			{
+				$tasks[$index]['URL'] = FullReportTaskUrl::normalize($task['URL']);
 			}
 		}
 
@@ -60,14 +67,6 @@ trait PayloadListMapTrait
 		}
 
 		return $events;
-	}
-
-	/**
-	 * @return list<array<string, int|string|float|bool|null>>|null
-	 */
-	private static function mapFiles(array $props): ?array
-	{
-		return self::mapPayloadList($props, 'files', 'FILE_ID');
 	}
 
 	/**

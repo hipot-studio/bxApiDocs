@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\BizprocDesigner\Internal\Integration\Pull;
 
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\Enum\BizprocDesignerPullEvent;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\Enum\TemplateNoteAction;
 use Bitrix\Main\Loader;
@@ -22,8 +21,8 @@ use Bitrix\Main\LoaderException;
  * The signal carries three numbers and nothing else: no text and no author. It says that something in the
  * discussions of the template has changed, and the editor asks for what exactly.
  *
- * The module of the live updates is an optional one, and the whole feature is behind a flag: without
- * either of them the signal is silently dropped and the operation that caused it stands.
+ * The module of the live updates is an optional one: without it the signal is silently dropped and
+ * the operation that caused it stands.
  */
 class TemplateNoteWatch
 {
@@ -82,16 +81,9 @@ class TemplateNoteWatch
 		\CPullWatch::AddToStack($tag, $event);
 	}
 
-	/**
-	 * Switching the feature off stops the signals as well, not only the interface: an editor left with an
-	 * open scheme must not keep receiving events of a feature that has been rolled back.
-	 */
 	private function isAvailable(int $templateId): bool
 	{
-		return $templateId > 0
-			&& Feature::instance()->areTemplateNotesAvailable()
-			&& $this->isPullModuleAvailable()
-		;
+		return $templateId > 0 && $this->isPullModuleAvailable();
 	}
 
 	/**

@@ -7,6 +7,8 @@ use Bitrix\StaffTrack\Dictionary\OfficePresence;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Internal\Entity\StayEvent;
 use Bitrix\StaffTrack\Internal\Geo\Distance;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\UserService;
+use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
 use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficePresenceRepository;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
@@ -88,6 +90,8 @@ class PresenceService
 
 		$lastPointDate = null;
 		$inZoneDate = null;
+		$autoStartEnterMoments = [];
+		$autoStartLeaveMoments = [];
 
 		foreach ($locatedPoints as $point)
 		{
@@ -98,21 +102,41 @@ class PresenceService
 				$lastPointDate = $moment;
 			}
 
-			// the end of a stay never confirms an office, wherever it was earned, so its distance is
-			// not measured at all
 			if ($point->description === StayEvent::LEAVE->value)
+			{
+				if ($point->officeId === $office['id'])
+				{
+					$autoStartLeaveMoments[] = $moment;
+				}
+
+				continue;
+			}
+
+			if (
+				($point->officeId !== null && $point->officeId !== $office['id'])
+				|| !self::isInsideZone($point, $office)
+			)
 			{
 				continue;
 			}
 
-			if (!self::isInsideZone($point, $office))
+			if ($point->officeId !== null && $point->description === StayEvent::ENTER->value)
 			{
-				continue;
+				$autoStartEnterMoments[$moment] = true;
 			}
 
 			if ($inZoneDate === null || $moment > $inZoneDate)
 			{
 				$inZoneDate = $moment;
+			}
+		}
+
+		// The server stores an auto-start ENTER one second before its LEAVE.
+		foreach ($autoStartLeaveMoments as $leaveMoment)
+		{
+			if (isset($autoStartEnterMoments[$leaveMoment - 1]) && ($inZoneDate === null || $leaveMoment > $inZoneDate))
+			{
+				$inZoneDate = $leaveMoment;
 			}
 		}
 
@@ -184,6 +208,45 @@ class PresenceService
 		return $this->officeEmployeeRepository->getOfficeZoneByUserId($userId) !== null;
 	}
 
+	public function isWebSignalAllowed(int $userId): bool
+	{
+		return $this->isWebPresenceFlagEnabled()
+			&& $this->isGeoFeaturesAvailableByRegion()
+			&& $this->isIntranetUser($userId)
+			&& $this->isSignalAllowed($userId)
+		;
+	}
+
+	public function isWebPresenceEnabled(): bool
+	{
+		return $this->isWebPresenceFlagEnabled();
+	}
+
+	public function isWorkDayRunning(int $userId): bool
+	{
+		return WorkDayService::isWorkDayRunning($userId);
+	}
+
+	public function findWorkDayStart(int $userId): ?int
+	{
+		return WorkDayService::findCurrentRecordStart($userId);
+	}
+
+	/**
+	 * @return array{
+	 *     id: int,
+	 *     latitude: float,
+	 *     longitude: float,
+	 *     geoRadius: int,
+	 *     address: string,
+	 *     networks: list<string>,
+	 * }|null
+	 */
+	public function getOfficeZone(int $userId): ?array
+	{
+		return $this->officeEmployeeRepository->getOfficeZoneByUserId($userId);
+	}
+
 	/**
 	 * Silence is answered first and as one case: a person with no row at all and a person whose last
 	 * point is a day old are equally unknown, and neither is called absent - being absent is something
@@ -240,6 +303,21 @@ class PresenceService
 		return Feature::isGeoEncryptionAvailable();
 	}
 
+	protected function isWebPresenceFlagEnabled(): bool
+	{
+		return Feature::isWebPresenceFlagEnabled();
+	}
+
+	protected function isGeoFeaturesAvailableByRegion(): bool
+	{
+		return Feature::isGeoFeaturesAvailableByRegion();
+	}
+
+	protected function isIntranetUser(int $userId): bool
+	{
+		return UserService::isIntranetUser($userId);
+	}
+
 	/**
 	 * The points that say where their author was. Coordinates carry a default of zero and the parsing of
 	 * a DTO lets a property equal to its default through, so a point with no location of its own passes
@@ -253,7 +331,9 @@ class PresenceService
 	{
 		return array_filter(
 			$points,
-			static fn (CheckInDto $point): bool => $point->latitude !== 0.0 || $point->longitude !== 0.0,
+			static fn (CheckInDto $point): bool => !$point->divergent
+				&& ($point->latitude !== 0.0 || $point->longitude !== 0.0)
+			,
 		);
 	}
 

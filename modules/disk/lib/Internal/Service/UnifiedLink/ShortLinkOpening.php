@@ -45,7 +45,6 @@ final class ShortLinkOpening
 	];
 	/** The path where the request has no named route of the short entry, as a command line or an agent. */
 	private const FALLBACK_PATH_PREFIX = '/docs/pub/s/';
-	private bool $historicalConfirmationCompleted = false;
 
 	private function __construct(
 		private readonly ExternalLink $externalLink,
@@ -58,16 +57,6 @@ final class ShortLinkOpening
 	public static function isValidCode(string $code): bool
 	{
 		return preg_match(self::CODE_PATTERN, $code) === 1;
-	}
-
-	public function markHistoricalConfirmationCompleted(): void
-	{
-		$this->historicalConfirmationCompleted = true;
-	}
-
-	public function hasCompletedHistoricalConfirmation(): bool
-	{
-		return $this->historicalConfirmationCompleted;
 	}
 
 	/**

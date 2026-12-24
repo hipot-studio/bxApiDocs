@@ -13,7 +13,6 @@ use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookEventPolicy;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor;
-use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookScopeResolver;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\TypeFile;
@@ -63,6 +62,11 @@ final class SaveRecovery
 		bool $allowRetiredKeyWithoutCopy = true,
 	): ?Result
 	{
+		$deadline = min($deadline, $openingDeadline ?? $deadline);
+		if ($deadline <= hrtime(true) / 1e9)
+		{
+			return $this->waitForRetry();
+		}
 		if (!$session->isEdit() || $session->isVersion() || !$client->isTrustedTransport()
 			|| DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock()
 			|| !DeliveryTable::getEntity()->hasField('SAVE_RECOVERY_PERMIT'))
@@ -77,6 +81,10 @@ final class SaveRecovery
 				$session, $key, $client, $deadline, $validateAccess, $platformAlreadyRetired, $openingDeadline,
 				$allowRetiredKeyWithoutCopy,
 			);
+		}
+		catch (OpeningBudgetExpired)
+		{
+			return $this->waitForRetry();
 		}
 		catch (\Throwable $exception)
 		{
@@ -97,6 +105,7 @@ final class SaveRecovery
 		bool $allowRetiredKeyWithoutCopy,
 	): ?Result
 	{
+		$budget = OpeningBudget::until($deadline);
 		$pool = Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
 		try
@@ -115,6 +124,7 @@ final class SaveRecovery
 			return $this->blocked('state_unknown', $key);
 		}
 
+		$budget->requireTime();
 		$access = $validateAccess();
 		if (!$access->isSuccess())
 		{
@@ -122,6 +132,7 @@ final class SaveRecovery
 
 			return $access;
 		}
+		$budget->requireTime();
 		$record = SaveRecoveryReference::readCopyRecord($state);
 		if ($platformAlreadyRetired && !$allowRetiredKeyWithoutCopy && $record === null)
 		{
@@ -142,6 +153,7 @@ final class SaveRecovery
 		}
 
 		$response = $client->getSaveRecovery($key, $deadline);
+		$budget->requireTime();
 		if (!$response->isSuccess())
 		{
 			if ($this->isPermanentPlatformRefusal($response))
@@ -159,6 +171,7 @@ final class SaveRecovery
 		}
 		$reference = SaveRecoveryReference::fromArray($data['recovery'] ?? null);
 		$reason = $data['refusal_reason'] ?? null;
+		$lastEditor = is_string($data['last_editor'] ?? null) ? $data['last_editor'] : null;
 		if ($record !== null && $reference !== null
 			&& SaveRecoveryReference::fromArray($record['receipt'])?->toArray() === $reference->toArray())
 		{
@@ -180,16 +193,18 @@ final class SaveRecovery
 			);
 		}
 
-		$prepared = $this->repository->withLockedDocument(
-			$key,
+		$prepared = $this->prepareWithinBudget(
+			$key, $budget,
 			function (array $locked, ?File $file) use (
-				$state, $reference, $reason, $validateAccess, $canSchedule, $canCopy, $client, $openingDeadline,
+				$state, $session, $reference, $reason, $lastEditor, $validateAccess, $canSchedule, $canCopy, $client,
+				$openingDeadline, $budget,
 			): Result {
 				if (!$this->matchesCopyScope($state, $locked, $file, $reference)
 					|| SaveRecoveryReference::readCopyRecord($locked) !== null)
 				{
 					return (new Result())->setData(['retain' => 'reference_mismatch']);
 				}
+				$budget->requireTime();
 				$access = $validateAccess();
 				if (!$access->isSuccess())
 				{
@@ -211,24 +226,53 @@ final class SaveRecovery
 				$refusedAgain = $previous !== null && $previous->deliveryId === $reference->deliveryId
 					&& $previous->snapshotSeq === $reference->snapshotSeq && $previous->placement() === $reference->placement()
 					&& $previous->verdictId !== $reference->verdictId;
-				$refusedForcesaveIds = $this->repository->findRefusedForcesaveDebts($locked, $reference, $reason);
+				$finalSave = $delivery['SOURCE'] === 'save';
+				$refusedForcesaveIds = $this->repository->findRefusedForcesaveDebts($locked, $reference, $reason, $finalSave, $budget);
+				if ($refusedForcesaveIds === null && ($this->repository->findTerminalDebt(
+					$locked, $reference->deliveryId, $reference->placement(), budget: $budget,
+				)['kind'] ?? null) === 'open_pending')
+				{
+					if (!$finalSave || !$canCopy)
+					{
+						return (new Result())->setData(['waitForOpen' => true]);
+					}
+					$released = (new SessionRegistry($this->repository))->refuseUnsentOpensForCopy($locked, $session, $budget);
+					if (!$released->isSuccess())
+					{
+						return $released;
+					}
+					$refusedForcesaveIds = $this->repository->findRefusedForcesaveDebts($locked, $reference, $reason, true, $budget);
+					if ($refusedForcesaveIds === null && ($this->repository->findTerminalDebt(
+						$locked, $reference->deliveryId, $reference->placement(), budget: $budget,
+					)['kind'] ?? null) === 'open_pending')
+					{
+						return (new Result())->setData(['waitForOpen' => true]);
+					}
+				}
 				if ($refusedForcesaveIds === null || ($refusedForcesaveIds !== []
-					&& (!$canCopy || !$client instanceof RetainedRetirementClientInterface || $delivery['SOURCE'] !== 'save')))
+					&& (!$canCopy || !$client instanceof RetainedRetirementClientInterface || !$finalSave)))
 				{
 					return (new Result())->setData(['retain' => 'terminal_debt']);
 				}
-				if (!$this->findOwner($locked, $file, $reference))
+				$copyNeeded = !$canSchedule || $refusedAgain || $refusedForcesaveIds !== [];
+				$owner = $this->findOwner($locked, $file, $reference, $copyNeeded && $canCopy ? $lastEditor : null);
+				if ($owner === null && !$copyNeeded && $canCopy && $lastEditor !== null)
+				{
+					$owner = $this->findOwner($locked, $file, $reference, $lastEditor);
+					$copyNeeded = true;
+				}
+				if ($owner === null)
 				{
 					return (new Result())->setData(['retain' => 'owner_missing']);
 				}
-				if (!$canSchedule || $refusedAgain || $refusedForcesaveIds !== [])
+				if ($copyNeeded)
 				{
 					if (!$canCopy)
 					{
 						return (new Result())->setData(['retain' => 'copy_unavailable']);
 					}
 
-					return $this->prepareCopy($delivery, $refusedForcesaveIds, $openingDeadline);
+					return $this->prepareCopy($delivery, $openingDeadline);
 				}
 				$permit = $this->buildPermit($locked, $reference, $reason);
 				if ($existing !== null)
@@ -239,12 +283,15 @@ final class SaveRecovery
 
 				return DeliveryTable::update((int)$delivery['ID'], ['SAVE_RECOVERY_PERMIT' => Json::encode($permit)]);
 			},
-			lockObject: true,
-			deadline: $deadline,
 		);
+		$budget->requireTime();
 		if (!$prepared->isSuccess())
 		{
 			return $this->blocked('prepare_failed', $key, $reference->deliveryId, $prepared);
+		}
+		if (($prepared->getData()['waitForOpen'] ?? false) === true)
+		{
+			return $this->waitForRetry();
 		}
 		if (isset($prepared->getData()['retain']))
 		{
@@ -258,16 +305,16 @@ final class SaveRecovery
 		{
 			return $access;
 		}
+		$budget->requireTime();
 		if (isset($prepared->getData()['copyUntilMs']))
 		{
 			$until = $prepared->getData()['copyUntilMs'];
-			$debts = $prepared->getData()['refusedForcesaveIds'];
 			Application::getInstance()->addBackgroundJob(new SaveRecoveryCopyJob(
 				$key,
-				function () use ($state, $key, $reference, $reason, $client, $validateAccess, $until, $debts): ?Result {
-					$remaining = $until / 1000 - microtime(true);
+				function () use ($state, $key, $reference, $reason, $lastEditor, $client, $validateAccess, $until): ?Result {
+					$copyDeadline = hrtime(true) / 1e9 + ($until / 1000 - microtime(true));
 					$current = $this->repository->getByKey($key);
-					if ($remaining <= 0 || !$current || !$this->repository->isInCurrentNamespace($current)
+					if ($copyDeadline <= hrtime(true) / 1e9 || !$current || !$this->repository->isInCurrentNamespace($current)
 						|| $this->stateIdentity($state) !== $this->stateIdentity($current)
 						|| (int)$current['EDIT_FENCE_STATE'] === 2 || SaveRecoveryReference::readCopyRecord($current) !== null)
 					{
@@ -275,7 +322,7 @@ final class SaveRecovery
 					}
 
 					return $this->copyRetainedSave(
-						$state, $reference, $reason, $client, hrtime(true) / 1e9 + $remaining, $validateAccess, $debts,
+						$state, $reference, $reason, $client, $copyDeadline, $validateAccess, $until, $lastEditor,
 					);
 				},
 			));
@@ -300,10 +347,27 @@ final class SaveRecovery
 			: $this->blocked('replay_schedule_failed', $key, $reference->deliveryId);
 	}
 
-	/** The first attempt starts the copy window; opening again cannot extend it. The delivery is locked. */
-	private function prepareCopy(array $delivery, array $refusedForcesaveIds, ?float $openingDeadline): Result
+	private function prepareWithinBudget(string $key, OpeningBudget $budget, \Closure $prepare): Result
 	{
-		$raw = $delivery['SAVE_RECOVERY_PERMIT'] ?? '';
+		return $this->repository->withLockedDocument(
+			$key,
+			static function (array $state, ?File $file) use ($budget, $prepare): Result {
+				$budget->requireTime();
+				$result = $prepare($state, $file);
+				// Expiry rolls back any provisional refusals and copy permit together.
+				$budget->requireTime();
+
+				return $result;
+			},
+			lockObject: true,
+			deadline: $budget->deadlineForOpen(),
+		);
+	}
+
+	/** An opening may renew an expired copy window. The delivery is locked. */
+	private function prepareCopy(array $delivery, ?float $openingDeadline): Result
+	{
+		$raw = DeliveryTable::readRedeliveryId($delivery) === null ? ($delivery['SAVE_RECOVERY_PERMIT'] ?? '') : '';
 		$permit = $raw === '' ? [] : json_decode($raw, true);
 		$nowMs = (int)floor(microtime(true) * 1000);
 		if (!is_array($permit) || ($raw !== '' && self::readPermit($delivery) === null
@@ -317,7 +381,11 @@ final class SaveRecovery
 		$until = $permit['copyUntilMs'] ?? null;
 		$availableMs = $openingDeadline === null ? self::COPY_WINDOW_MS
 			: max(0, (int)(($openingDeadline - hrtime(true) / 1e9) * 1000) - self::REOPEN_RESERVE_MS);
-		if ($until === null || $until > $nowMs + $availableMs)
+		if ($availableMs <= 0)
+		{
+			return (new Result())->setData(['waitForOpen' => true]);
+		}
+		if ($until === null || $until <= $nowMs)
 		{
 			$until = $nowMs + min(self::COPY_WINDOW_MS, $availableMs);
 			$permit['copyUntilMs'] = $until;
@@ -328,17 +396,15 @@ final class SaveRecovery
 			}
 		}
 
-		return (new Result())->setData($until <= $nowMs
-			? ['retain' => 'copy_stage_deadline']
-			: ['copyUntilMs' => $until, 'refusedForcesaveIds' => $refusedForcesaveIds]);
+		return (new Result())->setData(['copyUntilMs' => $until]);
 	}
 
-	private function copyWindowIsOpen(array $delivery): bool
+	private function copyWindowIsOpen(array $delivery, int $expectedUntil): bool
 	{
 		$until = json_decode($delivery['SAVE_RECOVERY_PERMIT'] ?? '', true)['copyUntilMs'] ?? null;
 		$now = (int)floor(microtime(true) * 1000);
 
-		return is_int($until) && $until > $now && $until <= $now + self::COPY_WINDOW_MS;
+		return $until === $expectedUntil && $until > $now && $until <= $now + self::COPY_WINDOW_MS;
 	}
 
 	private function copyRetainedSave(
@@ -348,7 +414,8 @@ final class SaveRecovery
 		SaveRecoveryClientInterface $client,
 		float $deadline,
 		callable $validateAccess,
-		array $refusedForcesaveIds,
+		int $copyUntilMs,
+		?string $lastEditor,
 	): ?Result
 	{
 		$key = $state['HOST_DOC_KEY'];
@@ -357,15 +424,37 @@ final class SaveRecovery
 		{
 			return $this->blocked('file_missing', $key, $reference->deliveryId);
 		}
+		$authorizeRetirement = function (array $locked, File $file) use (
+			$state, $reference, $reason, $copyUntilMs, $validateAccess,
+		): Result {
+			$access = $validateAccess($locked, $file);
+			if (!$access->isSuccess())
+			{
+				return $access;
+			}
+			if (!$this->matchesCopyScope($state, $locked, $file, $reference)
+				|| !($delivery = $this->findRefusedDelivery($locked, $reference, $reason)))
+			{
+				return $this->mismatch();
+			}
+
+			return $this->copyWindowIsOpen($delivery, $copyUntilMs) ? $access : $this->copyStageFailure('copy_stage_deadline');
+		};
 		$response = $client->getSaveRecoveryCopy($key, $reference->toArray(), $deadline);
 		if (!$response->isSuccess())
 		{
+			if ($this->isTemporaryCopyFailure($response))
+			{
+				$this->log('save_recovery_blocked', 'copy_offer_failed', $key, $reference->deliveryId, $response);
+
+				return $this->waitForRetry();
+			}
 			$code = ($response->getErrors()[0] ?? null)?->getCode();
-			if ($this->isPermanentPlatformRefusal($response)
-				|| in_array($code, ['vibeoffice_open_deadline', 'vibeoffice_save_recovery_invalid'], true))
+			if ($this->isPermanentPlatformRefusal($response) || $code === 'vibeoffice_save_recovery_invalid')
 			{
 				return $this->retireRetainedSave(
 					$state, $client, $deadline, $validateAccess, 'copy_offer_failed', $reference->deliveryId,
+					authorizeRequest: $authorizeRetirement,
 				);
 			}
 
@@ -373,19 +462,31 @@ final class SaveRecovery
 		}
 		try
 		{
-			$staged = $this->stageRetainedSave($response->getData(), $original, $deadline);
+			$staging = $this->stageRetainedSave($response->getData(), $original->getName(), $deadline);
 		}
 		catch (\Throwable $exception)
 		{
 			$this->log('save_recovery_blocked', 'copy_stage_failed', $key, $reference->deliveryId, exception: $exception);
-			$staged = null;
+			$staging = $this->copyStageFailure();
 		}
-		if ($staged === null)
+		if (!$staging->isSuccess())
 		{
+			if ($this->isTemporaryCopyFailure($staging))
+			{
+				$stage = $staging->getErrors()[0]->getCode() === 'copy_stage_deadline'
+					? 'copy_stage_deadline' : 'copy_stage_failed';
+				$this->log('save_recovery_blocked', $stage, $key, $reference->deliveryId, $staging);
+
+				return $this->waitForRetry();
+			}
+
 			return $this->retireRetainedSave(
 				$state, $client, $deadline, $validateAccess, 'copy_stage_failed', $reference->deliveryId,
+				authorizeRequest: $authorizeRetirement,
 			);
 		}
+		$staged = $staging->getData();
+		$canRetireCoveredForcesaves = $client instanceof RetainedRetirementClientInterface;
 
 		$stored = null;
 		$writingCopy = false;
@@ -395,13 +496,22 @@ final class SaveRecovery
 			$stored = $this->repository->withLockedDocument(
 				$key,
 				function (array $locked, ?File $file) use (
-					$state, $reference, $reason, $staged, $validateAccess, $refusedForcesaveIds, &$writingCopy, &$writeResult,
+					$state, $reference, $reason, $lastEditor, $staged, $validateAccess, $copyUntilMs, $canRetireCoveredForcesaves,
+					&$writingCopy, &$writeResult,
 				): Result {
 					if (!$this->matchesCopyScope($state, $locked, $file, $reference)
-						|| !($delivery = $this->findRefusedDelivery($locked, $reference, $reason))
-						|| !$this->copyWindowIsOpen($delivery)
-						|| ($refusedForcesaveIds !== [] && $delivery['SOURCE'] !== 'save')
-						|| $this->repository->findRefusedForcesaveDebts($locked, $reference, $reason) !== $refusedForcesaveIds)
+						|| !($delivery = $this->findRefusedDelivery($locked, $reference, $reason)))
+					{
+						return $this->mismatch();
+					}
+					if (!$this->copyWindowIsOpen($delivery, $copyUntilMs))
+					{
+						return $this->copyStageFailure('copy_stage_deadline');
+					}
+					$finalSave = $delivery['SOURCE'] === 'save';
+					$refusedForcesaveIds = $this->repository->findRefusedForcesaveDebts($locked, $reference, $reason, $finalSave);
+					if ($refusedForcesaveIds === null
+						|| ($refusedForcesaveIds !== [] && (!$finalSave || !$canRetireCoveredForcesaves)))
 					{
 						return $this->mismatch();
 					}
@@ -416,7 +526,7 @@ final class SaveRecovery
 						return SaveRecoveryReference::fromArray($record['receipt'])?->toArray() === $reference->toArray()
 							? (new Result())->setData($record) : $this->mismatch();
 					}
-					$owner = $this->findOwner($locked, $file, $reference);
+					$owner = $this->findOwner($locked, $file, $reference, $lastEditor);
 					if (!$owner)
 					{
 						return (new Result())->addError(new Error(
@@ -427,7 +537,7 @@ final class SaveRecovery
 					$writingCopy = true;
 
 					return $writeResult = $this->repository->storeSaveRecoveryCopy(
-						$locked, $file, $reference, $staged, $owner, $refusedForcesaveIds,
+						$locked, $file, $reference, $staged, $owner, $refusedForcesaveIds, CopyReason::fromRefusal($reason),
 					);
 				},
 				lockObject: true,
@@ -466,11 +576,23 @@ final class SaveRecovery
 			{
 				return $this->blocked('access_changed', $key, $reference->deliveryId, $stored);
 			}
-			$stage = ($stored->getErrors()[0] ?? null)?->getCode() === 'owner_missing'
-				? 'owner_missing' : 'copy_store_failed';
+			if ($this->isTemporaryCopyFailure($stored))
+			{
+				$stage = $stored->getErrors()[0]->getCode() === 'copy_stage_deadline' ? 'copy_stage_deadline' : 'copy_store_failed';
+				$this->log('save_recovery_blocked', $stage, $key, $reference->deliveryId, $stored);
+
+				return $this->waitForRetry();
+			}
+			$stage = match (($stored->getErrors()[0] ?? null)?->getCode())
+			{
+				ConflictCopyService::ERROR_QUOTA => 'copy_quota',
+				'owner_missing' => 'owner_missing',
+				default => 'copy_store_failed',
+			};
 
 			return $this->retireRetainedSave(
 				$state, $client, $deadline, $validateAccess, $stage, $reference->deliveryId,
+				authorizeRequest: $authorizeRetirement,
 			);
 		}
 		if ($writingCopy)
@@ -562,6 +684,7 @@ final class SaveRecovery
 		?int $deliveryId = null,
 		?array $copyRecord = null,
 		bool $preserveCopy = false,
+		?callable $authorizeRequest = null,
 	): ?Result
 	{
 		$key = $state['HOST_DOC_KEY'];
@@ -572,12 +695,14 @@ final class SaveRecovery
 			return $this->blocked($stage, $key, $deliveryId);
 		}
 
-		$validated = $this->repository->checkRetainedSaveRetirement($state, $deadline, $validateAccess, $copyRecord);
+		$validated = $this->repository->checkRetainedSaveRetirement(
+			$state, $deadline, $authorizeRequest ?? $validateAccess, $copyRecord,
+		);
 		if (!$validated->isSuccess())
 		{
 			return $this->blocked('retirement_scope_changed', $key, $deliveryId, $validated) ?? $this->waitForRetry();
 		}
-		if ($validated->getData()['retired'])
+		if ($validated->getData()['retired'] || $deadline <= hrtime(true) / 1e9)
 		{
 			return $this->waitForRetry();
 		}
@@ -614,17 +739,21 @@ final class SaveRecovery
 		return $this->waitForRetry();
 	}
 
-	private function stageRetainedSave(array $offer, File $original, float $deadline): ?array
+	private function stageRetainedSave(array $offer, string $name, float $deadline): Result
 	{
+		if ($deadline <= hrtime(true) / 1e9)
+		{
+			return $this->copyStageFailure('copy_stage_deadline');
+		}
 		$url = $offer['file_url'] ?? null;
 		$size = $offer['size_bytes'] ?? null;
 		$configuration = ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration');
 		$source = PlatformSource::current($configuration->getServer(), (string)$configuration->getWebhookSecret());
 		if (!is_string($url) || parse_url($url, PHP_URL_SCHEME) !== 'https' || !$source->allowsFileUrl($url)
 			|| parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null
-			|| !is_int($size) || $size <= 0 || $deadline <= hrtime(true) / 1e9)
+			|| !is_int($size) || $size <= 0)
 		{
-			return null;
+			return $this->copyStageFailure();
 		}
 		$downloader = $this->downloader ?? new SavedFileDownloader(static function (): HttpClient {
 			$http = new Clients\SavedDownloadHttpClient();
@@ -635,7 +764,12 @@ final class SaveRecovery
 		$download = $downloader->download($url, $size, $deadline);
 		if (!$download->isSuccess())
 		{
-			return null;
+			$diagnostic = SavedFileDownloader::failureDiagnostic($download);
+
+			return $this->copyStageFailure(data: [
+				'downloadFailure' => $diagnostic['download_failure'] ?? null,
+				'observedHttpStatus' => $diagnostic['observed_http_status'] ?? null,
+			]);
 		}
 		$tmp = $download->getData()['file'];
 		try
@@ -643,30 +777,35 @@ final class SaveRecovery
 			$file = \CFile::MakeFileArray($tmp);
 			if (!is_array($file) || (int)$file['size'] !== $size)
 			{
-				return null;
+				return $this->copyStageFailure();
 			}
 			$file['MODULE_ID'] = Driver::INTERNAL_MODULE_ID;
-			$name = $original->getName();
 			$file['name'] = strlen($name) <= 255 ? $name : $file['name'];
 			$file['type'] = TypeFile::normalizeMimeType($file['type'], $name);
 			$fileId = (int)\CFile::SaveFile($file, Driver::INTERNAL_MODULE_ID, true, true);
 			$staged = $fileId > 0 ? \CFile::GetFileArray($fileId) : false;
 			$hash = $staged && hrtime(true) / 1e9 < $deadline ? (new SavedSnapshotHasher())->hash($fileId) : null;
-			if (!$hash?->isSuccess())
+			$expired = $deadline <= hrtime(true) / 1e9;
+			if (!$hash?->isSuccess() || $expired)
 			{
 				if ($fileId > 0)
 				{
 					\CFile::Delete($fileId);
 				}
-				return null;
+				return $this->copyStageFailure($expired ? 'copy_stage_deadline' : 'copy_stage_failed');
 			}
 
-			return ['file' => $staged, 'sha256' => $hash->getData()['sha256']];
+			return (new Result())->setData(['file' => $staged, 'sha256' => $hash->getData()['sha256']]);
 		}
 		finally
 		{
 			unlink($tmp);
 		}
+	}
+
+	private function copyStageFailure(string $code = 'copy_stage_failed', array $data = []): Result
+	{
+		return (new Result())->addError(new Error('Could not stage the retained save.', $code, $data));
 	}
 
 	private function matchesCopyScope(
@@ -685,11 +824,11 @@ final class SaveRecovery
 			&& $this->repository->matchesTerminalPlacement($locked, $reference->placement());
 	}
 
-	private function findOwner(array $state, File $file, SaveRecoveryReference $reference): ?int
+	private function findOwner(array $state, File $file, SaveRecoveryReference $reference, ?string $lastEditor): ?int
 	{
-		return (new WebhookScopeResolver($this->repository))
-			->findReadableOriginatingOwner($state, $file, $reference->editorKey, $reference->rev)
-		;
+		return (new CopyOwner($this->repository))->resolve(
+			$state, $file, $lastEditor, $reference->editorKey, $reference->rev,
+		);
 	}
 
 	private function findRefusedDelivery(array $state, SaveRecoveryReference $reference, string $reason): ?array
@@ -882,6 +1021,23 @@ final class SaveRecovery
 			|| ($status === 410 && ($data['platformCode'] ?? null) === 'document_key_retired');
 	}
 
+	private function isTemporaryCopyFailure(Result $answer): bool
+	{
+		$error = $answer->getErrors()[0] ?? null;
+		$code = $error?->getCode();
+		$data = $error?->getCustomData();
+		$status = $data['observedHttpStatus'] ?? $data['httpStatus'] ?? $code;
+		$downloadFailure = $data['downloadFailure'] ?? null;
+
+		// The gateway can send HTTP 200 and then lose the connection before all bytes arrive.
+		return ($status === 200 && $downloadFailure === SavedFileDownloader::FAILURE_CONTENT_LENGTH)
+			|| in_array($downloadFailure, [SavedFileDownloader::FAILURE_TRANSPORT, SavedFileDownloader::FAILURE_DEADLINE], true)
+			|| (is_int($status) && $status >= 500 && $status <= 599)
+			|| in_array($code, [
+				'vibeoffice_transport_unknown', 'vibeoffice_open_deadline', 'vibeoffice_lock_timeout', 'copy_stage_deadline',
+			], true);
+	}
+
 	private function isAccessFailure(Result $answer): bool
 	{
 		return in_array(($answer->getErrors()[0] ?? null)?->getCode(), [
@@ -916,17 +1072,14 @@ final class SaveRecovery
 		{
 			$data = ($answer?->getErrors()[0] ?? null)?->getCustomData();
 			$data = is_array($data) ? $data : [];
-			$level = match ($code)
-			{
-				'save_recovery_blocked' => 'warning',
-				default => 'info',
-			};
+			$level = $code === 'save_recovery_blocked' || ($code === 'save_recovery_retired' && $stage !== 'copy_preserved')
+				? 'warning' : 'info';
 			($this->logger ?? LoggerProvider::get('disk.vibeoffice.state'))->log($level, 'vibeoffice state', [
 				'operation' => 'save_recovery',
 				'code' => $code,
 				'stage' => $stage,
 				'delivery_id' => $deliveryId,
-				'httpStatus' => $data['httpStatus'] ?? null,
+				'httpStatus' => $data['httpStatus'] ?? $data['observedHttpStatus'] ?? null,
 				'platformCode' => $data['platformCode'] ?? null,
 				'exception_class' => $exception === null ? null : $exception::class,
 				'document_correlation_id' => DiagnosticContext::documentCorrelationId($key),

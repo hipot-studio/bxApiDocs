@@ -694,14 +694,17 @@ class CVoxImplantUser
 		//rest apps and their lines are available unconditionally
 		$restApps = VI\Rest\Helper::getExternalCallHandlers();
 		$externalNumbers = array();
-		$externalNumbersCursor = VI\Model\ExternalLineTable::getList(array(
-			'filter' => array(
-				'=REST_APP_ID' => array_keys($restApps)
-			)
-		));
-		foreach ($externalNumbersCursor->getIterator() as $row)
+		if (!empty($restApps))
 		{
-			$externalNumbers[$row['REST_APP_ID']][] = $row;
+			$externalNumbersCursor = VI\Model\ExternalLineTable::getList(array(
+				'filter' => array(
+					'=REST_APP_ID' => array_keys($restApps)
+				)
+			));
+			foreach ($externalNumbersCursor->getIterator() as $row)
+			{
+				$externalNumbers[$row['REST_APP_ID']][] = $row;
+			}
 		}
 		foreach ($restApps as $restAppId => $restAppName)
 		{

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Document\Vibeoffice;
 
-use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionContext;
@@ -19,7 +18,6 @@ use Bitrix\Disk\Internals\FileTable;
 use Bitrix\Disk\Internals\VersionTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
@@ -73,6 +71,7 @@ final class DocumentSessionManager extends SessionManager
 
 	/** Sub-key carrying the map openToken => {@see OpenAttemptState} of attempts reserved with a state. */
 	public const CONTEXT_VO_OPEN_ATTEMPTS_KEY = 'openAttempts';
+	public const CONTEXT_VO_REPLACEMENT_REFUSAL_KEY = 'replacementRefusal';
 
 	/** Sub-key carrying the token of the latest attempt reserved with a state. */
 	public const CONTEXT_VO_LAST_OPEN_TOKEN_KEY = 'lastOpenToken';
@@ -122,6 +121,30 @@ final class DocumentSessionManager extends SessionManager
 		$this->shortLinkAllowedMode = $allowedMode;
 
 		return $this;
+	}
+
+	/** Called inside the view admission transaction with its verified source fingerprint. */
+	public function createViewCarrier(string $keyKind, string $entry, ?string $successorHash = null): ?DocumentSession
+	{
+		if ($this->sessionType !== DocumentSession::TYPE_VIEW || !$this->sessionContext || !$this->file)
+		{
+			return null;
+		}
+		$this->prepareExternalHash();
+		$context = Json::decode($this->sessionContext->toJson());
+		$context[self::CONTEXT_VO_KEY] = ['viewKey' => $keyKind, 'viewEntry' => $entry];
+		$fields = $this->buildFields() + [
+			'OWNER_ID' => $this->userId, 'CONTEXT' => Json::encode($context),
+			'EXTERNAL_LINK_ID' => $this->sessionContext->getExternalLinkId(),
+		];
+
+		if ($successorHash !== null)
+		{
+			$fields['EXTERNAL_HASH'] = $successorHash;
+		}
+		return DocumentSession::add(
+			$fields, $this->errorCollection, $this->file->getRealObject()->getUploadCleanupMarkerPresenceHint(),
+		);
 	}
 
 	public function getShortLinkOpening(): ?ShortLinkOpening
@@ -240,7 +263,13 @@ final class DocumentSessionManager extends SessionManager
 	}
 
 	/** The caller must enter before taking the legacy session lock. */
-	public function admitSharedEdit(OpeningBudget $budget, ?string $pullRetryMark = null): Result
+	public function admitSharedEdit(
+		OpeningBudget $budget,
+		?string $successorHash = null,
+		bool $forOpenOperation = false,
+		bool $replaceUnusableSuccessor = false,
+		?Open\RecoverySuccessor $recovery = null,
+	): Result
 	{
 		$verified = $this->verifySharedEditAccess();
 		if (!$verified->isSuccess())
@@ -249,59 +278,11 @@ final class DocumentSessionManager extends SessionManager
 		}
 		$checker = new SharedEditingAccess();
 		$access = $verified->getData();
-		$retry = $pullRetryMark === null ? null : (new PullRetryMark())->restoreAdmission(
-			$pullRetryMark, $this->sessionContext->getObjectId(), (int)CurrentUser::get()->getId(),
-		);
-		if ($retry !== null)
-		{
-			if ($retry['expired'])
-			{
-				return (new Result())->addError(new Error('Automatic editing retry expired.', PullRetryMark::ERROR_EXPIRED));
-			}
-
-			return $budget->remainingMs() > 0
-				? $this->resumeSharedEdit($retry['id'], $access, $retry['retiringOriginal'] ?? false)
-				: (new Result())->addError(new Error(
-					'Shared editing admission must be retried.', SessionRegistry::ERROR_CODE_BUSY,
-				));
-		}
-
 		return $this->stateRepository->admitSharedEdit(
 			$this->buildAdmissionFields(), $access,
-			static fn(File $file): Result => $checker->revalidate($file, $access), $budget,
+			static fn(File $file): Result => $checker->revalidate($file, $access), $budget, $successorHash, $forOpenOperation,
+			$replaceUnusableSuccessor, $recovery,
 		);
-	}
-
-	private function resumeSharedEdit(int $admissionId, array $access, bool $retiringOriginal): Result
-	{
-		$pool = Application::getInstance()->getConnectionPool();
-		$pool->useMasterOnly(true);
-		try
-		{
-			$session = DocumentSession::loadById($admissionId);
-			$binding = $session === null ? null : SessionRegistry::findMatchingBinding($session);
-		}
-		finally
-		{
-			$pool->useMasterOnly(false);
-		}
-		$storedAccess = $binding === null ? null : SharedSessionScope::access($binding);
-		if ($storedAccess === null || $storedAccess['actorUserId'] !== $access['actorUserId']
-			|| $storedAccess['contextHash'] !== $access['contextHash'])
-		{
-			return (new Result())->addError(new Error('The editing source is unavailable.', 'vibeoffice_access_denied'));
-		}
-		$checked = (new SessionRegistry($this->stateRepository))->validateSharedConfig($binding['OPEN_TOKEN'], $retiringOriginal);
-		if (!$checked->isSuccess())
-		{
-			return $checked;
-		}
-
-		return $checked->setData([
-			'session' => $session,
-			'openToken' => $binding['OPEN_TOKEN'],
-			'resumed' => true,
-		]);
 	}
 
 	public function prepareExternalHash(): string
@@ -427,7 +408,7 @@ final class DocumentSessionManager extends SessionManager
 			$session = $this->findSession($exactUser);
 		}
 
-		if (!$session)
+		if (!$session || isset(self::extractVoMetadata($session)['viewKey']))
 		{
 			return $this->addSession();
 		}
@@ -579,7 +560,7 @@ final class DocumentSessionManager extends SessionManager
 
 	private function isCompatibleViewSession(DocumentSession $session, ?int $editorMode): bool
 	{
-		return $this->isInRequestedContext($session)
+		return !isset(self::extractVoMetadata($session)['viewKey']) && $this->isInRequestedContext($session)
 			&& ($editorMode === null || $editorMode === (
 				self::extractVoMetadata($session)[self::CONTEXT_VO_EDITOR_MODE_KEY] ?? ConfigBuilder::VISUAL_MODE_USUAL
 			));
@@ -721,7 +702,7 @@ final class DocumentSessionManager extends SessionManager
 	 * Keeps the two opening channels apart: an internal opening (no `externalLinkId` in the session
 	 * context) must not pick up a session created behind a public link, because the internal config
 	 * channel refuses a session carrying an `ExternalLink`
-	 * ({@see \Bitrix\Disk\Controller\Vibeoffice::getEditorConfigForUnifiedLinkAction()}) and the editor
+	 * ({@see \Bitrix\Disk\Controller\Vibeoffice::openDocumentForUnifiedLinkAction()}) and the editor
 	 * would only render the generic error state. An external opening keeps the same condition the base
 	 * {@see SessionManager::findSession()} already applies for its own link.
 	 */

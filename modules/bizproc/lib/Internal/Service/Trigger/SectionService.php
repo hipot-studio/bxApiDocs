@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\Trigger;
 
 use Bitrix\Bizproc\Public\Entity\Trigger\Section;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateMetadataService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateSectionTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
@@ -29,8 +30,30 @@ final class SectionService
 	 *
 	 * @return array<int, array<int, array{TEMPLATE_ID:int, SECTION_ID:string, PATH:?string}>>
 	 */
-	public function getTemplateSectionsMap(array $templateIds): array
+	public function getTemplateSectionsMap(
+		array $templateIds, ?int $actorId = null, ?string $surface = null,
+		?ManualStartTemplateMetadataService $metadata = null,
+	): array
 	{
+		if ($actorId !== null && $surface !== null)
+		{
+			$result = $this->getTemplateSectionsMap($templateIds);
+			$overrides = ($metadata ?? new ManualStartTemplateMetadataService())->getOverrides($templateIds, $actorId, $surface);
+			$commonTriggers = $this->getTemplateTriggerSectionsMap(array_keys($overrides));
+			foreach ($overrides as $templateId => $metadata)
+			{
+				$derived = [];
+				foreach ($commonTriggers[$templateId] ?? [] as $section)
+				{
+					$derived[serialize([$section['SECTION_ID'], $section['SECTION_PATH']])] = true;
+				}
+				$result[$templateId] = array_values(array_filter($result[$templateId] ?? [],
+					static fn(array $section): bool => !isset($derived[serialize([$section['SECTION_ID'], $section['PATH']])])));
+			}
+
+			return $result;
+		}
+
 		Collection::normalizeArrayValuesByInt($templateIds);
 		if ($templateIds === [])
 		{
@@ -78,8 +101,22 @@ final class SectionService
 	 * @throws SystemException
 	 * @throws \CBPArgumentOutOfRangeException
 	 */
-	public function getTemplateTriggerSectionsMap(array $templateIds): array
+	public function getTemplateTriggerSectionsMap(
+		array $templateIds, ?int $actorId = null, ?string $surface = null,
+		?ManualStartTemplateMetadataService $metadata = null,
+	): array
 	{
+		if ($actorId !== null && $surface !== null)
+		{
+			$result = $this->getTemplateTriggerSectionsMap($templateIds);
+			foreach (($metadata ?? new ManualStartTemplateMetadataService())->getOverrides($templateIds, $actorId, $surface) as $id => $metadata)
+			{
+				$result[$id] = $metadata['sections'];
+			}
+
+			return $result;
+		}
+
 		Collection::normalizeArrayValuesByInt($templateIds);
 		if ($templateIds === [])
 		{
@@ -140,10 +177,10 @@ final class SectionService
 	 * @throws SystemException
 	 * @throws \CBPArgumentOutOfRangeException
 	 */
-	public function getSectionsByTemplateId(int $templateId): array
+	public function getSectionsByTemplateId(int $templateId, ?int $actorId = null, ?string $surface = null): array
 	{
 		$result = [];
-		$triggerSections = $this->getTemplateTriggerSectionsMap([$templateId])[$templateId] ?? [];
+		$triggerSections = $this->getTemplateTriggerSectionsMap([$templateId], $actorId, $surface)[$templateId] ?? [];
 		foreach ($triggerSections as $triggerSection)
 		{
 			$triggerType = $triggerSection['TRIGGER_TYPE'] ?? null;
@@ -209,9 +246,11 @@ final class SectionService
 	 * @throws SystemException
 	 * @throws \CBPArgumentOutOfRangeException
 	 */
-	public function getTriggerTypeByTemplateAndSectionString(int $templateId, string $sectionString, ?string $path = null): ?string
+	public function getTriggerTypeByTemplateAndSectionString(
+		int $templateId, string $sectionString, ?string $path = null, ?int $actorId = null, ?string $surface = null,
+	): ?string
 	{
-		$triggerSections = $this->getTemplateTriggerSectionsMap([$templateId])[$templateId] ?? [];
+		$triggerSections = $this->getTemplateTriggerSectionsMap([$templateId], $actorId, $surface)[$templateId] ?? [];
 		foreach ($triggerSections as $triggerSection)
 		{
 			if (

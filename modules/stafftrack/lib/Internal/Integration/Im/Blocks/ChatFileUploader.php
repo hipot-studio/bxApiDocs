@@ -37,28 +37,37 @@ final class ChatFileUploader
 
 		$copies = [];
 
-		foreach ($fileIds as $fileId)
+		try
 		{
-			$diskFile = $diskFilesById[$fileId] ?? null;
-			if ($diskFile === null)
+			foreach ($fileIds as $fileId)
 			{
-				$this->log($fileId, 'diskFileNotFound');
+				$diskFile = $diskFilesById[$fileId] ?? null;
+				if ($diskFile === null)
+				{
+					$this->log($fileId, 'diskFileNotFound');
 
-				continue;
+					continue;
+				}
+
+				if (!FileResolver::isAccessible($diskFile, $authorId))
+				{
+					$this->log($fileId, 'accessDenied');
+
+					continue;
+				}
+
+				$copyId = $this->copyToChat($diskFile, $authorId);
+				if ($copyId !== null)
+				{
+					$copies[$fileId] = $copyId;
+				}
 			}
+		}
+		catch (\Throwable $exception)
+		{
+			$this->discard(array_values($copies), $authorId);
 
-			if (!FileResolver::isAccessible($diskFile, $authorId))
-			{
-				$this->log($fileId, 'accessDenied');
-
-				continue;
-			}
-
-			$copyId = $this->copyToChat($diskFile, $authorId);
-			if ($copyId !== null)
-			{
-				$copies[$fileId] = $copyId;
-			}
+			throw $exception;
 		}
 
 		return $copies;

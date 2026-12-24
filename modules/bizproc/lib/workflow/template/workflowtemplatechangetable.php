@@ -88,12 +88,12 @@ class WorkflowTemplateChangeTable extends DataManager
 			,
 			(new ORM\Fields\ArrayField('CHANGES'))
 				->configureNullable()
-				->configureSerializeCallback([Entity\WorkflowTemplateTable::class, 'toSerializedForm'])
+				->configureSerializeCallback([self::class, 'toJournalSerializedForm'])
 				->configureUnserializeCallback([Entity\WorkflowTemplateTable::class, 'getFromSerializedForm'])
 			,
 			(new ORM\Fields\ArrayField('CHANGES_SUMMARY'))
 				->configureNullable()
-				->configureSerializeCallback([Entity\WorkflowTemplateTable::class, 'toSerializedForm'])
+				->configureSerializeCallback([self::class, 'toJournalSerializedForm'])
 				->configureUnserializeCallback([Entity\WorkflowTemplateTable::class, 'getFromSerializedForm'])
 			,
 			new ORM\Fields\Relations\Reference(
@@ -102,5 +102,20 @@ class WorkflowTemplateChangeTable extends DataManager
 				ORM\Query\Join::on('this.TEMPLATE_ID', 'ref.ID')
 			),
 		];
+	}
+
+	/**
+	 * A session of the journal is packed again on every autosave, so it takes a faster level than the template.
+	 */
+	public static function toJournalSerializedForm($value): ?string
+	{
+		if ($value === null || $value === [])
+		{
+			return null;
+		}
+
+		$buffer = serialize($value);
+
+		return \CBPWorkflowTemplateLoader::useGZipCompression() ? gzcompress($buffer, 6) : $buffer;
 	}
 }

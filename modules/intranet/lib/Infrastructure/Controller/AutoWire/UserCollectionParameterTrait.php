@@ -7,8 +7,10 @@ namespace Bitrix\Intranet\Infrastructure\Controller\AutoWire;
 use Bitrix\Intranet\Contract\Repository\UserRepository;
 use Bitrix\Intranet\Entity\Collection\UserCollection;
 use Bitrix\Intranet\Entity\User;
+use Bitrix\Intranet\Internal\Integration\StaffTrack\EmployeeOfficeFilter;
 use Bitrix\Intranet\Service\ServiceContainer;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 
@@ -104,7 +106,10 @@ trait UserCollectionParameterTrait
 
 		if (!empty($fields['filter']) && is_array($fields['filter']))
 		{
-			return $findByFilter($userRepository, $fields['filter']);
+			return $findByFilter(
+				$userRepository,
+				EmployeeOfficeFilter::applyToOrmFilter($fields['filter'], (int)CurrentUser::get()->getId()),
+			);
 		}
 
 		$this->addError(new Error('invalid params'));

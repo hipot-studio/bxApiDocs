@@ -2,6 +2,10 @@
 
 namespace Bitrix\Rest\Preset;
 
+use Bitrix\Main\Config\Feature;
+use Bitrix\Main\Config\Feature\Context;
+use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UserTable;
 use Bitrix\Main\Loader;
@@ -24,7 +28,9 @@ use Bitrix\Rest\AppLangTable;
 use Bitrix\Rest\Event\Sender;
 use Bitrix\Rest\OAuthService;
 use Bitrix\Rest\Analytic;
+use Bitrix\Rest\Internal\Config\Feature\IntegrationProviderBridge;
 use Bitrix\Rest\Internal\Entity\Application\AppInstallCompletionMode;
+use Bitrix\Rest\Internal\Service\Integration\ProviderBridge;
 use Bitrix\Rest\Internal\Service\PasswordPermission\PermissionListNormalizer;
 use Bitrix\Im\Model\BotTable;
 use Bitrix\Im\Bot;
@@ -55,6 +61,14 @@ class Provider
 	 */
 	public static function deleteIntegration($id, ?int $userId = null)
 	{
+		if (self::isBridgeEnabled($userId))
+		{
+			return ServiceLocator::getInstance()->get(ProviderBridge::class)->delete(
+				(int)$id,
+				$userId ?? (int)CurrentUser::get()->getId(),
+			);
+		}
+
 		$result = [
 			'result' => 'success'
 		];
@@ -369,6 +383,16 @@ class Provider
 		?int $userId = null,
 	)
 	{
+		if (self::isBridgeEnabled($userId))
+		{
+			return ServiceLocator::getInstance()->get(ProviderBridge::class)->save(
+				$requestData,
+				(string)$elementCode,
+				(int)$id,
+				$userId ?? (int)CurrentUser::get()->getId(),
+			);
+		}
+
 		$result = [
 			'status' => true,
 		];
@@ -882,23 +906,11 @@ class Provider
 						]
 					]
 				);
-				if ($app = $res->fetch())
+				$app = $res->fetch();
+				// AppTable::onAfterDelete removes the application's placements itself.
+				if (!$app || AppTable::delete($app['ID'])->isSuccess())
 				{
-					AppTable::delete($app['ID']);
-				}
-				$placementList = PlacementTable::getList(
-					[
-						'filter' => [
-							'=APP_ID' => $app['ID']
-						]
-					]
-				)->fetchAll();
-				if (is_array($placementList))
-				{
-					foreach ($placementList as $placement)
-					{
-						PlacementTable::delete($placement['ID']);
-					}
+					$saveData['APP_ID'] = 0;
 				}
 			}
 
@@ -924,6 +936,14 @@ class Provider
 		\Bitrix\Rest\Engine\Access::getActiveEntity(true);
 
 		return $result;
+	}
+
+	private static function isBridgeEnabled(?int $userId): bool
+	{
+		return Feature::isEnabled(
+			IntegrationProviderBridge::class,
+			$userId === null ? null : new Context($userId),
+		);
 	}
 
 	private static function resolveInstallCompletionMode(

@@ -7,6 +7,7 @@ namespace Bitrix\BizprocDesigner\Internal\Command\Activity\Complex;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
 use Bitrix\Bizproc\Activity\ReturnPropertiesResolver;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\FieldType;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
@@ -16,9 +17,11 @@ use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\AbstractCommand;
 
 use Bitrix\BizprocDesigner\Internal\Service\Activity\AuthoredPropertiesValidator;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsGrant;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\SavedPanelProperties;
 use Bitrix\BizprocDesigner\Internal\Trait\ActivitySettingsDecoder;
 use Bitrix\BizprocDesigner\Internal\Trait\ConditionValueResolver;
 use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
@@ -47,12 +50,16 @@ class SaveSingleRuleCommand extends AbstractCommand
 	 * @param array $templateSlice Scheme slice used to build the action property map, with the host node first.
 	 * @param ?NodeSettingsGrant $grant Admission of a Nodes template: a nested foreign type is admitted by it
 	 *     instead of CreateWorkflow.
+	 * @param bool $isNodeActivated The node the rule belongs to is switched on. The property checks of the
+	 *     constructions of a switched-off node do not refuse the rule, the way the ordinary panel saves the node.
 	 */
 	public function __construct(
 		public readonly PortRuleDto $portRuleDto,
 		public array $documentType,
 		public readonly array $templateSlice = [],
 		public readonly ?NodeSettingsGrant $grant = null,
+		public readonly bool $isNodeActivated = true,
+		private readonly ?SavedPanelProperties $savedPanelProperties = null,
 	)
 	{
 	}
@@ -196,7 +203,10 @@ class SaveSingleRuleCommand extends AbstractCommand
 			return $nodeActionResult;
 		}
 
-		$saveActivityResult = $this->getActivitySettings($actionExpression);
+		$saveActivityResult = $this->getActivitySettings(
+			$actionExpression,
+			$this->readSavedProperties($actionExpression->activityData),
+		);
 		if (
 			!$saveActivityResult instanceof Activity\Settings\SaveCommandResult
 			|| !$saveActivityResult->isSuccess()
@@ -379,8 +389,17 @@ class SaveSingleRuleCommand extends AbstractCommand
 	 * Activity\Settings\SaveCommandResult, so the callers narrow the result to it before they read the
 	 * settings; every other outcome - the rejected nested document type included - is a failed Result they
 	 * propagate as is.
+	 *
+	 * The first save runs over an activity with no properties whatever the flag of the node, so a successful
+	 * save does not depend on it. A switched-off node is saved past a refusal of the property checks: the save
+	 * is repeated with the node switched off over the properties the activity is saved with. An activity writes
+	 * nothing of a refused form, so it keeps them and gets the submitted title and comment alone - what the
+	 * ordinary panel writes for a switched-off node. A refusal the property checks do not make refuses the
+	 * repeated save as well.
+	 *
+	 * @param array $savedProperties Properties the activity is saved with; read only for a switched-off node.
 	 */
-	private function getActivitySettings(ActionExpressionDto $actionExpression): Result
+	private function getActivitySettings(ActionExpressionDto $actionExpression, array $savedProperties): Result
 	{
 		$documentTypeResult = $this->resolveAuthorizedDocumentType($actionExpression->rawActivityData);
 		if (!$documentTypeResult->isSuccess())
@@ -389,8 +408,33 @@ class SaveSingleRuleCommand extends AbstractCommand
 		}
 
 		$documentType = $documentTypeResult->getData()['documentType'];
+		$result = $this->runActivitySettings($actionExpression, $documentType, [], true);
+		if ($result->isSuccess() || $this->isNodeActivated)
+		{
+			return $result;
+		}
+
+		return $this->runActivitySettings($actionExpression, $documentType, $savedProperties, false);
+	}
+
+	/** The activity data comes from the client, so Properties of any other shape stand for none. */
+	private function readSavedProperties(?array $activityData): array
+	{
+		$properties = $activityData['Properties'] ?? null;
+
+		return is_array($properties) ? $properties : [];
+	}
+
+	private function runActivitySettings(
+		ActionExpressionDto $actionExpression,
+		array $documentType,
+		array $templateProperties,
+		bool $isHostActivated,
+	): Result
+	{
 		$rawActivityData = $this->modifyRawActivityDataTemplate(
 			$this->replaceNestedDocumentType($actionExpression->rawActivityData, $documentType),
+			$templateProperties,
 		);
 
 		$activityName = (string)$rawActivityData['id'];
@@ -413,6 +457,7 @@ class SaveSingleRuleCommand extends AbstractCommand
 						properties: $activityProperties,
 						title: $activityProperties['title'] ?? '',
 						isActivated: $isActivated === 'Y',
+						isHostActivated: $isHostActivated,
 					),
 					documentType: $documentType,
 					template: $workflowTemplate,
@@ -521,8 +566,23 @@ class SaveSingleRuleCommand extends AbstractCommand
 			return new Result();
 		}
 
+		// A host-merged construction is the form of the node itself, so the properties it keeps are the node's -
+		// all but the graph of the node: the construction is saved inside the rules of the node, and a kept copy
+		// of them would nest one level deeper on every save.
+		if ($expression->actionId === null)
+		{
+			$savedProperties = BaseSettingsPayload::withoutNodeGraphProperties(
+				$this->readSavedProperties($this->templateSlice[0] ?? null),
+			);
+		}
+		else
+		{
+			$savedProperties = $this->readSavedProperties($expression->activityData);
+		}
+
 		$saveActivityResult = $this->getActivitySettings(
 			$this->makeActionExpressionForBaseSettings($expression),
+			$savedProperties,
 		);
 
 		if (
@@ -563,7 +623,7 @@ class SaveSingleRuleCommand extends AbstractCommand
 		)->getPropertiesMap();
 		if ($propertiesMap === [])
 		{
-			return null;
+			return BaseSettingsPayload::isActionWithoutParameters($activityType) ? [] : null;
 		}
 
 		$properties = [];
@@ -975,6 +1035,7 @@ class SaveSingleRuleCommand extends AbstractCommand
 		// names the actual source type, the declared one only stands in for the area) would otherwise build
 		// its Options for a different type here than the form was rendered with, and extractValue would
 		// drop a correctly chosen value as one outside the list.
+		$fromForm = $propertiesMap === null;
 		$propertiesMap ??= \CBPActivity::createConfigurator(
 			$activityType,
 			$request,
@@ -1053,11 +1114,20 @@ class SaveSingleRuleCommand extends AbstractCommand
 			}
 		}
 
+		$properties = ($this->savedPanelProperties ?? new SavedPanelProperties(0, '', 0))->restore(
+			$activityType,
+			(string)($rawActivityData['id'] ?? ''),
+			$properties,
+			$documentType,
+			$fromForm,
+		);
+
 		$isActivated = ($rawActivityData['activated'] ?? 'Y') === 'Y';
 
 		// Enforce the node-action's own required-field validation on the internalised values, matching
-		// the save-time validation getActivitySettings() runs for activated activities.
-		if (empty($errors) && $isActivated)
+		// the save-time validation getActivitySettings() runs for activated activities. A switched-off node
+		// is saved with whatever the extraction made of the form; its errors are dropped and do not refuse the save.
+		if (empty($errors) && $isActivated && $this->isNodeActivated)
 		{
 			$validationErrors = \CBPActivity::callStaticMethod(
 				$activityType,
@@ -1071,7 +1141,7 @@ class SaveSingleRuleCommand extends AbstractCommand
 		}
 
 		$result = new Result();
-		if (!empty($errors))
+		if (!empty($errors) && $this->isNodeActivated)
 		{
 			foreach ($errors as $error)
 			{
@@ -1103,7 +1173,9 @@ class SaveSingleRuleCommand extends AbstractCommand
 	 */
 	private function getPropertiesMapContext(): array
 	{
-		$context = ['SiteId' => (string)Context::getCurrent()->getSite()];
+		$context = SavedPanelProperties::getConfiguratorContext() + [
+			'SiteId' => (string)Context::getCurrent()->getSite(),
+		];
 		if ($this->templateSlice !== [])
 		{
 			$context['Template'] = $this->templateSlice;
@@ -1111,6 +1183,48 @@ class SaveSingleRuleCommand extends AbstractCommand
 		}
 
 		return $context;
+	}
+
+	/**
+	 * A stored list of users as the user field reads it back. The legacy form of an expression - the pair of an
+	 * object and its field - is one reference and not two codes, so it goes as the expression it stands for, by
+	 * the rule CBPHelper::usersArrayToString() applies to such a pair.
+	 */
+	private function storedUsersToString(array $users): string
+	{
+		if (array_keys($users) === [0, 1] && is_string($users[0]) && is_string($users[1]))
+		{
+			[$object, $field] = $users;
+			// findActivityByName() takes the template by reference, so it gets a copy of the readonly slice.
+			$template = $this->templateSlice;
+			$isLegacyExpression = in_array($object, ['Document', 'Template', 'Variable', 'User'], true)
+				|| preg_match('#^A\d+_\d+_\d+_\d+$#i', $object)
+				|| \CBPWorkflowTemplateLoader::findActivityByName($template, $object) !== null
+			;
+			if ($isLegacyExpression)
+			{
+				return '{=' . $object . ':' . $field . '}';
+			}
+		}
+
+		return implode(', ', array_map(self::toParsableUserCode(...), $users));
+	}
+
+	/**
+	 * A stored user code as CBPHelper::usersStringToArray() takes it back. The parser reads user_N, roles,
+	 * expressions and a group code of letters and digits as they are, but not a group code with an underscore
+	 * after the prefix - a role in a workgroup such as group_sg1_e. Such a code goes in brackets, the form the
+	 * parser turns back into group_<code>.
+	 */
+	private static function toParsableUserCode(int|float|string|bool $code): string
+	{
+		$code = (string)$code;
+		if (preg_match('/^group_([a-z][0-9a-z]*(?:_[0-9a-z]+)+)$/i', $code, $matches))
+		{
+			return '[' . mb_strtoupper($matches[1]) . ']';
+		}
+
+		return $code;
 	}
 
 	/**
@@ -1161,9 +1275,23 @@ class SaveSingleRuleCommand extends AbstractCommand
 				$fieldProperties['Id'] ??= $propertyKey;
 				$value = $getter($dialog, $fieldProperties, $activityData, false);
 			}
+			elseif (
+				($fieldProperties['Type'] ?? null) === FieldType::USER
+				&& is_array($value)
+				&& array_filter($value, static fn($item): bool => !is_scalar($item)) === []
+			)
+			{
+				// The user field reads a submitted value as a string and takes only the first element of a list,
+				// so the stored list goes back as one string. It carries the stored codes and not the printable
+				// names: a name holding a separator would be split by the parser and looked up in pieces.
+				$value = $this->storedUsersToString($value);
+			}
 
 			$fieldName = (string)($fieldProperties['FieldName'] ?? $propertyKey);
-			$rawActivityData[$fieldName] = $value;
+			$rawActivityData = [
+				...$rawActivityData,
+				...$this->toFormValues($fieldName, $fieldProperties, $value),
+			];
 		}
 
 		$rawActivityData['id'] = (string)($activityData['Name'] ?? '');
@@ -1189,6 +1317,40 @@ class SaveSingleRuleCommand extends AbstractCommand
 		$activityData['Properties'] = $properties;
 
 		return new Result();
+	}
+
+	/**
+	 * A stored value in the shape the form submits it, so that extractValue() gives it back unchanged: a list of
+	 * users travels as one string the user type parses (its extraction keeps only the first element of a list),
+	 * and an expression of a single field is repeated in `<FieldName>_text`, where types that do not keep it
+	 * in the field itself (crm multifields) read it.
+	 */
+	private function toFormValues(string $fieldName, array $fieldProperties, mixed $value): array
+	{
+		$values = [$fieldName => $value];
+		$fieldType = \CBPRuntime::getRuntime()
+			->getDocumentService()
+			->getFieldTypeObject($this->documentType, $fieldProperties)
+		;
+		$baseType = $fieldType?->getBaseType() ?? ($fieldProperties['BaseType'] ?? $fieldProperties['Type'] ?? null);
+
+		if ($baseType === FieldType::USER)
+		{
+			if (is_array($value) && !\CBPHelper::isAssociativeArray($value))
+			{
+				$users = array_filter($value, static fn($user): bool => is_scalar($user) && (string)$user !== '');
+				$values[$fieldName] = implode(', ', array_map('strval', $users));
+			}
+
+			return $values;
+		}
+
+		if (empty($fieldProperties['Multiple']) && is_string($value) && \CBPActivity::isExpression($value))
+		{
+			$values[$fieldName . '_text'] = $value;
+		}
+
+		return $values;
 	}
 
 	private function processConditionExpressions(PortRuleDto $resultPortRule): Result
@@ -1392,14 +1554,14 @@ class SaveSingleRuleCommand extends AbstractCommand
 		return $rawActivityData;
 	}
 
-	private function modifyRawActivityDataTemplate(array $rawActivityData): array
+	private function modifyRawActivityDataTemplate(array $rawActivityData, array $properties): array
 	{
 		$activityName = (string)($rawActivityData['id'] ?? '');
 		$workflowTemplate = Json::decode($rawActivityData['arWorkflowTemplate'] ?? '[]');
 
 		$workflowTemplate[$activityName] = [
 			'Name' => $activityName,
-			'Properties' => [],
+			'Properties' => $properties,
 			'Activated' => 'Y',
 			'Type' => $rawActivityData['activityType'] ?? '',
 		];

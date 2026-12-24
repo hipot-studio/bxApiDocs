@@ -8,6 +8,7 @@
 namespace Bitrix\Sender\Stat;
 
 use Bitrix\Sender\Entity;
+use Bitrix\Sender\Internals\PrettyDate;
 
 class Posting
 {
@@ -43,7 +44,7 @@ class Posting
 		$data['posting']['linkParams'] = $postingData['LINK_PARAMS'];
 		if ($postingData['DATE_SENT'])
 		{
-			$data['posting']['dateSent'] = FormatDate('x', $postingData['DATE_SENT']->getTimestamp());
+			$data['posting']['dateSent'] = PrettyDate::formatSentDateTime($postingData['DATE_SENT']);
 		}
 
 		$data['posting']['createdBy'] = array(

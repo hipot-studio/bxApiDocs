@@ -10,12 +10,16 @@ use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\MarkdownTabPolicy;
 use Bitrix\Disk\Internal\Service\UnifiedLink;
 use Bitrix\Disk\TypeFile;
+use Bitrix\Disk\Internal\Service\Encryption\EncryptedOfficeDetector;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\UI\Viewer\Renderer\Html;
 use Bitrix\Disk\UI\Viewer\Renderer\Markdown;
+use Bitrix\Disk\UI\Viewer\Renderer\PasswordProtected;
 use Bitrix\Disk\UI\Viewer\Renderer\Tiff;
 use Bitrix\Disk\Uf\Integration\DiskUploaderController;
 use Bitrix\Disk\Version;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\UI\Extension;
 use Bitrix\Main\UI\Viewer\ItemAttributes;
@@ -38,6 +42,7 @@ final class FileAttributes extends ItemAttributes
 
 	public const JS_TYPE_CLASS_MARKDOWN = 'BX.Disk.Viewer.MarkdownItem';
 	public const JS_TYPE_CLASS_TIFF = 'BX.Disk.Viewer.TiffItem';
+	public const JS_TYPE_CLASS_PASSWORD_PROTECTED = 'BX.Disk.Viewer.PasswordProtectedItem';
 
 	public const JS_TYPE = 'cloud-document';
 
@@ -47,6 +52,7 @@ final class FileAttributes extends ItemAttributes
 	public const JS_TYPE_CLASS_BOARD = 'BX.Disk.Viewer.BoardItem';
 
 	public const KEY_FILE_OBJECT = 'FILE_OBJECT';
+	public const ATTRIBUTE_PASSWORD_PROTECTED = 'data-disk-password-protected';
 	// The revision the item shows, when it shows one: the file it belongs to answers for everything else.
 	public const KEY_VERSION_OBJECT = 'VERSION_OBJECT';
 
@@ -411,9 +417,42 @@ final class FileAttributes extends ItemAttributes
 		return $this;
 	}
 
+	/**
+	 * Opt-in: a document locked with a password opens on the stub of Disk instead of the common one.
+	 * Callers that rely on the common stub (chats, the feed, the file picker) do not call it.
+	 * With {@see PasswordProtectedBadgeFlag} off the common stub stays.
+	 */
+	public function usePasswordProtectedStub(): static
+	{
+		if (
+			$this->getViewerType() !== Renderer\Stub::getJsType()
+			// Set from the same source by setDefaultAttributes(): the state is not resolved twice
+			|| $this->getAttribute(self::ATTRIBUTE_PASSWORD_PROTECTED) !== '1'
+			|| !Feature::isEnabled(PasswordProtectedBadgeFlag::class)
+		)
+		{
+			return $this;
+		}
+
+		$this
+			->setViewerType(PasswordProtected::getJsType())
+			->setTypeClass(self::JS_TYPE_CLASS_PASSWORD_PROTECTED)
+			->setExtension('disk.viewer.password-protected-item')
+		;
+
+		Extension::load('disk.viewer.password-protected-item');
+
+		return $this;
+	}
+
 	protected function setDefaultAttributes(): void
 	{
 		parent::setDefaultAttributes();
+
+		if (self::isPasswordProtectedSource($this->fileData))
+		{
+			$this->setAttribute(self::ATTRIBUTE_PASSWORD_PROTECTED, '1');
+		}
 
 		$isSupportsUnifiedLink = $this->supportsUnifiedLink();
 
@@ -615,9 +654,16 @@ final class FileAttributes extends ItemAttributes
 		$type = self::refineType($type, $fileArray);
 
 		// A board has its own viewer, even if the external handler claims its content type.
-		if ($type === Disk\UI\Viewer\Renderer\Board::getJsType() || !self::isSetViewDocumentInClouds())
+		if ($type === Disk\UI\Viewer\Renderer\Board::getJsType())
 		{
 			return $type;
+		}
+
+		// The transformer cannot open a document encrypted with a password: the viewer of Bitrix gets nothing to
+		// convert. An office editor asks for the password itself.
+		if (!self::isSetViewDocumentInClouds())
+		{
+			return self::isPasswordProtectedSource($fileArray) ? Renderer\Stub::getJsType() : $type;
 		}
 
 		if (
@@ -739,6 +785,38 @@ final class FileAttributes extends ItemAttributes
 			->get(UnifiedLink\UnifiedLinkSupportService::class)
 			->supportsByConfiguration($file)
 		;
+	}
+
+	/**
+	 * The revision when one is given, the file otherwise; without a model the content is not known here.
+	 */
+	private static function isPasswordProtectedSource(array $fileArray): bool
+	{
+		$version = self::getVersionObject($fileArray);
+		if ($version !== null)
+		{
+			return $version->isPasswordProtected();
+		}
+
+		$file = $fileArray[self::KEY_FILE_OBJECT] ?? null;
+		if (!$file instanceof File)
+		{
+			return false;
+		}
+
+		// The state of a link is read from its original: a listing of links to pictures and videos need not load
+		// the originals for it. The name of the uploaded content is in the row of b_file, so a link renamed
+		// to another extension still finds it. The state of a file is its own and stays after a rename.
+		if (
+			$file->isLink()
+			&& !EncryptedOfficeDetector::isCandidateName((string)$file->getName())
+			&& !EncryptedOfficeDetector::isCandidateName((string)($fileArray['ORIGINAL_NAME'] ?? ''))
+		)
+		{
+			return false;
+		}
+
+		return $file->isPasswordProtected();
 	}
 
 	private static function getVersionObject(array $fileArray): ?Version

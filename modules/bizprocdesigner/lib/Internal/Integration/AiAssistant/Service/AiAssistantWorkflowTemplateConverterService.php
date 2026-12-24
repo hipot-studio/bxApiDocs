@@ -3,11 +3,13 @@
 namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 
 use Bitrix\Bizproc\Internal\AI\Agent\Generator\TemplateBuilder\ActivityRegistry;
+use Bitrix\Bizproc\Internal\Service\Activity\ActionCatalogMap;
 use Bitrix\Bizproc\Internal\Service\Activity\ComplexActivityService;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpressionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConditionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConstructionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
@@ -34,7 +36,9 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\FrameGeometry
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\FrameOwnership;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\FrameBlockMatcher;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\PoolBlockMatcher;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
+use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
@@ -42,6 +46,9 @@ use Bitrix\Main\Result;
 final class AiAssistantWorkflowTemplateConverterService
 {
 	use AgentBlockNamingTrait;
+	use NodeActionResolver;
+
+	public const BASE_SETTINGS_ACTION_PROPERTY = 'BaseSettingsAction';
 
 	/**
 	 * Node-shape section a saved child carries, written by {@see NodesToTemplate::convertNodeToActivity} as
@@ -130,8 +137,10 @@ final class AiAssistantWorkflowTemplateConverterService
 
 	private ?AgentBlockCollection $agentBlocks = null;
 	private ?AgentConnectionCollection $agentConnections = null;
+	private RequestSource $source = RequestSource::Marta;
 	private ?ActivityRegistry $activityRegistry = null;
 	private ?ComplexActivityService $complexActivityService = null;
+	private ?ActionCatalogMap $actionCatalogMap = null;
 	/** @var array<string, list<string>> {@see self::getPanelServicePropertyNames()} by the type of the node */
 	private array $panelServicePropertyNamesByType = [];
 
@@ -165,6 +174,7 @@ final class AiAssistantWorkflowTemplateConverterService
 	{
 		$this->agentBlocks = null;
 		$this->agentConnections = null;
+		$this->source = $source;
 
 		if (!Loader::includeModule('bizproc'))
 		{
@@ -282,7 +292,7 @@ final class AiAssistantWorkflowTemplateConverterService
 
 			$complexRulePropertyName = $this->resolveComplexRulePropertyName($type);
 			$complexRules = $complexRulePropertyName !== null
-				? $this->buildComplexRulesProjection($complexRulePropertyName, $properties)
+				? $this->buildComplexRulesProjection($complexRulePropertyName, $properties, (string)$type)
 				: null
 			;
 
@@ -303,6 +313,11 @@ final class AiAssistantWorkflowTemplateConverterService
 					returnProperties: [
 						...$this->buildReturnPropertiesProjection($type, $properties),
 						...$this->buildLoopReturnPropertiesProjection($complexRules),
+						...($complexRules !== null && $source === RequestSource::Rest
+							? $this->buildChildReturnPropertiesProjection(
+								$child[NodesToTemplate::ELEMENT_CHILDREN] ?? [],
+							)
+							: []),
 					],
 					poolLanes: $source === RequestSource::Rest ? $this->readPoolLanes($child, $readIds) : null,
 				),
@@ -802,6 +817,7 @@ final class AiAssistantWorkflowTemplateConverterService
 		$excluded = [
 			NodesToTemplate::PROPERTY_TITLE,
 			$rulePropertyName,
+			self::BASE_SETTINGS_ACTION_PROPERTY,
 			...self::COMPLEX_DERIVED_PROPERTY_NAMES,
 			...self::DERIVED_SERVICE_PROPERTY_NAMES,
 		];
@@ -911,6 +927,67 @@ final class AiAssistantWorkflowTemplateConverterService
 	}
 
 	/**
+	 * @return list<array{
+	 *     id: string,
+	 *     name: string,
+	 *     type: string,
+	 *     multiple: bool,
+	 *     default: mixed,
+	 *     activityName: string
+	 * }>
+	 */
+	private function buildChildReturnPropertiesProjection(array $children): array
+	{
+		$projection = [];
+		foreach ($children as $child)
+		{
+			if (!is_array($child))
+			{
+				continue;
+			}
+
+			$activityName = $child[NodesToTemplate::ELEMENT_NAME] ?? null;
+			$returnProperties = $child['ReturnProperties'] ?? null;
+			if (
+				is_string($activityName)
+				&& $activityName !== ''
+				&& ($child[NodesToTemplate::ELEMENT_TYPE] ?? null) !== LoopActivityData::ACTIVITY_TYPE
+				&& is_array($returnProperties)
+			)
+			{
+				foreach ($returnProperties as $key => $property)
+				{
+					if (!is_array($property))
+					{
+						continue;
+					}
+
+					$id = is_string($property['Id'] ?? null) && $property['Id'] !== '' ? $property['Id'] : (string)$key;
+					$projection[$activityName . "\0" . $id] ??= [
+						'id' => $id,
+						'name' => (string)($property['Name'] ?? ''),
+						'type' => (string)($property['Type'] ?? ''),
+						'multiple' => (bool)($property['Multiple'] ?? false),
+						'default' => $property['Default'] ?? null,
+						'activityName' => $activityName,
+					];
+				}
+			}
+
+			$nestedChildren = $child[NodesToTemplate::ELEMENT_CHILDREN] ?? null;
+			if (is_array($nestedChildren))
+			{
+				foreach ($this->buildChildReturnPropertiesProjection($nestedChildren) as $nested)
+				{
+					$projection[$nested['activityName'] . "\0" . $nested['id']] ??= $nested;
+				}
+			}
+		}
+
+		return array_values($projection);
+	}
+
+	/**
 	 * Rule property name of a complex-wrapper node (canonically `Rules`), or null when the block is not a
 	 * complex node. Resolved by name through {@see ComplexActivityService::resolveRulePropertyName()} - the
 	 * same lookup the manual editor and the forward converter use, so every direction reads one property
@@ -948,7 +1025,11 @@ final class AiAssistantWorkflowTemplateConverterService
 	 * Returns null when the property is missing/malformed so the block degrades to the plain settings path
 	 * instead of dropping the read.
 	 */
-	private function buildComplexRulesProjection(string $rulePropertyName, array $properties): ?AgentComplexRules
+	private function buildComplexRulesProjection(
+		string $rulePropertyName,
+		array $properties,
+		string $hostType,
+	): ?AgentComplexRules
 	{
 		$rawRules = $properties[$rulePropertyName] ?? null;
 		if (!is_array($rawRules) || $rawRules === [])
@@ -967,7 +1048,7 @@ final class AiAssistantWorkflowTemplateConverterService
 				}
 
 				$portRule = PortRuleDto::fromArray($rawPortRule);
-				$rules = $this->mapPortRuleToProjection($portRule);
+				$rules = $this->mapPortRuleToProjection($portRule, $hostType);
 				if ($rules !== [])
 				{
 					$portRules[$portRule->portId] = $rules;
@@ -985,7 +1066,7 @@ final class AiAssistantWorkflowTemplateConverterService
 	/**
 	 * @return list<AgentComplexRule>
 	 */
-	private function mapPortRuleToProjection(PortRuleDto $portRule): array
+	private function mapPortRuleToProjection(PortRuleDto $portRule, string $hostType): array
 	{
 		$rules = [];
 		foreach ($portRule->rules as $rule)
@@ -993,7 +1074,7 @@ final class AiAssistantWorkflowTemplateConverterService
 			$constructions = [];
 			foreach ($rule->constructions as $construction)
 			{
-				$projection = $this->mapConstructionToProjection($construction);
+				$projection = $this->mapConstructionToProjection($construction, $hostType);
 				if ($projection !== null)
 				{
 					$constructions[] = $projection;
@@ -1009,7 +1090,10 @@ final class AiAssistantWorkflowTemplateConverterService
 		return $rules;
 	}
 
-	private function mapConstructionToProjection(ConstructionDto $construction): ?AgentComplexConstruction
+	private function mapConstructionToProjection(
+		ConstructionDto $construction,
+		string $hostType,
+	): ?AgentComplexConstruction
 	{
 		$expression = $construction->expression;
 		$type = $construction->constructionType;
@@ -1026,6 +1110,19 @@ final class AiAssistantWorkflowTemplateConverterService
 		{
 			return new AgentComplexConstruction(
 				AgentComplexConstruction::TYPE_ACTION,
+				$this->mapActionExpressionToProjection($expression),
+			);
+		}
+
+		if (
+			$type === ConstructionType::BASE_SETTINGS
+			&& $expression instanceof BaseSettingsExpressionDto
+			&& $this->source === RequestSource::Rest
+			&& $this->isProjectableBaseSettings($expression, $hostType)
+		)
+		{
+			return new AgentComplexConstruction(
+				AgentComplexConstruction::TYPE_BASE_SETTINGS,
 				$this->mapActionExpressionToProjection($expression),
 			);
 		}
@@ -1055,6 +1152,16 @@ final class AiAssistantWorkflowTemplateConverterService
 		}
 
 		return null;
+	}
+
+	private function isProjectableBaseSettings(BaseSettingsExpressionDto $expression, string $hostType): bool
+	{
+		$backingType = (string)($expression->activityData['Type'] ?? '');
+
+		return !$this->isHostOwnBaseSettings($expression, $backingType, $hostType)
+			&& $this->isNodeActionBaseSettings($expression, $backingType)
+			&& !BaseSettingsPayload::isFormEmpty($expression)
+		;
 	}
 
 	/**
@@ -1125,7 +1232,7 @@ final class AiAssistantWorkflowTemplateConverterService
 	 * hand-built template does not silently drop the aux output. AI-generated sub-actions never set them, so the
 	 * pure-AI round-trip is unchanged (additive/BC).
 	 */
-	private function mapActionExpressionToProjection(ActionExpressionDto $expression): array
+	private function mapActionExpressionToProjection(ActionExpressionDto|BaseSettingsExpressionDto $expression): array
 	{
 		$activityData = is_array($expression->activityData) ? $expression->activityData : [];
 
@@ -1137,10 +1244,17 @@ final class AiAssistantWorkflowTemplateConverterService
 
 		$projection = [
 			'activityCode' => $activityCode,
+			...$this->resolveActionClassificationProjection($expression, $activityCode),
 			'settings' => $this->filterSubActionSettings(
 				is_array($activityData['Properties'] ?? null) ? $activityData['Properties'] : [],
 			),
 		];
+
+		$name = $activityData['Name'] ?? null;
+		if ($this->source === RequestSource::Rest && is_string($name) && $name !== '')
+		{
+			$projection['name'] = $name;
+		}
 
 		$document = $expression->document;
 		if (!is_string($document) || $document === '')
@@ -1163,6 +1277,30 @@ final class AiAssistantWorkflowTemplateConverterService
 		}
 
 		return $projection;
+	}
+
+	private function resolveActionClassificationProjection(
+		ActionExpressionDto|BaseSettingsExpressionDto $expression,
+		string $activityCode,
+	): array
+	{
+		$classification = $this->getActionCatalogMap()->getAvailableClassification($activityCode);
+
+		$area = is_string($expression->area) && $expression->area !== ''
+			? $expression->area
+			: $classification?->area->value;
+		$object = is_string($expression->object) && $expression->object !== ''
+			? $expression->object
+			: null;
+		if ($object === null && $classification !== null && count($classification->objects) === 1)
+		{
+			$object = $classification->objects[0]->id;
+		}
+
+		return array_filter(
+			['area' => $area, 'object' => $object],
+			static fn(?string $value): bool => $value !== null,
+		);
 	}
 
 	/**
@@ -1271,6 +1409,11 @@ final class AiAssistantWorkflowTemplateConverterService
 	private function getComplexActivityService(): ComplexActivityService
 	{
 		return $this->complexActivityService ??= BizprocContainer::instance()->getComplexActivityService();
+	}
+
+	private function getActionCatalogMap(): ActionCatalogMap
+	{
+		return $this->actionCatalogMap ??= BizprocContainer::instance()->getActionCatalogMapService();
 	}
 
 	/**

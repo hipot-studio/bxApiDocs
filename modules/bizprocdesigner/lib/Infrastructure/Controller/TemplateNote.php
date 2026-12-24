@@ -28,7 +28,6 @@ use Bitrix\Bizproc\Workflow\Template\Note\Entity\EO_TemplateNoteMessage;
 use Bitrix\Bizproc\Workflow\Template\Note\Entity\TemplateNoteMessageTable;
 use Bitrix\Bizproc\Workflow\Template\Note\Entity\TemplateNoteTable;
 use Bitrix\Bizproc\Workflow\Template\Note\MentionNames;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\Enum\TemplateNoteAction;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\TemplateNoteWatch;
 use Bitrix\Intranet;
@@ -162,13 +161,6 @@ class TemplateNote extends JsonController
 		string $message,
 	): ?array
 	{
-		// the gate of the feature stands before the payload is even read, so that a disabled feature
-		// answers the same way to every request
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		$noteAnchor = self::readAnchor($anchor);
 		if ($noteAnchor === null)
 		{
@@ -223,11 +215,6 @@ class TemplateNote extends JsonController
 	 */
 	public function replyAction(int $noteId, string $message): ?array
 	{
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		$templateId = self::templateOfNote($noteId);
 
 		return $this->execute(
@@ -245,11 +232,6 @@ class TemplateNote extends JsonController
 	 */
 	public function updateMessageAction(int $messageId, string $message, int $revision): ?array
 	{
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		[$templateId, $noteId] = self::noteOfMessage($messageId);
 
 		return $this->execute(
@@ -272,11 +254,6 @@ class TemplateNote extends JsonController
 	 */
 	public function deleteMessageAction(int $messageId): ?array
 	{
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		[$templateId, $noteId] = self::noteOfMessage($messageId);
 
 		return $this->execute(
@@ -299,11 +276,6 @@ class TemplateNote extends JsonController
 	 */
 	public function completeAction(int $noteId): ?array
 	{
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		$templateId = self::templateOfNote($noteId);
 
 		return $this->execute(
@@ -347,8 +319,8 @@ class TemplateNote extends JsonController
 	}
 
 	/**
-	 * The common body of every action: the gate of the feature, then the operation, and the coded refusals
-	 * of the service travel to the client untouched. Only the shape of the answer is left to the action.
+	 * The common body of every action: the operation runs, and the coded refusals of the service travel
+	 * to the client untouched. Only the shape of the answer is left to the action.
 	 *
 	 * @param callable(): Result $operation
 	 * @param callable(Result): array $present the body of a success
@@ -363,11 +335,6 @@ class TemplateNote extends JsonController
 		?callable $live = null,
 	): ?array
 	{
-		if ($this->refuseDisabledFeature())
-		{
-			return null;
-		}
-
 		$response = $operation();
 		if (!$response->isSuccess())
 		{
@@ -382,21 +349,6 @@ class TemplateNote extends JsonController
 		}
 
 		return $present($response);
-	}
-
-	/**
-	 * @return bool whether the refusal has been answered, and the action is over with it
-	 */
-	private function refuseDisabledFeature(): bool
-	{
-		if (Feature::instance()->areTemplateNotesAvailable())
-		{
-			return false;
-		}
-
-		$this->addError(ErrorMessage::FEATURE_DISABLED->getCodedError());
-
-		return true;
 	}
 
 	/**
@@ -576,8 +528,7 @@ class TemplateNote extends JsonController
 
 	/**
 	 * The address of a live signal is read before the operation runs: completing a note and deleting the
-	 * last message of one take away the very row the address would be read from afterwards. The gate of the
-	 * feature stands before this reading, so a disabled feature reaches the storage not at all. Nothing of
+	 * last message of one take away the very row the address would be read from afterwards. Nothing of
 	 * it reaches the client - the signal itself is sent only after the operation has succeeded, and the
 	 * operation is the one that checks the right to the template.
 	 *

@@ -5,6 +5,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\AI\Container as AiContainer;
+use Bitrix\AI\Services\CopilotAccessCheckerService;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateService\GridTemplateRequest;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateService\GridTemplateResponse;
@@ -17,15 +19,18 @@ use Bitrix\Bizproc\Internal\Service\AutomationStat\AutomationHealthReader;
 use Bitrix\Bizproc\Internal\Service\AutomationStat\ForgottenWorkflowPageReader;
 use Bitrix\Bizproc\Internal\Service\AutomationStat\GridColumnsAutoAdder;
 use Bitrix\Bizproc\Internal\Service\AutomationStat\HealthScope;
+use Bitrix\Bizproc\Internal\Service\AutomationStat\RunningWorkflowPageReader;
 use Bitrix\Bizproc\Internal\Service\StartPoint\StartPointCatalog;
 use Bitrix\Bizproc\Public\Feature\Template\AutomationHealthFlag;
 use Bitrix\Bizproc\Public\Feature\Template\TemplateStartPointsFlag;
+use Bitrix\Bizproc\Public\Service\AiAgent\RegionAvailabilityServiceInterface;
 use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
 use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\ForgottenBulkActionService;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Feature;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\ExceptionHandlerLog;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Contract\Controllerable;
@@ -60,6 +65,11 @@ class BizprocTemplateProcesses extends CBitrixComponent implements Controllerabl
 	private const START_POINTS_COLUMN_ID = 'START_POINTS';
 	private const START_POINTS_COLUMN_AFTER_ID = 'STATUS';
 	private const START_POINTS_COLUMN_MARK_OPTION = 'template_processes_start_points_column_added';
+
+	/** The page writes the option once the greeting reached the screen, {@see welcome-popup.js}. */
+	private const WELCOME_OPTION_CATEGORY = 'bizproc';
+	private const WELCOME_OPTION_NAME = 'template_processes_welcome';
+	private const WELCOME_OPTION_VALUE_NAME = 'shown';
 
 	/** The marker the ajax reload of the grid puts into the url of its request; BX_AJAX_PARAM_ID of the kernel. */
 	private const AJAX_RELOAD_PARAM = 'bxajaxid';
@@ -280,6 +290,60 @@ class BizprocTemplateProcesses extends CBitrixComponent implements Controllerabl
 	}
 
 	/**
+	 * A page of the running instances of a template for the list the catalogue opens from the count of them.
+	 *
+	 * The rollout flag and the access to the page are checked here for the same reason as in
+	 * getTemplatesActivityAction(); a template outside the area of the metrics of the user is refused whole.
+	 *
+	 * @return array{items: list<array{workflowId: string, startedBy: array{id: int, name: string}|null,
+	 * executors: list<array{id: int, name: string}>, startedTime: string, canManage: bool,
+	 * task: array{id: int, userId: int}|null}>,
+	 * hasNextPage: bool, page: int}|null Null on a refusal. The page may come empty: the processes counted a moment
+	 * ago may have ended since. `task` is the task card a row opens instead of the card of the process, with the
+	 * user to open it for.
+	 */
+	public function getTemplateRunningWorkflowsAction(int $templateId = 0, int $page = 1): ?array
+	{
+		$this->checkModules();
+		$this->checkAutomationHealthFeature();
+		$this->checkListAccess();
+
+		if ($this->hasErrors())
+		{
+			return null;
+		}
+
+		// a page past the last one the offset of the list can reach would overflow the offset
+		if ($templateId < 1 || $page < 1 || $page > RunningWorkflowPageReader::getMaxPage())
+		{
+			$this->setError(new Error(
+				Loc::getMessage('BIZPROC_TEMPLATE_PROCESSES_RUNNING_BAD_REQUEST'),
+				'BIZPROC_TEMPLATE_PROCESSES_RUNNING_BAD_REQUEST',
+			));
+
+			return null;
+		}
+
+		$userId = $this->getCurrentUserId();
+		$result = (new RunningWorkflowPageReader(new HealthScope($userId), $userId))->read($templateId, $page);
+		if ($result === null)
+		{
+			$this->setError(new Error(
+				Loc::getMessage('BIZPROC_TEMPLATE_PROCESSES_RUNNING_ACCESS_DENIED'),
+				'BIZPROC_TEMPLATE_PROCESSES_RUNNING_ACCESS_DENIED',
+			));
+
+			return null;
+		}
+
+		return [
+			'items' => $result['items'],
+			'hasNextPage' => $result['hasNextPage'],
+			'page' => $page,
+		];
+	}
+
+	/**
 	 * Starts the stop of the selected forgotten processes of a template or the hand-over of their tasks to one
 	 * employee. The processes are handled in the background; the answer carries the job to ask the outcome of.
 	 *
@@ -477,6 +541,7 @@ class BizprocTemplateProcesses extends CBitrixComponent implements Controllerabl
 			$this->fillGridInfo();
 			$this->addToolbar();
 			$this->fillGridData();
+			$this->fillWelcome();
 			$this->includeComponentTemplate();
 
 			return;
@@ -607,6 +672,71 @@ class BizprocTemplateProcesses extends CBitrixComponent implements Controllerabl
 	private function isGridAjaxRequest(): bool
 	{
 		return $this->request->get(self::AJAX_RELOAD_PARAM) !== null;
+	}
+
+	/**
+	 * The greeting of the designer goes out with a full render only, until the user has seen it once. Its title
+	 * promises AI, so a portal or a user the AI of the designer is out of reach for gets the variant without it.
+	 */
+	private function fillWelcome(): void
+	{
+		if ($this->isGridAjaxRequest() || $this->isWelcomeShown())
+		{
+			return;
+		}
+
+		$this->arResult['welcome'] = [
+			'isAiAvailable' => $this->isAiAvailable(),
+			'createUrl' => EditorLink::url(EntryPoint::Templates),
+		];
+	}
+
+	private function isWelcomeShown(): bool
+	{
+		$option = \CUserOptions::GetOption(self::WELCOME_OPTION_CATEGORY, self::WELCOME_OPTION_NAME);
+
+		return is_array($option) && ($option[self::WELCOME_OPTION_VALUE_NAME] ?? null) === 'Y';
+	}
+
+	/**
+	 * The AI of the designer is the CoPilot, so the user must be let to it the way the designer decides on its AI
+	 * button; the check of the access is the costly one and goes last.
+	 */
+	private function isAiAvailable(): bool
+	{
+		if (
+			!Loader::includeModule('ai')
+			|| !ServiceLocator::getInstance()->get(RegionAvailabilityServiceInterface::class)->isAvailable()
+		)
+		{
+			return false;
+		}
+
+		// the checker of the ai module takes the zero id for the system user and lets it in
+		$userId = $this->getCurrentUserId();
+		if ($userId <= 0)
+		{
+			return false;
+		}
+
+		// an older build of the ai module fails the request of the service: the greeting loses its AI, not the page
+		try
+		{
+			return $this->hasCopilotAccess($userId);
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+	}
+
+	/** The access of the user to the CoPilot; replaced by tests only. */
+	protected function hasCopilotAccess(int $userId): bool
+	{
+		/** @var CopilotAccessCheckerService $accessChecker */
+		$accessChecker = AiContainer::init()->getItem(CopilotAccessCheckerService::class);
+
+		return $accessChecker->canShowInFrontend($userId);
 	}
 
 	private function getSortColumns(): array
@@ -842,6 +972,8 @@ class BizprocTemplateProcesses extends CBitrixComponent implements Controllerabl
 			'text' => Loc::getMessage('BIZPROC_TEMPLATE_PROCESSES_ADD_BUTTON'),
 			'dataset' => [
 				'toolbar-collapsed-icon' => Icon::ADD,
+				// the greeting of the designer points its hint at this button, {@see welcome-popup.js}
+				'role' => 'bizproc-template-processes-add',
 			],
 			'link' => EditorLink::url(EntryPoint::Templates),
 			'target' => LinkTarget::LINK_TARGET_BLANK,

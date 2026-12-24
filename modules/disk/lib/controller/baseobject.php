@@ -13,13 +13,16 @@ use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkAccessService;
 use Bitrix\Disk\Internals;
+use Bitrix\Disk\Public\Features\PasswordProtectedBadgeFlag;
 use Bitrix\Disk\Public\Provider\ExternalLinkProvider;
 use Bitrix\Disk\Public\Provider\ExternalLinkTariffProvider;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\UrlManager;
 use Bitrix\Main\Analytics\AnalyticsEvent;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
+use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Request;
@@ -124,6 +127,13 @@ abstract class BaseObject extends Internals\Engine\Controller
 		if (!$folder->canDelete($securityContext))
 		{
 			$this->errorCollection[] = new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED'));
+
+			return;
+		}
+
+		if ($folder->refuseStorageRootDeletion($this->getCurrentUser()->getId(), 'deleteTree'))
+		{
+			$this->errorCollection->add($folder->getErrors());
 
 			return;
 		}
@@ -237,21 +247,33 @@ abstract class BaseObject extends Internals\Engine\Controller
 
 	protected function move(Disk\BaseObject $object, Disk\Folder $toFolder)
 	{
+		$movedObject = $this->moveObject($object, $toFolder, $this->errorCollection);
+
+		return $movedObject === null ? null : $this->get($movedObject);
+	}
+
+	protected function moveObject(
+		?Disk\BaseObject $object,
+		Disk\Folder $toFolder,
+		ErrorCollection $errors,
+	): ?Disk\BaseObject
+	{
 		$userId = $this->getCurrentUser()->getId();
-		$securityContext = $object->getStorage()?->getSecurityContext($userId);
+		$securityContext = $object?->getStorage()?->getSecurityContext($userId);
 		//the right to add belongs to the target storage, the rest of the composite right - to the source one
 		$targetSecurityContext = $toFolder->getRealObject()?->getStorage()?->getSecurityContext($userId);
 		if (
-			!$securityContext
+			$object === null
+			|| !$securityContext
 			|| !$targetSecurityContext
 			|| !$object->canRead($securityContext)
 			|| !$object->canMarkDeleted($securityContext)
 			|| !$targetSecurityContext->canAdd($toFolder->getRealObjectId())
 		)
 		{
-			$this->errorCollection[] = new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED'));
+			$errors[] = new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED'));
 
-			return;
+			return null;
 		}
 
 		$movedObject = AuditOperationContextStack::runWithContext(
@@ -266,12 +288,12 @@ abstract class BaseObject extends Internals\Engine\Controller
 		);
 		if (!$movedObject)
 		{
-			$this->errorCollection->add($object->getErrors());
+			$errors->add($object->getErrors());
 
-			return;
+			return null;
 		}
 
-		return $this->get($movedObject);
+		return $movedObject;
 	}
 
 	protected function generateExternalLink(Disk\BaseObject $object)
@@ -437,6 +459,9 @@ abstract class BaseObject extends Internals\Engine\Controller
 				'deathTime' => $extLink->getDeathTime(),
 				'deathTimeTimestamp' => $extLink->hasDeathTime() ? $extLink->getDeathTime()->getTimestamp() : null,
 				'isBoard' => $isBoard,
+				'isPasswordProtected' => $object instanceof Disk\File
+					&& $object->isPasswordProtected()
+					&& Feature::isEnabled(PasswordProtectedBadgeFlag::class),
 			],
 		];
 	}

@@ -23,6 +23,7 @@ class Manager
 	protected $stime = [];
 	/** @var array<string, array{source: Connection, connection: Connection}> */
 	protected $databaseConnectionClones = [];
+	private ?ApacheSuperset $supersetService = null;
 
 	/**
 	 * Singleton instance production.
@@ -37,6 +38,27 @@ class Manager
 		}
 
 		return static::$instance;
+	}
+
+	/**
+	 * The Superset service, one for the hit: it keeps the connectors of the data sources, so whoever reads the tables
+	 * of the catalog after the list takes them without another round of the events.
+	 *
+	 * Unlike createService(), it does not switch the service the statistics of the current request are written for.
+	 */
+	public function getSupersetService(): ApacheSuperset
+	{
+		$this->supersetService ??= new ApacheSuperset($this);
+
+		return $this->supersetService;
+	}
+
+	/**
+	 * Drops the Superset service of the hit: the next call builds it and its connectors again.
+	 */
+	public function forgetSupersetService(): void
+	{
+		$this->supersetService = null;
 	}
 
 	/**

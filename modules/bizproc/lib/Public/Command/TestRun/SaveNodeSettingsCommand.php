@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Command\TestRun;
 
-use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Service\TestRun\FieldLiteralConverter;
 use Bitrix\Bizproc\Internal\Service\TestRun\NodeDecisionBuilder;
 use Bitrix\Bizproc\Internal\Service\TestRun\SafetyPolicy;
 use Bitrix\Bizproc\Public\Provider\TestRun\NodeSettingsProvider;
@@ -147,7 +147,6 @@ final class SaveNodeSettingsCommand extends AbstractCommand
 		return ['values' => $values, 'portId' => $port['id'] ?? null];
 	}
 
-	/** An empty value is kept as it is: dropped, it would let the form start from the last run. Data: `values`. */
 	private function convertPinValues(array $values, NodeSettingsForm $form, NodeSettingsProvider $provider): Result
 	{
 		$documentType = $provider->documentTypeOf($this->templateId);
@@ -156,59 +155,6 @@ final class SaveNodeSettingsCommand extends AbstractCommand
 			return (new Result())->addError(ErrorCode::InvalidValues->createError());
 		}
 
-		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
-		$invalidFields = [];
-		foreach ($form->outputs as $output)
-		{
-			$name = $output['Id'];
-			if (!array_key_exists($name, $values) || \CBPHelper::isEmptyValue($values[$name]))
-			{
-				continue;
-			}
-
-			$fieldErrors = [];
-			$values[$name] = $documentService->getFieldInputValue(
-				$documentType,
-				$output,
-				$name,
-				[$name => $this->toInputValue($documentService, $documentType, $output, $values[$name])],
-				$fieldErrors,
-			);
-			if ($fieldErrors !== [])
-			{
-				$invalidFields[] = $name;
-			}
-		}
-
-		if ($invalidFields !== [])
-		{
-			return (new Result())->addError(ErrorCode::InvalidValues->createError(['fields' => $invalidFields]));
-		}
-
-		return (new Result())->setData(['values' => $values]);
-	}
-
-	/**
-	 * The user type reads several users from one line, `user_1,user_2`: a list of them, as the form and the last run
-	 * give it, would keep only the first one.
-	 */
-	private function toInputValue(
-		\CBPDocumentService $documentService,
-		array $documentType,
-		array $output,
-		mixed $value,
-	): mixed
-	{
-		if (
-			is_array($value)
-			&& array_is_list($value)
-			&& $documentService->getFieldTypeObject($documentType, FieldType::normalizeProperty($output))?->getBaseType()
-				=== FieldType::USER
-		)
-		{
-			return implode(',', array_filter($value, 'is_string'));
-		}
-
-		return $value;
+		return (new FieldLiteralConverter())->convert($documentType, array_column($form->outputs, null, 'Id'), $values);
 	}
 }

@@ -167,7 +167,13 @@ class Add implements ObserverInterface
 			$query .= ($query !== '' ? ',' : '') . '(' . $userId . ')';
 		}
 
-		$sqlString = $helper->getInsertIgnore(CounterTable::getTableName(), "(USER_ID)", " VALUES " . $query);
+		$sqlString = $helper->getInsertIgnore(
+			CounterTable::getTableName(),
+			// @phpstan-ignore argument.type (the PHPDoc of SqlHelper::getInsertIgnore() types the SQL parts as integer)
+			"(USER_ID)",
+			// @phpstan-ignore argument.type (the PHPDoc of SqlHelper::getInsertIgnore() types the SQL parts as integer)
+			" VALUES " . $query,
+		);
 		$connection->query($sqlString);
 
 		CounterTable::cleanCache();

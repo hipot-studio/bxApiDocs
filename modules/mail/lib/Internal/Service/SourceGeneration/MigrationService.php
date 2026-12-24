@@ -337,15 +337,22 @@ class MigrationService
 	 * Accepts a validated connection snapshot without advancing the migration.
 	 *
 	 * A repeated acceptance of the same operation may rotate credentials while its
-	 * generation is still being prepared. All other snapshot fields identify the
+	 * generation is still being prepared, and of a Mailhost generation once it serves the
+	 * mailbox {@see SwitchedSecretRotation}. All other snapshot fields identify the
 	 * physical source and are immutable. The operation lock is shared with run(), so a
 	 * credential rotation cannot race the final switch.
+	 *
+	 * The owner named by the issue of the kit is weighed on every stage once it is passed: a transfer
+	 * in progress takes its kit only for the owner of the mailbox, before anything of the target is
+	 * touched and again under the lock the generation is written under, and a switched mailbox the
+	 * same way {@see SwitchedSecretRotation}. A call without it takes the kit as it is.
 	 */
 	public function acceptSnapshot(
 		int $mailboxId,
 		string $operationId,
 		ConnectionSnapshot $snapshot,
 		string $migratorService = '',
+		?IssuedOwner $issuedOwner = null,
 	): Result
 	{
 		$result = new Result();
@@ -390,6 +397,25 @@ class MigrationService
 					$knownStage,
 				);
 
+				/*
+					The other one: Mailhost takes the app passwords of a mailbox back when its owner
+					changes the password, and the kit brings a new one for the generation already serving it.
+				*/
+				$rotated = $this->secretRotation()->rotate(
+					$mailboxId,
+					$operationId,
+					$snapshot,
+					trim($migratorService),
+					$issuedOwner,
+				);
+				if (!$rotated->isSuccess())
+				{
+					return $result
+						->setData(['stage' => $knownStage])
+						->addErrors($rotated->getErrors())
+					;
+				}
+
 				return $result->setData(['stage' => $knownStage]);
 			}
 
@@ -424,6 +450,18 @@ class MigrationService
 						self::ERROR_MAILBOX_NOT_SUPPORTED,
 					))
 				;
+			}
+
+			if ($issuedOwner !== null && !$issuedOwner->confirms($this->fetchMailboxOwnerId($mailboxId)))
+			{
+				return $this->refuseTheTransferKitOwner(
+					$result,
+					$mailboxId,
+					$operationId,
+					(int)($knownGeneration['ID'] ?? 0),
+					$knownStage,
+					$issuedOwner,
+				);
 			}
 
 			/*
@@ -481,6 +519,7 @@ class MigrationService
 					$imapDirectories,
 					$folderOutcomes,
 					$result,
+					$issuedOwner,
 				);
 			}
 			finally
@@ -1007,10 +1046,11 @@ class MigrationService
 			;
 		}
 
+		$stage = $this->readStage($generation);
 		if ($this->isCancellationRequested($generation))
 		{
 			return $result
-				->setData(['stage' => $this->readStage($generation)])
+				->setData(['stage' => $stage])
 				->addError(new Error(
 					'The migration operation is being cancelled',
 					self::ERROR_CANCEL_REQUESTED,
@@ -1018,22 +1058,21 @@ class MigrationService
 			;
 		}
 
-		/*
-			The emergency brake comes before initialization or pass work: no operation
-			starts and no prepared generation is synchronized any further. A mailbox that
-			has already switched is not touched by it - it keeps working on the source it
-			was handed over to, and no legacy path returns to the rows of all generations.
-		*/
+		if ($stage->isFinal())
+		{
+			return $result->setData([
+				'stage' => $stage,
+				'manualControlled' => false,
+				'manualWaiting' => false,
+			]);
+		}
+
 		$refusal = $this->findRolloutRefusal($mailboxId);
 		if ($refusal !== null)
 		{
-			$stage = $this->getStage($mailboxId, $operationId);
-			$result->setData(['stage' => $stage]);
-
-			return $stage->isFinal() ? $result : $result->addError($refusal);
+			return $result->setData(['stage' => $stage])->addError($refusal);
 		}
 
-		$stage = $this->readStage($generation);
 		if ($stage === MigrationStage::ResettingImport)
 		{
 			$manualState = $this->manualControl->invalidateForResetUnderLock($mailboxId, $operationId);
@@ -1088,11 +1127,6 @@ class MigrationService
 	{
 		$result = new Result();
 		$stage = $this->readStage($generation);
-
-		if ($stage->isFinal())
-		{
-			return $result->setData(['stage' => $stage]);
-		}
 
 		$generationId = (int)$generation['ID'];
 		$connection = $this->extractConnection($generation);
@@ -1629,7 +1663,7 @@ class MigrationService
 	/**
 	 * The hand-over itself, with the mailbox already held.
 	 *
-	 * The lock is a lease of {@see Helper\Mailbox::getTimeout()} seconds, the same one every
+	 * The lock is a lease of {@see Helper\Mailbox::getSyncLockLease()} seconds, the same one every
 	 * synchronization of the module works under, so a delta longer than that lets the regular
 	 * synchronization back in. That is why the pass of the delta is bounded as well: what it
 	 * cannot finish it hands to the next run of the operation, which takes the lock anew - and
@@ -3783,6 +3817,7 @@ class MigrationService
 		array $imapDirectories,
 		array $folderOutcomes,
 		Result $result,
+		?IssuedOwner $issuedOwner = null,
 	): Result
 	{
 		$connection = Application::getConnection();
@@ -3817,6 +3852,23 @@ class MigrationService
 			}
 
 			$generation = $this->findGenerationInLockedState($state, $operationId);
+			if ($issuedOwner !== null && !$issuedOwner->confirms((int)$mailbox['USER_ID']))
+			{
+				$this->rollbackSnapshotAcceptance($connection);
+				$stage = $generation === null
+					? $this->safeStage($mailboxId, $operationId)
+					: $this->readStage($generation);
+
+				return $this->refuseTheTransferKitOwner(
+					$result,
+					$mailboxId,
+					$operationId,
+					(int)($generation['ID'] ?? 0),
+					$stage,
+					$issuedOwner,
+				);
+			}
+
 			if ($generation === null)
 			{
 				$pending = $this->findPreparingGenerationInLockedState($state);
@@ -3958,6 +4010,11 @@ class MigrationService
 		}
 	}
 
+	protected function secretRotation(): SwitchedSecretRotation
+	{
+		return new SwitchedSecretRotation();
+	}
+
 	protected function updateSnapshotSecrets(int $generationId, array $fields): UpdateResult
 	{
 		return MailboxSourceGenerationTable::update($generationId, $fields);
@@ -3966,7 +4023,8 @@ class MigrationService
 	/**
 	 * The same backfill for an operation whose switch has already happened.
 	 *
-	 * Such an acceptance is answered with the final stage and writes nothing else, so without this the
+	 * Such an acceptance is answered with the final stage and writes nothing else of the connection but
+	 * the secrets {@see SwitchedSecretRotation}, so without this the
 	 * number promised "by a later kit" would never arrive at a mailbox that moved before the row of the
 	 * directory was installed - the one case the promise was made for. The write goes under the lock of
 	 * the operation, the same one a pass of the migration takes, so no switch can run beside it.
@@ -4060,6 +4118,54 @@ class MigrationService
 		{
 			return MigrationStage::Legacy;
 		}
+	}
+
+	private function fetchMailboxOwnerId(int $mailboxId): int
+	{
+		$mailbox = MailboxTable::getList([
+			'select' => ['USER_ID'],
+			'filter' => ['=ID' => $mailboxId],
+			'limit' => 1,
+		])->fetch();
+
+		return $mailbox === false ? 0 : (int)$mailbox['USER_ID'];
+	}
+
+	/**
+	 * Neither the identifier named by the issue nor the owner of the mailbox is written anywhere: which of
+	 * the three states the issue named is enough to tell what happened.
+	 */
+	private function refuseTheTransferKitOwner(
+		Result $result,
+		int $mailboxId,
+		string $operationId,
+		int $generationId,
+		MigrationStage $stage,
+		IssuedOwner $issuedOwner,
+	): Result
+	{
+		$named = match (true)
+		{
+			!$issuedOwner->isStated() => 'the issue named no owner',
+			$issuedOwner->portalUserId() === null => 'the issue named the mailbox bound to nobody',
+			default => 'the issue named another owner',
+		};
+		MigrationMetrics::journalOperation(
+			'transfer kit owner unconfirmed',
+			$mailboxId,
+			$operationId,
+			$generationId,
+			$stage->value,
+			$named,
+		);
+
+		return $result
+			->setData(['stage' => $stage])
+			->addError(new Error(
+				'The kit of the transfer was not accepted: ' . $named,
+				SwitchedSecretRotation::ERROR_OWNER_UNCONFIRMED,
+			))
+		;
 	}
 
 	private function fetchMailboxServerType(int $mailboxId): ?string
@@ -4156,37 +4262,7 @@ class MigrationService
 		string $migratorService,
 	): bool
 	{
-		if (!ConnectionSnapshot::isCompleteStorage($generation))
-		{
-			return false;
-		}
-
-		$stored = ConnectionSnapshot::fromStorage($generation)->toStorageFields();
-		$accepted = $snapshot->toStorageFields();
-		/*
-			The passwords are left out because they are the one thing a repeated kit is expected to
-			bring anew, and the number of the mail service because it is no part of the connection at
-			all: the identity of a source is its address, its host, its port and its login, while the
-			number is a reference into the directory of this module. The other side names the service
-			by name and leaves the number at zero for this module to resolve, so the same mailbox
-			arrives with a zero before the row of the directory exists and with a number afterwards.
-			Counted as identity, that alone would refuse every later kit of the operation.
-		*/
-		unset($stored['PASSWORD'], $stored['SMTP_PASSWORD'], $stored['SERVICE_ID']);
-		unset($accepted['PASSWORD'], $accepted['SMTP_PASSWORD'], $accepted['SERVICE_ID']);
-
-		foreach ($accepted as $field => $value)
-		{
-			if (($stored[$field] ?? null) !== $value)
-			{
-				return false;
-			}
-		}
-
-		$options = is_array($generation['OPTIONS'] ?? null) ? $generation['OPTIONS'] : [];
-		$storedMigratorService = trim((string)($options[MailboxSourceGenerationTable::OPTION_MIGRATOR_SERVICE] ?? ''));
-
-		return $storedMigratorService === $migratorService;
+		return $snapshot->hasSameIdentityAs($generation, $migratorService);
 	}
 
 	private function createGenerationFromSnapshot(

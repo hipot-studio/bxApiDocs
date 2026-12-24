@@ -4,6 +4,7 @@ namespace Bitrix\Location\Source\Osm\Api;
 
 use Bitrix\Location\Exception\RuntimeException;
 use Bitrix\Location\Source\Osm\OsmSource;
+use Bitrix\Location\Source\Osm\Token;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
@@ -34,6 +35,8 @@ final class Api
 	/** @var OsmSource */
 	private $source;
 
+	private RejectedTokenRetry $rejectedTokenRetry;
+
 	/**
 	 * Api constructor.
 	 * @param OsmSource $source
@@ -41,13 +44,14 @@ final class Api
 	public function __construct(OsmSource $source)
 	{
 		$this->source = $source;
+		$this->rejectedTokenRetry = new RejectedTokenRetry(
+			fn(string $rejectedToken): ?Token => $this->source->refreshRejectedToken($rejectedToken),
+		);
 	}
 
 	public function search(array $options): array
 	{
-		$client = $this->makeHttpClient();
-
-		$body = $client->get(
+		return $this->sendGet(
 			$this->buildUrl(
 				'location',
 				'search',
@@ -62,14 +66,10 @@ final class Api
 				)
 			)
 		);
-
-		return $this->getResponse($client, $body);
 	}
 
 	public function autocomplete(array $options): array
 	{
-		$client = $this->makeHttpClient();
-
 		$queryData = [
 			'q' =>  $options['q'],
 			'limit' => isset($options['limit']) ? (int)$options['limit'] : self::API_AUTOCOMPLETE_LIMIT,
@@ -82,7 +82,7 @@ final class Api
 			$queryData['lon'] = $options['lon'];
 		}
 
-		$body = $client->get(
+		return $this->sendGet(
 			$this->buildUrl(
 				'autocomplete',
 				'autocomplete',
@@ -91,15 +91,11 @@ final class Api
 				)
 			)
 		);
-
-		return $this->getResponse($client, $body);
 	}
 
 	public function lookup(array $options): array
 	{
-		$client = $this->makeHttpClient();
-
-		$body = $client->get(
+		return $this->sendGet(
 			$this->buildUrl(
 				'location',
 				'lookup',
@@ -113,15 +109,11 @@ final class Api
 				)
 			)
 		);
-
-		return $this->getResponse($client, $body);
 	}
 
 	public function details(array $options): array
 	{
-		$client = $this->makeHttpClient();
-
-		$body = $client->get(
+		return $this->sendGet(
 			$this->buildUrl(
 				'location',
 				'details',
@@ -138,15 +130,11 @@ final class Api
 				)
 			)
 		);
-
-		return $this->getResponse($client, $body);
 	}
 
 	public function reverse(array $options): array
 	{
-		$client = $this->makeHttpClient();
-
-		$body = $client->get(
+		return $this->sendGet(
 			$this->buildUrl(
 				'location',
 				'reverse',
@@ -162,8 +150,6 @@ final class Api
 				)
 			)
 		);
-
-		return $this->getResponse($client, $body);
 	}
 
 	public function reverseBatch(array $options): array
@@ -197,10 +183,7 @@ final class Api
 			http_build_query(['action' => 'osmgateway.location.reverseBatch'])
 		);
 
-		$client = $this->makeHttpClientWithTimeout(self::HTTP_BATCH_TIMEOUT, self::HTTP_BATCH_TIMEOUT);
-		$body = $client->post($url, $this->wrapQueryData($queryData));
-
-		return $this->getResponse($client, $body);
+		return $this->sendBatchPost($url, $this->wrapQueryData($queryData));
 	}
 
 	public function detailsBatch(array $options): array
@@ -235,10 +218,7 @@ final class Api
 			http_build_query(['action' => 'osmgateway.location.detailsBatch'])
 		);
 
-		$client = $this->makeHttpClientWithTimeout(self::HTTP_BATCH_TIMEOUT, self::HTTP_BATCH_TIMEOUT);
-		$body = $client->post($url, $this->wrapQueryData($queryData));
-
-		return $this->getResponse($client, $body);
+		return $this->sendBatchPost($url, $this->wrapQueryData($queryData));
 	}
 
 	public function getStaticMap(
@@ -249,9 +229,7 @@ final class Api
 		int $height,
 	): array
 	{
-		$client = $this->makeHttpClient();
-
-		$body = $client->get(
+		$response = $this->sendGet(
 			$this->buildUrl(
 				'staticmap',
 				'get',
@@ -265,17 +243,50 @@ final class Api
 			)
 		);
 
-		$response = $this->getResponse($client, $body);
-
 		$response['data'] = isset($response['data']) ? base64_decode($response['data']) : null;
 
 		return $response;
 	}
 
-	private function getResponse(HttpClient $client, string $body): array
+	private function sendGet(string $url): array
 	{
-		$status = $client->getStatus();
+		return $this->send(
+			function (string $token) use ($url): array {
+				$client = $this->makeHttpClient($token);
+				$body = $client->get($url);
 
+				return [$client->getStatus(), $body];
+			},
+		);
+	}
+
+	private function sendBatchPost(string $url, array $postData): array
+	{
+		return $this->send(
+			function (string $token) use ($url, $postData): array {
+				$client = $this->makeHttpClientWithTimeout(
+					self::HTTP_BATCH_TIMEOUT,
+					self::HTTP_BATCH_TIMEOUT,
+					$token,
+				);
+				$body = $client->post($url, $postData);
+
+				return [$client->getStatus(), $body];
+			},
+		);
+	}
+
+	private function send(\Closure $send): array
+	{
+		$token = $this->source->getOsmToken();
+
+		[$status, $body] = $this->rejectedTokenRetry->run($token ? $token->getToken() : '', $send);
+
+		return $this->getResponse($status, $body);
+	}
+
+	private function getResponse(int $status, string|false $body): array
+	{
 		if ($body === false)
 		{
 			return [];
@@ -298,15 +309,13 @@ final class Api
 		return is_array($response) ? $response : [];
 	}
 
-	private function makeHttpClient(): HttpClient
+	private function makeHttpClient(string $token): HttpClient
 	{
-		return $this->makeHttpClientWithTimeout(self::HTTP_SOCKET_TIMEOUT, self::HTTP_STREAM_TIMEOUT);
+		return $this->makeHttpClientWithTimeout(self::HTTP_SOCKET_TIMEOUT, self::HTTP_STREAM_TIMEOUT, $token);
 	}
 
-	private function makeHttpClientWithTimeout(int $socketTimeout, int $streamTimeout): HttpClient
+	private function makeHttpClientWithTimeout(int $socketTimeout, int $streamTimeout, string $token): HttpClient
 	{
-		$token = $this->source->getOsmToken();
-
 		$result = new HttpClient(
 			[
 				'version' => self::HTTP_VERSION,
@@ -317,7 +326,7 @@ final class Api
 
 		$result->setHeader(
 			'Authorization',
-			sprintf('Bearer %s', ($token ? $token->getToken() : ''))
+			sprintf('Bearer %s', $token)
 		);
 
 		$result->setHeader('Bx-Location-Osm-Host', $this->source->getOsmHostName());

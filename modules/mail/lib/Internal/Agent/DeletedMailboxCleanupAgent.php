@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Internal\Agent;
 
 use Bitrix\Mail\Internals\MailboxSourceGenerationTable;
+use Bitrix\Mail\Internals\MailContactMailboxTable;
 use Bitrix\Mail\Internals\MessageConversationActivityTable;
 use Bitrix\Mail\Internals\MessageConversationMemberTable;
 use Bitrix\Mail\Internals\MessageConversationTable;
@@ -398,6 +399,7 @@ final class DeletedMailboxCleanupAgent
 			MessageConversationActivityTable::getTableName(),
 			MessageConversationMemberTable::getTableName(),
 			MessageConversationTable::getTableName(),
+			MailContactMailboxTable::getTableName(),
 		];
 	}
 
@@ -418,6 +420,7 @@ final class DeletedMailboxCleanupAgent
 			'b_mail_message_conversation' => ['ID'],
 			'b_mail_message_conversation_member' => ['MESSAGE_ID'],
 			'b_mail_message_conversation_activity' => ['CONVERSATION_ID', 'SCOPE_KEY'],
+			'b_mail_contact_mailbox' => ['CONTACT_ID'],
 			'b_mail_entity_options', 'b_mail_entity_data' => ['ENTITY_TYPE', 'ENTITY_ID', 'PROPERTY_NAME'],
 		};
 	}

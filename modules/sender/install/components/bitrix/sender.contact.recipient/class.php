@@ -371,9 +371,6 @@ class ContactRecipientSenderComponent extends Bitrix\Sender\Internals\CommonSend
 		$gridOptions = new GridOptions($this->arParams['GRID_ID']);
 		$sorting = $gridOptions->getSorting(array('sort' => $defaultSort));
 
-		$by = key($sorting['sort']);
-		$order = mb_strtoupper(current($sorting['sort'])) === 'ASC' ? 'ASC' : 'DESC';
-
 		$list = array();
 		foreach ($this->getUiGridColumns() as $column)
 		{
@@ -385,12 +382,28 @@ class ContactRecipientSenderComponent extends Bitrix\Sender\Internals\CommonSend
 			$list[] = $column['sort'];
 		}
 
-		if (!in_array($by, $list))
+		return $this->makeGridOrder((array)$sorting['sort'], $list);
+	}
+
+	protected function makeGridOrder(array $sort, array $sortableFields): array
+	{
+		$defaultSort = ['ID' => 'DESC'];
+
+		$by = key($sort);
+		$order = mb_strtoupper((string)current($sort)) === 'ASC' ? 'ASC' : 'DESC';
+
+		if ($by === null || !in_array($by, $sortableFields, true))
 		{
 			return $defaultSort;
 		}
 
-		return array($by => $order);
+		if ($by === 'ID')
+		{
+			return ['ID' => $order];
+		}
+
+		// Sorted columns repeat values, so without a unique tiebreaker LIMIT/OFFSET pages overlap.
+		return [$by => $order, 'ID' => $order];
 	}
 
 	protected function setUiGridColumns()

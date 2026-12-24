@@ -18,6 +18,7 @@ class ScheduledData
 		public ?int $byMonth = null,
 		public ?int $byMonthDay = null,
 		public array $byWeekDay = [],
+		public bool $spreadStart = false,
 	)
 	{
 	}
@@ -32,6 +33,7 @@ class ScheduledData
 			'BY_WEEK_DAY' => $this->byWeekDay,
 			'BY_MONTH_DAY' => $this->byMonthDay,
 			'BY_MONTH' => $this->byMonth,
+			'SPREAD_START' => $this->spreadStart,
 		];
 	}
 
@@ -48,6 +50,7 @@ class ScheduledData
 			byMonth: isset($byMonth) ? (int)(is_array($byMonth) ? reset($byMonth) : $byMonth) : null,
 			byMonthDay: isset($byMonthDay) ? (int)(is_array($byMonthDay) ? reset($byMonthDay) : $byMonthDay) : null,
 			byWeekDay: is_array($data['BY_WEEK_DAY'] ?? null) ? $data['BY_WEEK_DAY'] : [],
+			spreadStart: in_array($data['SPREAD_START'] ?? false, [true, 'Y', 1, '1'], true),
 		);
 	}
 }

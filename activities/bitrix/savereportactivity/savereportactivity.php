@@ -23,7 +23,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPSaveReportActivity extends CBPActivity
+class CBPSaveReportActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	private const PROP_USER_ID = 'UserId';
 	private const PROP_REPORT_TEXT = 'ReportText';
@@ -175,7 +175,26 @@ class CBPSaveReportActivity extends CBPActivity
 				'Name' => Loc::getMessage('TIMEMAN_SAVE_REPORT_PROP_CONVERT_MARKDOWN'),
 				'FieldName' => 'convert_markdown',
 				'Type' => FieldType::BOOL,
-				'Default' => true,
+				'Default' => 'Y',
+				// The old default and AI agents saved a boolean, the old dialog saved an empty value,
+				// and the AI passthrough keeps them on a save, while the switch of the form is on only for 'Y'.
+				// Show them as the node runs them; only a node without the setting gets the default.
+				'Getter' => static function ($dialog, $property, $activity): mixed {
+					$properties = $activity['Properties'] ?? null;
+					if (!is_array($properties) || !array_key_exists(self::PROP_CONVERT_MARKDOWN, $properties))
+					{
+						return $property['Default'];
+					}
+
+					$value = $properties[self::PROP_CONVERT_MARKDOWN];
+					if (is_bool($value) || CBPHelper::isEmptyValue($value))
+					{
+						return CBPHelper::getBool($value) ? 'Y' : 'N';
+					}
+
+					return $value;
+				},
+				'Setter' => static fn($value): array => [self::PROP_CONVERT_MARKDOWN => $value],
 			],
 		];
 	}

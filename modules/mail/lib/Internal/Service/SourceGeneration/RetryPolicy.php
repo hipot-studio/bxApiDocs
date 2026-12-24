@@ -416,6 +416,7 @@ final class RetryPolicy
 			MigrationService::ERROR_GENERATION_NOT_CREATED,
 			MigrationService::ERROR_SWITCH_AUTHORIZATION_NOT_SAVED,
 			MigrationService::ERROR_CANCEL_NOT_SAVED,
+			SwitchedSecretRotation::ERROR_NOT_ROTATED,
 		], true))
 		{
 			return self::CLASS_RETRYABLE;

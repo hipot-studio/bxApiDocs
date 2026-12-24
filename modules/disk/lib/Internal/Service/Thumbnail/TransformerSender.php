@@ -11,6 +11,7 @@ use Bitrix\Disk\Internal\Enum\Thumbnail\ThumbnailKind;
 use Bitrix\Disk\Internal\Model\ThumbnailQueueTable;
 use Bitrix\Disk\Internal\Repository\Thumbnail\FilePreviewRepository;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Public\Enum\ContentEncryptionState;
 use Bitrix\Disk\Version;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UI\Viewer\Transformation\CallbackHandler;
@@ -90,6 +91,13 @@ class TransformerSender
 		)
 		{
 			return SendOutcome::Dropped;
+		}
+
+		// The transformer cannot open a document encrypted with a password: nothing is ordered for it, and
+		// the row leaves the active queue as finally refused (Dropped retires only obsolete video uploads).
+		if ($this->isPasswordProtectedContent($file, $isCurrentVersion, $fileId))
+		{
+			return SendOutcome::Fail;
 		}
 
 		$name = $isCurrentVersion ? null : $this->findVersionName($file, $fileId);
@@ -197,6 +205,23 @@ class TransformerSender
 	private function hasViewWithoutImage(int $fileId): bool
 	{
 		return $this->previews->hasView($fileId) && !$this->previews->hasPreviewImage($fileId);
+	}
+
+	/**
+	 * Only a checked state refuses the row: it fails for good, and a cloud compound file left unchecked may be a
+	 * renamed .doc. The viewer, whose refusal lasts a request, goes by the guess too (refusesConversion()).
+	 */
+	private function isPasswordProtectedContent(File $file, bool $isCurrentVersion, int $fileId): bool
+	{
+		$resolver = File::getContentEncryptionResolver();
+		if ($isCurrentVersion)
+		{
+			return $resolver->resolve($file) === ContentEncryptionState::Encrypted;
+		}
+
+		$version = Version::load(['=OBJECT_ID' => $file->getId(), '=FILE_ID' => $fileId]);
+
+		return $version instanceof Version && $resolver->resolveVersion($version) === ContentEncryptionState::Encrypted;
 	}
 
 	private function findVersionName(File $file, int $fileId): ?string

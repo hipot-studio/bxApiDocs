@@ -51,7 +51,9 @@ class StopWorktimeManager extends WorktimeManager
 			return $record;
 		}
 
-		$record->stopWork($this->worktimeRecordForm, $this->getRecordedStopTimestamp($record));
+		$limitWorkAndPausesToStop = $this->worktimeRecordForm->isSystem === true
+			&& $this->worktimeRecordForm->isPlannedAutoClose;
+		$record->stopWork($this->worktimeRecordForm, $this->getRecordedStopTimestamp($record), $limitWorkAndPausesToStop);
 
 		return $record;
 	}

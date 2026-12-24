@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\StaffTrack\Public\Provider;
 
+use Bitrix\StaffTrack\Dictionary\OfficesAccess;
+
 /**
  * The tile of the office directory as the portal outside the module asks for it: one answer that
  * carries both the rule of whether the tile is shown at all and everything it is drawn from, so no
@@ -13,9 +15,19 @@ class OfficesTileProvider
 {
 	public function getTile(): ?array
 	{
-		if (!$this->isFeatureAvailable())
+		$access = $this->getOfficesAccess();
+		if ($access === OfficesAccess::HIDDEN)
 		{
 			return null;
+		}
+
+		if ($access === OfficesAccess::TARIFF_LOCKED)
+		{
+			return [
+				'count' => 0,
+				'url' => $this->getPageUrl(),
+				'isTariffLocked' => true,
+			];
 		}
 
 		$count = $this->getCount();
@@ -27,13 +39,13 @@ class OfficesTileProvider
 
 		return [
 			'count' => $count,
-			'url' => $this->getSiteDir() . OfficesMenuItemProvider::PAGE_PATH,
+			'url' => $this->getPageUrl(),
 		];
 	}
 
-	protected function isFeatureAvailable(): bool
+	protected function getOfficesAccess(): OfficesAccess
 	{
-		return (new OfficesAvailabilityProvider())->isAvailable();
+		return (new OfficesAvailabilityProvider())->getAccess();
 	}
 
 	protected function getCount(): int
@@ -44,5 +56,10 @@ class OfficesTileProvider
 	protected function getSiteDir(): string
 	{
 		return defined('SITE_DIR') ? SITE_DIR : '/';
+	}
+
+	private function getPageUrl(): string
+	{
+		return $this->getSiteDir() . OfficesMenuItemProvider::PAGE_PATH;
 	}
 }

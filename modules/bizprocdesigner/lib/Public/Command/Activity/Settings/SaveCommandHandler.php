@@ -93,7 +93,7 @@ class SaveCommandHandler
 			]
 		);
 
-		if ($activity->isActivated && $errors)
+		if ($activity->isActivated && $activity->isHostActivated && $errors)
 		{
 			foreach ($errors as $error)
 			{

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\StaffTrack\Internal\Service\Office;
 
+use Bitrix\StaffTrack\Dictionary\OfficesAccess;
 use Bitrix\StaffTrack\Feature;
 
 /**
@@ -20,12 +21,53 @@ use Bitrix\StaffTrack\Feature;
  */
 class OfficesAvailability
 {
-	public function isAvailable(): bool
+	public function getAccess(): OfficesAccess
 	{
-		return $this->isCheckInEnabled()
-			&& $this->isOfficesFlagEnabled()
+		if (!$this->isCheckInEnabled())
+		{
+			return OfficesAccess::HIDDEN;
+		}
+
+		return $this->getAccessIgnoringCheckInSwitch();
+	}
+
+	/**
+	 * The same verdict with the switch of the check-in left out, and nothing else: the flag of the offices, the
+	 * region and the tariff are asked in the same order. It is for a surface that locks itself while the check-in is
+	 * switched off rather than disappearing - the settings of the start of the day from the office - and it is not an
+	 * answer to whether the offices work: that is {@see getAccess()} alone.
+	 */
+	public function getAccessIgnoringCheckInSwitch(): OfficesAccess
+	{
+		$isVisible = $this->isOfficesFlagEnabled()
 			&& $this->isGeoFeaturesAvailableByRegion()
 		;
+		if (!$isVisible)
+		{
+			return OfficesAccess::HIDDEN;
+		}
+
+		if (!$this->isAllowedByTariff())
+		{
+			return OfficesAccess::TARIFF_LOCKED;
+		}
+
+		return OfficesAccess::AVAILABLE;
+	}
+
+	public function isAvailable(): bool
+	{
+		return $this->getAccess() === OfficesAccess::AVAILABLE;
+	}
+
+	public function isVisible(): bool
+	{
+		return $this->getAccess() !== OfficesAccess::HIDDEN;
+	}
+
+	public function isTariffLocked(): bool
+	{
+		return $this->getAccess() === OfficesAccess::TARIFF_LOCKED;
 	}
 
 	protected function isCheckInEnabled(): bool
@@ -41,5 +83,10 @@ class OfficesAvailability
 	protected function isGeoFeaturesAvailableByRegion(): bool
 	{
 		return Feature::isGeoFeaturesAvailableByRegion();
+	}
+
+	protected function isAllowedByTariff(): bool
+	{
+		return (new OfficesTariffRule())->isAllowed();
 	}
 }

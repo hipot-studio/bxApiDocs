@@ -2,8 +2,9 @@
 namespace Bitrix\Intranet\Integration\Timeman;
 
 use Bitrix\Intranet\Settings\Tools\ToolsManager;
-use Bitrix\Main\Config\Option;
+use Bitrix\Main\Application;
 use \Bitrix\Main\Type\Date;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Loader;
 use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Main\ORM\Query\Query;
@@ -13,35 +14,57 @@ class Worktime
 	const STATUS_OPENED = "O";
 	const STATUS_CLOSED = "C";
 
-	private static function addTMDayInfoToOption($fields)
+	private const CACHE_TTL = 86400;
+	private const CACHE_ID = 'intranet_ustat_online_timeman';
+	private const CACHE_TABLE_ID = 'intranet_ustat_online';
+	private const RESTORE_LOOKBACK = 172800;
+
+	private static function addTMDayInfo(int $userId, string $workDayStatus): void
 	{
-		$data = Option::get("intranet", "ustat_online_timeman", "");
-		if (!empty($data))
-		{
-			$data = unserialize($data, ["allowed_classes" => false]);
-		}
+		$newValue = self::getCurrentTMDayInfo() ?? [
+			"date" => (new Date())->getTimestamp(),
+			"tm_days" => [],
+		];
+		$newValue["tm_days"][$userId] = $workDayStatus;
 
-		$optionDate = isset($data["date"]) && is_numeric($data["date"]) ? $data["date"] : 0;
-		$currentDate = new Date;
-		$currentDate = $currentDate->getTimestamp();
-
-		if (!$optionDate || $currentDate > $optionDate)
-		{
-			$newValue = [
-				"date" => $currentDate
-			];
-			$newValue["tm_days"][$fields["userId"]] = $fields["workDayStatus"];
-		}
-		else
-		{
-			$newValue = $data;
-			$newValue["tm_days"][$fields["userId"]] = $fields["workDayStatus"];
-		}
-
-		Option::set("intranet", "ustat_online_timeman", serialize($newValue));
+		self::saveTMDayInfo($newValue);
 
 		$currentTMDayData = self::getTMDayData();
 		self::sendPush($currentTMDayData);
+	}
+
+	private static function getCurrentTMDayInfo(): ?array
+	{
+		$data = self::readTMDayInfo();
+		if ($data === null)
+		{
+			self::getTMDayDataFromDB();
+			$data = self::readTMDayInfo();
+		}
+
+		return $data;
+	}
+
+	private static function readTMDayInfo(): ?array
+	{
+		$cache = Application::getInstance()->getManagedCache();
+		$cache->read(self::CACHE_TTL, self::CACHE_ID, self::CACHE_TABLE_ID);
+		$data = $cache->get(self::CACHE_ID);
+
+		$date = is_array($data) && isset($data["date"]) && is_numeric($data["date"]) ? (int)$data["date"] : 0;
+		if (!$date || (new Date())->getTimestamp() > $date)
+		{
+			return null;
+		}
+
+		return $data;
+	}
+
+	private static function saveTMDayInfo(array $value): void
+	{
+		$cache = Application::getInstance()->getManagedCache();
+		$cache->read(self::CACHE_TTL, self::CACHE_ID, self::CACHE_TABLE_ID);
+		$cache->set(self::CACHE_ID, $value);
 	}
 
 	public static function getTMDayDataFromDB()
@@ -65,20 +88,27 @@ class Worktime
 
 		$worktimeRepository = DependencyManager::getInstance()->getWorktimeRepository();
 
-		$currentDate = new Date;
-		$filter = Query::filter()->where('RECORDED_START_TIMESTAMP', '>=', $currentDate->getTimestamp());
+		$filter = Query::filter()
+			->where('DATE_START', '>=', DateTime::createFromTimestamp($currentDate - self::RESTORE_LOOKBACK))
+			->where(
+				Query::filter()
+					->logic('or')
+					->where('RECORDED_START_TIMESTAMP', '>=', $currentDate)
+					->where('RECORDED_STOP_TIMESTAMP', '>=', $currentDate)
+			)
+		;
 
 		$records = $worktimeRepository->findAll(['*'], $filter);
 
 		foreach ($records as $record)
 		{
 			$recordManager = DependencyManager::getInstance()->buildWorktimeRecordManager($record, $record->obtainSchedule(), $record->obtainShift());
-			if ($record->getCurrentStatus() === 'OPENED' && !$recordManager->isRecordExpired())
+			if (($record->isOpened() || $record->isPaused()) && !$recordManager->isRecordExpired())
 			{
 				$openedDayCount++;
 				$newValue["tm_days"][$record->getUserId()] = "O";
 			}
-			elseif ($record->getCurrentStatus() === 'CLOSED')
+			elseif ($record->isClosed())
 			{
 				$closedDayCount++;
 				if (!array_key_exists($record->getUserId(), $newValue["tm_days"]))
@@ -88,7 +118,7 @@ class Worktime
 			}
 		}
 
-		Option::set("intranet", "ustat_online_timeman", serialize($newValue));
+		self::saveTMDayInfo($newValue);
 
 		$res = [
 			"OPENED" => $openedDayCount,
@@ -105,34 +135,18 @@ class Worktime
 			"CLOSED" => 0
 		];
 
-		$data = Option::get("intranet", "ustat_online_timeman", "");
-		if (!empty($data))
+		$data = self::getCurrentTMDayInfo();
+		foreach ($data["tm_days"] ?? [] as $userId => $status)
 		{
-			$data = unserialize($data, ["allowed_classes" => false]);
-
-			$optionDate = isset($data["date"]) && is_numeric($data["date"]) ? $data["date"] : 0;
-			$currentDate = new Date;
-			$currentDate = $currentDate->getTimestamp();
-
-			if ($optionDate && $currentDate <= $optionDate)
+			if ($status === self::STATUS_OPENED)
 			{
-				foreach ($data["tm_days"] as $userId => $status)
-				{
-					if ($status === self::STATUS_OPENED)
-					{
-						$res["OPENED"]++;
-					}
-					elseif ($status === self::STATUS_CLOSED)
-					{
-						$res["CLOSED"]++;
-					}
-				}
+				$res["OPENED"]++;
+			}
+			elseif ($status === self::STATUS_CLOSED)
+			{
+				$res["CLOSED"]++;
 			}
 		}
-		/*else
-		{
-			$res = self::getTMDayDataFromDB();
-		}*/
 
 		return $res;
 	}
@@ -143,24 +157,12 @@ class Worktime
 
 		$status = in_array($status, [self::STATUS_OPENED, self::STATUS_CLOSED]) ? $status : self::STATUS_OPENED;
 
-		$data = Option::get("intranet", "ustat_online_timeman", "");
-		if (!empty($data))
+		$data = self::getCurrentTMDayInfo();
+		foreach ($data["tm_days"] ?? [] as $userId => $userStatus)
 		{
-			$data = unserialize($data, ["allowed_classes" => false]);
-
-			$optionDate = isset($data["date"]) && is_numeric($data["date"]) ? $data["date"] : 0;
-			$currentDate = new Date;
-			$currentDate = $currentDate->getTimestamp();
-
-			if ($optionDate && $currentDate <= $optionDate)
+			if ($userStatus === $status)
 			{
-				foreach ($data["tm_days"] as $userId => $userStatus)
-				{
-					if ($userStatus === $status)
-					{
-						$users[] = $userId;
-					}
-				}
+				$users[] = $userId;
 			}
 		}
 
@@ -169,14 +171,8 @@ class Worktime
 
 	public static function OnAfterTMDayStart(array $params)
 	{
-		$fields = [
-			"userId" => $params["USER_ID"],
-			"workDayStatus" => self::STATUS_OPENED
-		];
-
-
 		self::deleteCompositeCacheByParams($params);
-		self::addTMDayInfoToOption($fields);
+		self::addTMDayInfo((int)$params["USER_ID"], self::STATUS_OPENED);
 	}
 
 	public static function OnAfterTMDayEnd(array $params)
@@ -186,13 +182,8 @@ class Worktime
 			return;
 		}
 
-		$fields = [
-			"userId" => $params["USER_ID"],
-			"workDayStatus" => self::STATUS_CLOSED
-		];
-
 		self::deleteCompositeCacheByParams($params);
-		self::addTMDayInfoToOption($fields);
+		self::addTMDayInfo((int)$params["USER_ID"], self::STATUS_CLOSED);
 	}
 
 	public static function OnAfterTMDayContinue(array $params)

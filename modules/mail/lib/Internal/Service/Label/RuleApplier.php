@@ -231,8 +231,16 @@ class RuleApplier
 		?int $ruleGeneration,
 	): \Generator
 	{
-		$ownerId = null;
-		$access = null;
+		$ownerId = MailboxTable::getOwnerId($mailboxId);
+		$accessCodes = $this->getMailboxAccessCodes($mailboxId);
+		$access = $this->parseAccessCodes($accessCodes);
+		$onlyDirectReaders = array_filter(
+			$accessCodes,
+			static fn (string $code): bool => preg_match('/^U[0-9]+$/D', $code) !== 1,
+		) === [];
+		$ownerIds = $onlyDirectReaders
+			? array_values(array_unique(array_merge([$ownerId], $access['direct'])))
+			: null;
 		$ownerPages = $this->getRuleService()->iterateApplicableLabelOwners(
 			$mailboxId,
 			$maxRuleId,
@@ -241,12 +249,11 @@ class RuleApplier
 			$ruleVersions,
 			$ruleGeneration,
 			static::OWNER_PAGE_SIZE,
+			$ownerIds,
 		);
 
 		foreach ($ownerPages as $labelOwners)
 		{
-			$ownerId ??= MailboxTable::getOwnerId($mailboxId);
-			$access ??= $this->parseAccessCodes($this->getMailboxAccessCodes($mailboxId));
 			$allowedOwnerIds = $this->filterAllowedOwnerIds(array_values($labelOwners), $ownerId, $access);
 			if ($allowedOwnerIds === [])
 			{

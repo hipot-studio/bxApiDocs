@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Activity\Operator;
 
+use Bitrix\Bizproc\BaseType;
 use Bitrix\Bizproc\FieldType;
 
 class BaseOperator
@@ -26,7 +27,47 @@ class BaseOperator
 		$this->toCheck = $toCheck;
 		$this->value = $value;
 
+		$this->fromUserIterator();
 		$this->toBaseType();
+	}
+
+	/**
+	 * A chain of employees is compared as the users of all its steps: the chain is expanded without keeping
+	 * any step, and every operator goes on as with a field of users.
+	 */
+	private function fromUserIterator(): void
+	{
+		$typeClass = $this->fieldType->getTypeClass();
+		if (!is_string($typeClass) || !is_a($typeClass, BaseType\UserIterator::class, true))
+		{
+			return;
+		}
+
+		$this->fieldType = clone $this->fieldType;
+		$this->fieldType->setTypeClass(BaseType\User::class);
+		$this->toCheck = self::expandUserIterator($this->toCheck);
+	}
+
+	private static function expandUserIterator(mixed $value): mixed
+	{
+		if ($value instanceof BaseType\Value\UserIterator)
+		{
+			return array_map(static fn(int $userId): string => 'user_' . $userId, $value->allUserIds());
+		}
+
+		if (!is_array($value))
+		{
+			return $value;
+		}
+
+		$expanded = [];
+		foreach ($value as $item)
+		{
+			$item = self::expandUserIterator($item);
+			array_push($expanded, ...(is_array($item) ? array_values($item) : [$item]));
+		}
+
+		return $expanded;
 	}
 
 	protected function toBaseType(): void

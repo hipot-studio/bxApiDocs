@@ -58,6 +58,7 @@ final class DocumentSaveService
 	 *        that mark never has to cover a download and a write at once.
 	 * @param array $writeOptions options the write node is told the version with, on top of the ones of
 	 *        every save here; the caller names the kind of the write and when its session began.
+	 * @param array|null $signedCallbackFields fields extracted from the verified authorization token.
 	 * @return Result data keys DATA_*; a failure carries the error code of the category it got, and its
 	 *         data tells the caller the same category - the answer to the callback is built from it.
 	 */
@@ -67,6 +68,7 @@ final class DocumentSaveService
 		float $processingStartedAt,
 		?\Closure $beforeWrite = null,
 		array $writeOptions = [],
+		?array $signedCallbackFields = null,
 	): Result
 	{
 		$context = $this->makeContext($documentSession, $callbackData);
@@ -158,6 +160,11 @@ final class DocumentSaveService
 
 			$writeStartedAt = microtime(true);
 			error_clear_last();
+			$writeOptions['editorSessionAudit'] = $this->getEditorSessionAudit(
+				$documentSession,
+				$callbackData,
+				$signedCallbackFields,
+			);
 			$version = $object->uploadVersion(
 				$this->makeFileArray($tmpFile, $callbackData, $object),
 				$this->resolveAuthorId($callbackData, $documentSession),
@@ -337,6 +344,66 @@ final class DocumentSaveService
 		$fileType = $callbackData['filetype'] ?? null;
 
 		return is_scalar($fileType) ? (string)$fileType : null;
+	}
+
+	private function getEditorSessionAudit(
+		DocumentSession $documentSession,
+		array $callbackData,
+		?array $signedCallbackFields,
+	): ?array
+	{
+		$sessionKey = $documentSession->getExternalHash();
+		$status = $callbackData['status'] ?? null;
+
+		if (
+			$signedCallbackFields === null
+			|| !in_array($status, [2, 6, '2', '6'], true)
+			|| $sessionKey === ''
+		)
+		{
+			return null;
+		}
+
+		$configuration = ServiceLocator::getInstance()->get('disk.onlyofficeConfiguration');
+		if ($configuration->getCloudRegistrationData() !== null)
+		{
+			$users = $callbackData['users'] ?? null;
+		}
+		else
+		{
+			$signedStatus = $signedCallbackFields['status'] ?? null;
+			if (
+				($signedStatus !== (int)$status && $signedStatus !== (string)$status)
+				|| ($signedCallbackFields['key'] ?? null) !== $sessionKey
+			)
+			{
+				return null;
+			}
+
+			$users = $signedCallbackFields['users'] ?? null;
+		}
+
+		if (!is_array($users) || count($users) !== 1)
+		{
+			return null;
+		}
+
+		$user = $users[0] ?? null;
+		if (!is_int($user) && !is_string($user))
+		{
+			return null;
+		}
+		$authorId = (int)$user;
+		if ($authorId <= 0 || (string)$authorId !== (string)$user)
+		{
+			return null;
+		}
+
+		return [
+			'editor' => 'onlyoffice',
+			'session' => $sessionKey,
+			'authorId' => $authorId,
+		];
 	}
 
 	/**

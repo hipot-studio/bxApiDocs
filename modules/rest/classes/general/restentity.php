@@ -63,6 +63,8 @@ class CBitrixRestEntity extends IRestService
 		{
 			if(!self::checkEntity($params['ENTITY'], $server))
 			{
+				$name = self::normalizeEntityName($params['NAME'] ?? null);
+
 				if(!isset($params['ACCESS']) || !is_array($params['ACCESS']))
 				{
 					$params['ACCESS'] = array();
@@ -72,7 +74,7 @@ class CBitrixRestEntity extends IRestService
 
 				$arIBlockFields = array(
 					'IBLOCK_TYPE_ID' => self::getIBlockType(),
-					"NAME" => trim($params['NAME']),
+					"NAME" => $name,
 					"CODE" => self::getEntityIBlockCode($params['ENTITY'], $server),
 					"ACTIVE" => "Y",
 					'WORKFLOW' => 'N',
@@ -221,7 +223,7 @@ class CBitrixRestEntity extends IRestService
 					$arIBlockFields = array();
 					if(isset($params['NAME']))
 					{
-						$arIBlockFields["NAME"] = trim($params['NAME']);
+						$arIBlockFields["NAME"] = self::normalizeEntityName($params['NAME']);
 					}
 
 					if(isset($params['ENTITY_NEW']) && $params['ENTITY_NEW'] != $params['ENTITY'])
@@ -1395,6 +1397,21 @@ class CBitrixRestEntity extends IRestService
 		}
 
 		return true;
+	}
+
+	private static function normalizeEntityName(mixed $name): string
+	{
+		if ($name === null)
+		{
+			throw new ArgumentNullException('NAME');
+		}
+
+		if (!is_scalar($name))
+		{
+			throw new ArgumentException("Argument 'NAME' must be a scalar value", 'NAME');
+		}
+
+		return trim((string)$name);
 	}
 
 	protected static function checkItemParams(&$params)

@@ -33,7 +33,8 @@ final class AiAvailabilityFilter extends Base
 
 		// Both branches answer about the feature and neither about rights on a template, so both carry
 		// the code of the feature: a caller that cannot tell them apart keeps asking a portal that will
-		// never answer {@see FeatureUnavailableException}.
+		// never answer {@see FeatureUnavailableException}. The second one is the tariff and region lock
+		// of the agent.
 		if (!(new AiAvailabilityService())->isAvailableForUser($userId))
 		{
 			throw new FeatureUnavailableException();

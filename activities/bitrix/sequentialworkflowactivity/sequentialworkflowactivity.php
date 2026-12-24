@@ -8,12 +8,18 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 $runtime = CBPRuntime::GetRuntime();
 $runtime->IncludeActivityFile('SequenceActivity');
 
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardHolder;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardMarkTrait;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceHolder;
 use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceMarkTrait;
 
-class CBPSequentialWorkflowActivity extends CBPSequenceActivity implements IBPRootActivity, TasksPresenceHolder
+class CBPSequentialWorkflowActivity extends CBPSequenceActivity implements
+	IBPRootActivity,
+	TasksPresenceHolder,
+	LoopGuardHolder
 {
 	use TasksPresenceMarkTrait;
+	use LoopGuardMarkTrait;
 
 	private $documentId = [];
 	private $workflowTemplateId = null;

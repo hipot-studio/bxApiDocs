@@ -20,7 +20,12 @@ class TabSorter
 	{
 		if (isset($customSection))
 		{
-			$customSectionCode = self::getCustomSectionControlPanelCode($customSection->getId());
+			$customSectionId = $customSection->getId();
+			$customSectionCode =
+				$customSectionId === null
+					? null
+					: self::getCustomSectionControlPanelCode($customSectionId)
+			;
 			if (isset($customSectionCode))
 			{
 				$userOptionsRaw = CUserOptions::GetOption(
@@ -36,13 +41,21 @@ class TabSorter
 		return null;
 	}
 
-	public static function getCustomSectionTabSortIndex($entityTypeId, $wTabsOrder, $customSection)
+	public static function getCustomSectionTabSortIndex(
+		mixed $entityTypeId,
+		?array $wTabsOrder,
+		?CustomSection $customSection,
+	): mixed
 	{
 		if (isset($customSection) && isset($entityTypeId) && !empty($wTabsOrder))
 		{
 			foreach ($customSection->getPages() as $page)
 			{
-				if (IntranetManager::getEntityTypeIdByPageSettings($page->getSettings()) === $entityTypeId)
+				$pageSettings = $page->getSettings();
+				if (
+					$pageSettings !== null
+					&& IntranetManager::getEntityTypeIdByPageSettings($pageSettings) === $entityTypeId
+				)
 				{
 					$targetPage = $page;
 					break;
@@ -77,7 +90,7 @@ class TabSorter
 
 		if ($customSectionId !== null)
 		{
-			$customSection = IntranetManager::getCustomSectionByEntityTypeId($mCRMTabs[0]['id']);
+			$customSection = self::getCustomSectionById($customSectionId);
 			$wTabsOrder = self::getCustomSectionTabsOrder($customSection);
 		}
 		else
@@ -116,6 +129,19 @@ class TabSorter
 		});
 	}
 
+	private static function getCustomSectionById(int $customSectionId): ?CustomSection
+	{
+		foreach (IntranetManager::getCustomSections() ?? [] as $section)
+		{
+			if ($section->getId() === $customSectionId)
+			{
+				return $section;
+			}
+		}
+
+		return null;
+	}
+
 	private static function getCustomSectionControlPanelCode(int $customSectionId): ?string
 	{
 		$customSections = IntranetManager::getCustomSections();
@@ -133,7 +159,7 @@ class TabSorter
 		return null;
 	}
 
-	private static function prepareUserOptions($userOptions, $userOptionsKey): array
+	private static function prepareUserOptions(mixed $userOptions, string $userOptionsKey): array
 	{
 		$userOptionsSettings = [];
 

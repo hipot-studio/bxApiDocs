@@ -19,6 +19,15 @@ final class StructureAuthorityResolver
 	{
 	}
 
+	/**
+	 * Whether the branch may be climbed in this hit: it also connects the module of the structure, which a
+	 * climb read in a hit of its own (an answer to a task, a resumed process) does not have connected yet.
+	 */
+	public function isAvailable(StructureBranch $branch): bool
+	{
+		return $this->gateway->isAvailable($branch);
+	}
+
 	public function resolve(int $userId, StructureBranch $branch): StructureResolution
 	{
 		$climb = $this->readClimb($userId, $branch);
@@ -88,16 +97,15 @@ final class StructureAuthorityResolver
 				break;
 			}
 
-			$climb = $this->readClimb($userId, $branch);
-			if ($climb === null)
+			$levels = $this->climbLevels($userId, $branch);
+			if ($levels === null)
 			{
 				continue;
 			}
 
 			$isKnownInAnyBranch = true;
-			[$chains, $authority, $members] = $climb;
 
-			foreach ($this->collectLevels($userId, $chains, $authority, $members) as $level)
+			foreach ($levels as $level)
 			{
 				$stepUserIds = self::takeNewcomers($level['users'], $taken);
 				if (!$stepUserIds)
@@ -122,6 +130,25 @@ final class StructureAuthorityResolver
 			$appliedNodes,
 			$truncated,
 		);
+	}
+
+	/**
+	 * The authorized levels of the climb of one branch, in the order of the climb: level k unites the k-th
+	 * authorized nodes of every chain of the user. Null means the user is in no node of the branch at all.
+	 *
+	 * @return list<array{users: int[], nodes: array<int, list<string>>}>|null
+	 */
+	public function climbLevels(int $userId, StructureBranch $branch): ?array
+	{
+		$climb = $this->readClimb($userId, $branch);
+		if ($climb === null)
+		{
+			return null;
+		}
+
+		[$chains, $authority, $members] = $climb;
+
+		return $this->collectLevels($userId, $chains, $authority, $members);
 	}
 
 	/**

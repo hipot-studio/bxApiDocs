@@ -25,6 +25,9 @@ class CheckInAggregator
 		}
 	}
 
+	/**
+	 * @return array<string, array{checkInIds: non-empty-list<int>, checkIns: non-empty-list<array{DATE_CREATE: int}>}>
+	 */
 	private function groupByDate(array $rows): array
 	{
 		$groups = [];
@@ -44,12 +47,20 @@ class CheckInAggregator
 			{
 				$row['LONGITUDE'] = (float)$row['LONGITUDE'];
 			}
+			if (!isset($row['OFFICE_ID']))
+			{
+				unset($row['OFFICE_ID']);
+			}
 			$groups[$dateKey]['checkIns'][] = $row;
 		}
 
 		return $groups;
 	}
 
+	/**
+	 * @param non-empty-list<array{DATE_CREATE: int}> $checkIns
+	 * @param int[] $checkInIds
+	 */
 	private function saveRoute(int $userId, array $checkIns, array $checkInIds): void
 	{
 		$timestamps = array_column($checkIns, 'DATE_CREATE');
@@ -88,8 +99,8 @@ class CheckInAggregator
 	private function findRouteByDate(int $userId, DateTime $date): array|false
 	{
 		$day = $date->format(self::DATE_FORMAT);
-		$dayStart = DateTime::createFromTimestamp(strtotime($day . ' 00:00:00'));
-		$dayEnd = DateTime::createFromTimestamp(strtotime($day . ' 23:59:59'));
+		$dayStart = DateTime::createFromTimestamp((int)strtotime($day . ' 00:00:00'));
+		$dayEnd = DateTime::createFromTimestamp((int)strtotime($day . ' 23:59:59'));
 
 		return CheckInByDayTable::query()
 			->setSelect(['ID', 'GEO_DATA', 'CNT', 'DATE_CREATE', 'DATE_END'])

@@ -13,6 +13,8 @@ use Bitrix\BIConnector\Access\Update\DashboardGroupRights\Converter;
 use Bitrix\BIConnector\Configuration\DashboardTariffConfigurator;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\BitrixGptChat;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\RateLimitExceededException;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\McpConnection\McpConnectionButtonVisibility;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ServiceLocation;
 use Bitrix\BIConnector\Integration\Superset\Model\Dashboard;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardUrlParameterTable;
@@ -23,10 +25,13 @@ use Bitrix\BIConnector\Internal\ChartAnalysis\ChartAnalysisAvailabilityService;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\BitrixGptBiAnnouncement;
 use Bitrix\BIConnector\Internal\Digest\Service\DigestSetupAvailability;
 use Bitrix\BIConnector\Internal\Digest\Service\DigestSetupAvailabilityService;
+use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
+use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\BIConnector\Superset\MarketAccessManager;
 use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\BIConnector\Superset\Selfhost\License\SelfHostedLicenseLock;
 use Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter;
+use Bitrix\BIConnector\Superset\Dashboard\ReportSliceLink;
 use Bitrix\BIConnector\Superset\Dashboard\UrlParameter;
 use Bitrix\BIConnector\Public\Dto\ChartAnalysisAvailability;
 use Bitrix\BIConnector\Public\Provider\ChartAnalysisAvailabilityProvider;
@@ -39,6 +44,7 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
 use Bitrix\Intranet\Settings\Tools\ToolsManager;
 use Bitrix\BIConnector\Superset;
 use Bitrix\Main\Application;
@@ -53,6 +59,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 	private int $dashboardId;
 	private bool $isMobile = false;
 	private array $urlParams = [];
+	private ?array $reportSlice = null;
 
 	public function onPrepareComponentParams($arParams)
 	{
@@ -237,8 +244,52 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			return;
 		}
 
-		if (!$this->prepareCheckedUrlParams())
+		$sliceToken = $this->request->getQuery('biSlice');
+		if ($sliceToken !== null)
 		{
+			$this->reportSlice = ReportSliceLink::decode($sliceToken, $this->dashboardId);
+			if ($this->reportSlice === null)
+			{
+				$this->showSliceError('BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_SLICE_LINK_ERROR');
+
+				return;
+			}
+		}
+
+		if ($this->reportSlice !== null)
+		{
+			$paramsService = new UrlParameter\Service($this->dashboard->getOrmObject());
+			$urlParams = $this->reportSlice['slice']['urlParams'];
+			$scopes = array_filter(
+				$paramsService->getUrlParameters(),
+				static fn (UrlParameter\Parameter $parameter): bool =>
+					!in_array($parameter, UrlParameter\ScopeMap::getGlobals(), true),
+			);
+			$codes = array_map(static fn (UrlParameter\Parameter $parameter): string => $parameter->code(), $scopes);
+			if (array_diff($codes, array_keys($urlParams)) || array_diff(array_keys($urlParams), $codes))
+			{
+				$this->showSliceError('BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_SLICE_LINK_ERROR');
+
+				return;
+			}
+		}
+
+		$validationResult = $this->prepareCheckedUrlParams();
+		if (!$validationResult->isSuccess())
+		{
+			if ($this->reportSlice !== null)
+			{
+				$notAccessible = $validationResult->getErrorCollection()
+					->getErrorByCode(UrlParameter\ScopeValueValidator::ERROR_NOT_ACCESSIBLE)
+				;
+				$this->showSliceError(
+					$notAccessible !== null
+						? 'BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_SLICE_PARAMETER_ERROR'
+						: 'BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_SLICE_LINK_ERROR',
+				);
+
+				return;
+			}
 			$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_ACCESS_ERROR');
 			$this->arResult['MOBILE_REASON'] = 'no_access';
 			$this->renderTemplate();
@@ -376,7 +427,23 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		$this->prepareChartAnalysisSurface();
 
 		$this->prepareEmbeddedCredentials();
-		$this->prepareNativeFilters();
+		$filters = $this->prepareNativeFilters();
+		if (!$filters->isSuccess())
+		{
+			if (
+				$filters->getErrorCollection()->getErrorByCode(FailureCode::RateLimit->value) !== null
+				&& Loader::includeModule('rest')
+			)
+			{
+				$this->renderSliceError((new RateLimitExceededException())->getMessage(), 'superset_unavailable');
+			}
+			else
+			{
+				$this->showSliceError('BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_SLICE_FILTER_ERROR');
+			}
+
+			return;
+		}
 
 		$this->prepareUrlParams();
 		$this->prepareInfoAhaMoment();
@@ -467,21 +534,33 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		return !empty($this->dashboard);
 	}
 
-	private function prepareCheckedUrlParams(): bool
+	private function showSliceError(string $messageCode): void
+	{
+		$this->renderSliceError((string)Loc::getMessage($messageCode));
+	}
+
+	private function renderSliceError(string $message, string $mobileReason = 'no_access'): void
+	{
+		$this->arResult['ERROR_MESSAGES'][] = $message;
+		$this->arResult['MOBILE_REASON'] = $mobileReason;
+		$this->renderTemplate();
+	}
+
+	private function prepareCheckedUrlParams(): Result
 	{
 		$validator = new UrlParameter\ScopeValueValidator((int)CurrentUser::get()->getId());
 		$normalized = $validator->normalize(
 			(new UrlParameter\Service($this->dashboard->getOrmObject()))->getUrlParameters(),
-			$this->arParams['URL_PARAMS'] ?? [],
+			$this->reportSlice['slice']['urlParams'] ?? $this->arParams['URL_PARAMS'] ?? [],
 		);
 		if (!$normalized->isSuccess())
 		{
-			return false;
+			return $normalized;
 		}
 
 		$this->urlParams = $normalized->getData()['urlParams'];
 
-		return true;
+		return $normalized;
 	}
 
 	private function prepareEmbeddedCredentials(): void
@@ -489,6 +568,9 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		$this->arResult['DASHBOARD_TYPE'] = $this->dashboard->getType();
 		$this->arResult['DASHBOARD_TITLE'] = $this->dashboard->getTitle();
 		$this->arResult['DASHBOARD_UUID'] = $this->dashboard->getEmbeddedCredentials()->uuid;
+		$this->arResult['NATIVE_FILTER_IDS'] = $this->dashboard->getNativeFilterIds();
+		$this->arResult['NATIVE_FILTER_IDS_WITH_DEFAULTS'] = $this->dashboard->getNativeFilterIds(withDefault: true);
+		$this->arResult['COMPANY_STRUCTURE_FILTER_IDS'] = $this->dashboard->getNativeFilterIds('filter_company_structure');
 		$this->arResult['DASHBOARD_ID'] = $this->dashboard->getId();
 		$this->arResult['GUEST_TOKEN'] = $this->dashboard->getEmbeddedCredentials()->guestToken;
 		$this->arResult['SUPERSET_DOMAIN'] = $this->dashboard->getEmbeddedCredentials()->supersetDomain;
@@ -496,7 +578,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		$this->arResult['DASHBOARD_APP_ID'] = $this->dashboard->getAppId();
 	}
 
-	private function prepareNativeFilters(): void
+	private function prepareNativeFilters(): Result
 	{
 		$nativeFilter = new EmbeddedFilter\NativeFilterBuilder($this->dashboard);
 
@@ -505,8 +587,29 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			$nativeFilter->setValuesFromUrlParameters($this->urlParams);
 		}
 
-		$this->arResult['NATIVE_FILTERS'] = $nativeFilter->getFormattedFilter();
+		$overrides = [];
+		if ($this->reportSlice !== null)
+		{
+			if (!ReportSliceLink::matchesConfiguration($this->reportSlice, $this->dashboard->getNativeFiltersConfig()))
+			{
+				return Refusal::error(
+					FailureCode::InvalidArgument,
+					'The saved filters no longer match the report configuration.',
+				);
+			}
+			$filters = new EmbeddedFilter\ReportSliceFilters($this->dashboard, (int)CurrentUser::get()->getId());
+			$restoration = $filters->restore($this->reportSlice['slice']);
+			if (!$restoration->isSuccess())
+			{
+				return $restoration;
+			}
+			$overrides = $restoration->getData();
+		}
+
+		$this->arResult['NATIVE_FILTERS'] = $nativeFilter->getFormattedFilter($overrides);
 		$this->arResult['FILTERS'] = $nativeFilter->getPresetFilterOptions();
+
+		return new Result();
 	}
 
 	private function prepareUrlParams(): void
@@ -532,6 +635,14 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			if ($value !== null)
 			{
 				$this->arResult['URL_PARAMS'][$code] = $value;
+			}
+		}
+
+		if ($this->reportSlice !== null)
+		{
+			foreach (UrlParameter\ScopeMap::getGlobals() as $global)
+			{
+				$this->arResult['URL_PARAMS'][$global->code()] = UrlParameter\ScopeMap::loadGlobalValue($global);
 			}
 		}
 
@@ -616,7 +727,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 	 */
 	private function prepareMcpBiConnection(): void
 	{
-		if (!Feature::isMcpBiConnectionEnabled())
+		if (!Feature::isMcpBiConnectionEnabled() || McpConnectionButtonVisibility::isHiddenByServerSetting())
 		{
 			return;
 		}
@@ -687,15 +798,13 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		return ServiceLocator::getInstance()->get(DigestSetupAvailabilityService::class);
 	}
 
-	/**
-	 * The header button, the chart analysis surface and its availability check share one answer per hit.
-	 */
 	protected function prepareBitrixGptChat(): void
 	{
 		$isAvailable = BitrixGptChat::isAvailable();
 
 		$this->arResult['BITRIX_GPT_CHAT'] = [
 			'IS_AVAILABLE' => $isAvailable,
+			'IS_CHAT_AVAILABLE' => BitrixGptChat::isChatAvailable(),
 			'NAME' => $isAvailable ? BitrixGptChat::getName() : '',
 			'IS_AGENT_RENAMED' => $isAvailable && BitrixGptChat::isAgentRenamed(),
 		];

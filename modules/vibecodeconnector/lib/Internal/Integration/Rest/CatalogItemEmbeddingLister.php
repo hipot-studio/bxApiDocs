@@ -15,7 +15,7 @@ final class CatalogItemEmbeddingLister
 		private readonly EmbeddingProviderResolver $providerResolver = new EmbeddingProviderResolver(),
 	) {}
 
-	public function list(int $catalogItemId, int $userId): array
+	public function list(int $catalogItemId, int $userId, bool $isAdmin = false): array
 	{
 		$item = $this->itemRepository->getById($catalogItemId);
 		if ($item === null)
@@ -23,7 +23,7 @@ final class CatalogItemEmbeddingLister
 			throw new CatalogItemNotFoundException($catalogItemId);
 		}
 
-		if ($item->getOwnerId() !== $userId)
+		if (!$isAdmin && $item->getOwnerId() !== $userId)
 		{
 			throw new NotOwnerException();
 		}

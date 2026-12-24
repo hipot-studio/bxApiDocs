@@ -7,6 +7,7 @@ namespace Bitrix\Bizproc\Internal\Repository\RunScan;
 use Bitrix\Bizproc\Internal\Model\RunScan\RunScanSourceStateTable;
 use Bitrix\Bizproc\Internal\Service\RunScan\Contract\RunScanCandidate;
 use Bitrix\Bizproc\Internal\Service\RunScan\RunScanBandPosition;
+use Bitrix\Bizproc\Internal\Service\RunScan\RunScanLag;
 use Bitrix\Bizproc\Internal\Service\RunScan\RunScanSourceState;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\SystemException;
@@ -21,6 +22,10 @@ final class RunScanSourceStateRepository
 {
 	/** The key of the costs of the last windows in BAND_POSITIONS: not a threshold, so not read as a band. */
 	private const WINDOW_COSTS_KEY = 'windowCosts';
+	/** The keys of the lags, the catch-up and the cost of a delivery in BAND_POSITIONS: not thresholds either. */
+	private const LAGS_KEY = 'lags';
+	private const CATCH_UP_KEY = 'catchUp';
+	private const DELIVERY_COST_KEY = 'deliveryCostMs';
 
 	public function get(string $triggerType): RunScanSourceState
 	{
@@ -68,6 +73,9 @@ final class RunScanSourceStateRepository
 
 	private static function toState(string $triggerType, array $row): RunScanSourceState
 	{
+		$reads = self::decodeReads($row['BAND_POSITIONS'] ?? null);
+		$deliveryCostMs = $reads[self::DELIVERY_COST_KEY] ?? null;
+
 		return new RunScanSourceState(
 			$triggerType,
 			self::getCursor($row),
@@ -77,8 +85,11 @@ final class RunScanSourceStateRepository
 			max(0, (int)$row['WINDOW_COST_MS']),
 			true,
 			max(0, (int)($row['CIRCLE_SECONDS'] ?? 0)),
-			self::getBandPositions($row['BAND_POSITIONS'] ?? null),
-			self::getWindowCosts($row['BAND_POSITIONS'] ?? null),
+			self::getBandPositions($reads),
+			self::getWindowCosts($reads),
+			self::getLags($reads),
+			($reads[self::CATCH_UP_KEY] ?? null) === true,
+			is_int($deliveryCostMs) && $deliveryCostMs > 0 ? $deliveryCostMs : 0,
 		);
 	}
 
@@ -98,7 +109,7 @@ final class RunScanSourceStateRepository
 			'LAST_PASS_AT' => $state->lastPassAt,
 			'WINDOW_COST_MS' => max(0, $state->windowCostMs),
 			'CIRCLE_SECONDS' => max(0, $state->circleSeconds),
-			'BAND_POSITIONS' => self::encodeReads($state->bandPositions, $state->windowCosts),
+			'BAND_POSITIONS' => self::encodeReads($state),
 		];
 		if ($state->isStored)
 		{
@@ -170,10 +181,10 @@ final class RunScanSourceStateRepository
 	/**
 	 * @return array<int, RunScanBandPosition> a position that does not read is dropped: its band starts anew
 	 */
-	private static function getBandPositions(mixed $value): array
+	private static function getBandPositions(array $reads): array
 	{
 		$positions = [];
-		foreach (self::decodeReads($value) as $threshold => $position)
+		foreach ($reads as $threshold => $position)
 		{
 			$threshold = (string)$threshold;
 			$band = RunScanBandPosition::fromArray($position);
@@ -189,14 +200,34 @@ final class RunScanSourceStateRepository
 	/**
 	 * @return list<int> the costs of the last windows, ms; costs that do not read are dropped
 	 */
-	private static function getWindowCosts(mixed $value): array
+	private static function getWindowCosts(array $reads): array
 	{
-		$costs = self::decodeReads($value)[self::WINDOW_COSTS_KEY] ?? null;
+		$costs = $reads[self::WINDOW_COSTS_KEY] ?? null;
 
 		return array_values(array_filter(
 			is_array($costs) ? $costs : [],
 			static fn(mixed $cost): bool => is_int($cost) && $cost >= 0,
 		));
+	}
+
+	/**
+	 * @return array<int, RunScanLag> by id of the subscription; a lag that does not read is dropped: its subscription
+	 * goes back to the common cursor
+	 */
+	private static function getLags(array $reads): array
+	{
+		$data = $reads[self::LAGS_KEY] ?? null;
+		$lags = [];
+		foreach (is_array($data) ? $data : [] as $item)
+		{
+			$lag = RunScanLag::fromArray($item);
+			if ($lag !== null)
+			{
+				$lags[$lag->subscriptionId] = $lag;
+			}
+		}
+
+		return $lags;
 	}
 
 	private static function decodeReads(mixed $value): array
@@ -219,22 +250,38 @@ final class RunScanSourceStateRepository
 	}
 
 	/**
-	 * The positions of the bands by threshold and, by a key no threshold has, the costs of the last windows.
-	 *
-	 * @param array<int, RunScanBandPosition> $positions
-	 * @param list<int> $windowCosts
+	 * The positions of the bands by threshold and, by keys no threshold has, the costs of the last windows, the lags
+	 * of the subscriptions, the catch-up if it is on and the cost of a delivery if there is one.
 	 */
-	private static function encodeReads(array $positions, array $windowCosts): ?string
+	private static function encodeReads(RunScanSourceState $state): ?string
 	{
+		$positions = $state->bandPositions;
 		ksort($positions);
 		$data = [];
 		foreach ($positions as $threshold => $position)
 		{
 			$data[(string)$threshold] = $position->toArray();
 		}
-		if ($windowCosts !== [])
+		if ($state->windowCosts !== [])
 		{
-			$data[self::WINDOW_COSTS_KEY] = array_values($windowCosts);
+			$data[self::WINDOW_COSTS_KEY] = array_values($state->windowCosts);
+		}
+		if ($state->lags !== [])
+		{
+			$lags = $state->lags;
+			ksort($lags);
+			$data[self::LAGS_KEY] = array_values(array_map(
+				static fn(RunScanLag $lag): array => $lag->toArray(),
+				$lags,
+			));
+		}
+		if ($state->isCatchingUp)
+		{
+			$data[self::CATCH_UP_KEY] = true;
+		}
+		if ($state->deliveryCostMs > 0)
+		{
+			$data[self::DELIVERY_COST_KEY] = $state->deliveryCostMs;
 		}
 
 		return $data === [] ? null : Json::encode($data);

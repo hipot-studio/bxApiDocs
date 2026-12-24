@@ -791,7 +791,7 @@ class ProcessData extends JsonController
 		{
 			[$blocks, $connections, $templateBlocks] = (new TemplateToNodes(
 				$fields['TEMPLATE'],
-				Feature::instance()->areComplexNodeConnectionsAvailable(),
+				true,
 				// Named by the scheme the write has just produced, so a renamed declaration is named in the
 				// answer the way the nodes coming back reference it.
 				baseContentBlockContext: $this->readableExpressionContextFactory()

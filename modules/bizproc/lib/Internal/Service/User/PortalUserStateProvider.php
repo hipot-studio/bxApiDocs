@@ -55,7 +55,7 @@ final class PortalUserStateProvider implements UserStateProvider
 
 	public function isAbsent(int $userId): bool
 	{
-		return $this->canCheckAbsence() && (bool)\CIntranetUtils::IsUserAbsent($userId);
+		return Loader::includeModule('intranet') && (bool)\CIntranetUtils::IsUserAbsent($userId);
 	}
 
 	public function filterWorking(array $userIds): array
@@ -88,9 +88,21 @@ final class PortalUserStateProvider implements UserStateProvider
 		));
 	}
 
+	/**
+	 * Asked once before a batch of {@see self::isAbsent()}: the snapshot of absences intranet keeps for the
+	 * whole hit is dropped here, so an absence created earlier in the same hit (an absence node in the body
+	 * of a loop) is seen. intranet has no API to reset it; the cache of intranet is cleared by the absence.
+	 */
 	public function canCheckAbsence(): bool
 	{
-		return Loader::includeModule('intranet');
+		if (!Loader::includeModule('intranet'))
+		{
+			return false;
+		}
+
+		$GLOBALS['CACHE_ABSENCE'] = null;
+
+		return true;
 	}
 
 	public function canCheckWorkDay(): bool

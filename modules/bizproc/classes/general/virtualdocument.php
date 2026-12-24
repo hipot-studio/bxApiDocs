@@ -1018,16 +1018,14 @@ class CBPVirtualDocument extends CIBlockDocument
 		// $arAllowableOperations == null - workflow is not a statemachine
 		// $arAllowableOperations == array() - no allowable operations
 		// $arAllowableOperations == array("read", ...) - allowable operations list
-		if (!is_array($arAllowableOperations) && $operation != 4)
+		// a state machine grants rights on documents, while CreateWorkflow is a right on the document type itself
+		if (!is_array($arAllowableOperations) || $operation == CBPCanUserOperateOperation::CreateWorkflow)
 		{
 			// no state machine: fall back to iblock rights instead of allowing every authorized user
 			$iblockId = intval(mb_substr($documentType, mb_strlen("type_")));
 
 			return self::canUserOperateIBlock($operation, $userId, $iblockId);
 		}
-
-		if ($operation == 4)
-			return true;
 
 		$r = false;
 		switch ($operation)
@@ -1079,6 +1077,9 @@ class CBPVirtualDocument extends CIBlockDocument
 
 			if ($operation == CBPCanUserOperateOperation::StartWorkflow)
 				return $canBindElements;
+
+			if ($operation == CBPCanUserOperateOperation::CreateWorkflow)
+				return isset($arOperations["iblock_rights_edit"]);
 
 			return false;
 		}

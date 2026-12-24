@@ -3,12 +3,15 @@
 namespace Bitrix\Disk;
 
 use Bitrix\Disk\Internal\Access\ConvertedPreviewRequest;
+use Bitrix\Disk\Internal\Access\PasswordProtectedPreviewRequest;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
 use Bitrix\Disk\Internal\Access\ShowOriginalPolicy;
+use Bitrix\Disk\Internal\Service\CardDownloadHeaders;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Security\ParameterSigner;
+use Bitrix\Main\Context;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\EventResult;
 use Bitrix\Main\Localization\Loc;
@@ -264,7 +267,36 @@ class DownloadController extends Internals\Controller
 
 			return;
 		}
-		\CFile::viewByUser($fileData, array('force_download' => true, 'cache_time' => Configuration::DEFAULT_CACHE_TIME, 'attachment_name' => $this->file->getName()));
+		$options = [
+			'force_download' => true,
+			'cache_time' => Configuration::DEFAULT_CACHE_TIME,
+			'attachment_name' => $this->file->getName(),
+		];
+		$response = null;
+		$originalHeaders = null;
+		if ($this->request->getQuery(UrlManager::CARD_DOWNLOAD_PARAMETER) === UrlManager::CARD_DOWNLOAD_VALUE)
+		{
+			$options['prevent_work_with_preview'] = true;
+			$response = Context::getCurrent()->getResponse();
+			$originalHeaders = $response->getHeaders();
+			$response->setHeaders(new CardDownloadHeaders($originalHeaders));
+		}
+		else
+		{
+			(new PasswordProtectedPreviewRequest())->answer($this->file);
+		}
+
+		try
+		{
+			\CFile::viewByUser($fileData, $options);
+		}
+		finally
+		{
+			if ($originalHeaders !== null)
+			{
+				$response->setHeaders($originalHeaders);
+			}
+		}
 	}
 
 	private function sendDownloadUnavailableResponse(): void
@@ -409,6 +441,8 @@ class DownloadController extends Internals\Controller
 			$this->end();
 		}
 
+		(new PasswordProtectedPreviewRequest())->answer($this->file);
+
 		$isImage = TypeFile::isImage($this->file);
 		$cacheTime = $isImage ? 86400 : Configuration::DEFAULT_CACHE_TIME;
 
@@ -502,6 +536,7 @@ class DownloadController extends Internals\Controller
 
 			return;
 		}
+		(new PasswordProtectedPreviewRequest())->answer($this->file, $this->version);
 		\CFile::viewByUser($fileData, [
 			'force_download' => true,
 			'cache_time' => Configuration::DEFAULT_CACHE_TIME,

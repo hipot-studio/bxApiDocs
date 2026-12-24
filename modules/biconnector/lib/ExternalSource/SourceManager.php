@@ -233,7 +233,7 @@ class SourceManager
 		return count(self::getSupportedDatabases()) > 0;
 	}
 
-	public static function addConnection(array $data): Result
+	public static function addConnection(array $data, ?callable $beforeCommit = null): Result
 	{
 		$result = new Result();
 
@@ -253,6 +253,7 @@ class SourceManager
 		$userId = (int)CurrentUser::get()->getId();
 
 		$db = Application::getInstance()->getConnection();
+		$writingLink = false;
 		try
 		{
 			$db->startTransaction();
@@ -332,6 +333,12 @@ class SourceManager
 				$connection['isSupportMapping'] = $isSupportMapping;
 			}
 
+			if ($beforeCommit !== null)
+			{
+				$writingLink = true;
+				$beforeCommit((int)$source->getId());
+				$writingLink = false;
+			}
 			$db->commitTransaction();
 
 			$result->setData([
@@ -340,10 +347,14 @@ class SourceManager
 
 			return $result;
 		}
-		catch (\Exception $e)
+		catch (\Throwable $e)
 		{
-			$result->addError(new Error($e->getMessage()));
 			$db->rollbackTransaction();
+			if ($writingLink || !$e instanceof \Exception)
+			{
+				throw $e;
+			}
+			$result->addError(new Error($e->getMessage()));
 
 			return $result;
 		}

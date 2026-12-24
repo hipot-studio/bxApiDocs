@@ -3,7 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Services\RowRule;
 
 use Bitrix\BIConnector\Manager;
-use Bitrix\Main\SystemException;
+use Bitrix\BIConnector\Services\ApacheSuperset;
 
 /**
  * Description of one table where a description that failed to load must not pass for a table without fields.
@@ -14,29 +14,21 @@ use Bitrix\Main\SystemException;
  */
 final class ConnectorTableDescriptionLoader implements TableDescriptionLoaderInterface
 {
-	private const SERVICE_ID = 'superset';
-
-	/**
-	 * @throws SystemException When the service that describes the tables is not built.
-	 */
 	public function load(string $tableCode): ?array
 	{
-		$service = Manager::getInstance()->createService(self::SERVICE_ID);
-		if ($service === null)
-		{
-			throw new SystemException('The description of the table is not loaded');
-		}
-
-		$connector = $service->getDataSourceConnector($tableCode);
+		// Built directly: Manager::createService() would switch the service the current request is logged under.
+		$connector = (new ApacheSuperset(Manager::getInstance()))->getDataSourceConnector($tableCode);
 		if ($connector === null)
 		{
 			return null;
 		}
 
-		// GROUP decides which fields a condition applies to, as it does for the catalog loader.
+		// GROUP decides which fields a condition applies to, as it does for the catalog loader;
+		// UNIONS decides whether the table can take part in a link.
 		return [
 			'FIELDS' => $connector->rawInfo['FIELDS'] ?? [],
 			'GROUP' => $connector->rawInfo['GROUP'] ?? [],
+			'UNIONS' => $connector->rawInfo['UNIONS'] ?? [],
 		];
 	}
 }

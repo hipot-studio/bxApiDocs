@@ -10,6 +10,7 @@ use Bitrix\AI\History;
 use Bitrix\AI\Prompt;
 use Bitrix\AI\Role\RoleManager;
 use Bitrix\Main\Engine\ActionFilter;
+use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 
 class Tooling extends Controller
@@ -75,6 +76,7 @@ class Tooling extends Controller
 
 	/**
 	 * Install Market kit (set of applications) by kit code.
+	 * Only a supported kit and a user who may install Market applications mark the installation as started.
 	 *
 	 * @param string $code
 	 * @param array $parameters
@@ -82,6 +84,20 @@ class Tooling extends Controller
 	 */
 	public function installKitAction(string $code, array $parameters = []): void
 	{
+		if (!Rest::isMarketKitSupported($code))
+		{
+			$this->addError(new Error('Market kit is not supported.', 'MARKET_KIT_NOT_SUPPORTED'));
+
+			return;
+		}
+
+		if (!Rest::canCurrentUserInstallApplications())
+		{
+			$this->addError(new Error('Access denied.', 'ACCESS_DENIED'));
+
+			return;
+		}
+
 		Config::setOptionsValue('install_started', 'Y');
 		Config::setPersonalValue('first_launch', 'N');
 

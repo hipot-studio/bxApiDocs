@@ -6,8 +6,10 @@ namespace Bitrix\CrmMobile\Controller\Salescenter;
 
 use Bitrix\Crm\Engine\ActionFilter\CheckReadPermission;
 use Bitrix\Crm\Item;
+use Bitrix\CrmMobile\Controller\ReceivePayment\ChatPaymentOrder;
 use Bitrix\CrmMobile\ProductGrid\SingleProductCreatePaymentQuery;
 use Bitrix\CrmMobile\Controller\BaseJson;
+use Bitrix\CrmMobile\Controller\PrimaryAutoWiredEntity;
 use Bitrix\Main\Loader;
 use Bitrix\SalesCenter\Controller\Order;
 use Bitrix\SalesCenter\Integration\CrmManager;
@@ -17,6 +19,10 @@ Loader::requireModule('salescenter');
 
 class ProductGrid extends BaseJson
 {
+	use PrimaryAutoWiredEntity;
+
+	private const SENDING_MODE_CHAT = 'chat';
+
 	protected function getDefaultPreFilters(): array
 	{
 		return [
@@ -26,12 +32,21 @@ class ProductGrid extends BaseJson
 		];
 	}
 
+	/**
+	 * @param string $sendingMode 'chat' totals the basket of the order the payment from the chat goes to; any other
+	 * value keeps the order of the entity, as the wizard of the card sends nothing
+	 */
 	public function loadProductGridSummaryAction(Item $entity,
 		array $products = [],
-		?string $currencyId = null
+		?string $currencyId = null,
+		string $sendingMode = '',
 	): array
 	{
-		$orderId = CrmManager::getOrderIdByEntity($entity);
+		// An unsaved deal has no orders, and its zero id cannot be looked up in the relations.
+		$orderId = $sendingMode === self::SENDING_MODE_CHAT
+			? ChatPaymentOrder::getOrderId($entity)
+			: ($entity->isNew() ? 0 : CrmManager::getOrderIdByEntity($entity))
+		;
 		$basketItems = Product2BasketItemConverter::convert($products);
 
 		$refreshBasketResult = $this->forward(
@@ -88,7 +103,7 @@ class ProductGrid extends BaseJson
 		return false;
 	}
 
-	private function isTaxPartlyIncluded($items): bool
+	private function isTaxPartlyIncluded(array $items): bool
 	{
 		$hasItemsWithTaxIncluded = null;
 		$hasItemsWithNoTaxIncluded = null;

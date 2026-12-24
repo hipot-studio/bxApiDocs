@@ -348,10 +348,8 @@ class NodeEventHandler
 		$currentHead = $fields['UF_HEAD'] ?? null;
 		$alreadyExisted = false;
 
-		Container::getEventSenderService()->removeEventHandlers(
-			'humanresources',
-			EventName::OnMemberUpdated->name
-		);
+		$memberUpdatedEvent = 'humanresources-' . EventName::OnMemberUpdated->name;
+		$isLocked = Container::getSemaphoreService()->lock($memberUpdatedEvent);
 
 		try
 		{
@@ -386,6 +384,13 @@ class NodeEventHandler
 		}
 		catch (\Exception)
 		{
+		}
+		finally
+		{
+			if ($isLocked)
+			{
+				Container::getSemaphoreService()->unlock($memberUpdatedEvent);
+			}
 		}
 	}
 

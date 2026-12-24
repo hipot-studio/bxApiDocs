@@ -53,6 +53,16 @@ class CMailClientVacationConfigComponent extends CBitrixComponent
 			'',
 			includeImageControl: Feature::isSignatureImagesAvailable(),
 		);
+		$editorConfig['fontSize'] = '15px';
+		$editorConfig['iframeCss'] = <<<'CSS'
+			html body {
+				margin: 0;
+				padding: 8px 8px 8px 0 !important;
+				font-family: var(--ui-font-family-primary, system-ui);
+				font-size: var(--ui-font-size-lg, 15px);
+				color: var(--ui-color-base-1, #333);
+			}
+			CSS;
 
 		$this->arResult['TITLE'] = Loc::getMessage('MAIL_VACATION_CONFIG_TITLE');
 		$this->arResult['EDITOR_CONFIG'] = $editorConfig;

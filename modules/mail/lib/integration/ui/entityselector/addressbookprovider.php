@@ -5,6 +5,7 @@ namespace Bitrix\Mail\Integration\UI\EntitySelector;
 use Bitrix\Mail\Internals\MailContactTable;
 use Bitrix\Mail\Internals\Service\Mailbox\EmailNormalizer;
 use Bitrix\Mail\MessageView\AvatarManager;
+use Bitrix\Mail\Public\Service\AddressBook\ContactVisibility;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
@@ -291,17 +292,17 @@ class AddressBookProvider extends BaseProvider
 
 	public function doSearch(SearchQuery $searchQuery, Dialog $dialog): void
 	{
+		$filter = ['=USER_ID' => static::getCurrentUserId()];
+		$searchFilter = ContactVisibility::searchFilter((string)$searchQuery->getQuery());
+		if (!empty($searchFilter))
+		{
+			$filter[] = $searchFilter;
+		}
+
 		$items = MailContactTable::getList(
 			[
 				'limit' => static::SEARCH_ITEMS_LIMIT,
-				'filter' => [
-					'=USER_ID' => static::getCurrentUserId(),
-					[
-						'LOGIC' => 'OR',
-						'%NAME' => $searchQuery->getQuery(),
-						'%EMAIL' => $searchQuery->getQuery(),
-					],
-				],
+				'filter' => $filter,
 				'order' => [
 					'ID' => 'DESC',
 				],
@@ -364,12 +365,13 @@ class AddressBookProvider extends BaseProvider
 				'!@EMAIL' => $recentAddressBookIds,
 			];
 
+			// Choosing a contact without sending is not a touch, so a hidden contact stays out of the recent ones.
 			$recentItems = MailContactTable::getList(
 				[
-					'filter' => [
+					'filter' => array_merge([
 						'=USER_ID' => self::getCurrentUserId(),
 						'@EMAIL' => $recentAddressBookIds,
-					],
+					], ContactVisibility::listFilter()),
 					'select' => ['NAME', 'EMAIL', 'ID'],
 				]
 			)->fetchAll();
@@ -386,7 +388,7 @@ class AddressBookProvider extends BaseProvider
 				[
 					'filter' => array_merge([
 						'=USER_ID' => self::getCurrentUserId(),
-					], $skipItemsFilter),
+					], $skipItemsFilter, ContactVisibility::listFilter()),
 					'order' => ['ID' => 'DESC'],
 					'limit' => (self::ITEMS_TAB_LIMIT - $addedItemsCount),
 					'select' => ['ID', 'NAME', 'EMAIL'],

@@ -14,6 +14,7 @@ use Bitrix\BizprocDesigner\Internal\Service\Activity\SettingsControlsBuilder;
 use Bitrix\BizprocDesigner\Internal\Service\ServerTimeZone;
 use Bitrix\BizprocDesigner\Internal\Service\SystemTemplateView\SystemTemplateSchemeReader;
 use Bitrix\BizprocDesigner\Internal\Service\SystemTemplateView\SystemTemplateViewServiceProvider;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\JsonController;
 use Bitrix\Main\Loader;
@@ -80,7 +81,10 @@ class TemplateView extends JsonController
 				'templateId' => $systemTemplateId,
 			],
 			$scheme,
-			['serverTimeZone' => $this->serverTimeZone()->getName()],
+			[
+				'companyName' => Option::get('bitrix24', 'site_title'),
+				'serverTimeZone' => $this->serverTimeZone()->getName(),
+			],
 		);
 	}
 
@@ -167,7 +171,11 @@ class TemplateView extends JsonController
 		return $reader;
 	}
 
-	public function getComplexNodeFilterMetadataAction(int $templateId, string $activityName): ?array
+	public function getComplexNodeFilterMetadataAction(
+		int $templateId,
+		string $activityName,
+		string $contextKey = '',
+	): ?array
 	{
 		$context = $this->resolveActivityContext($templateId, $activityName);
 		if ($context === null)
@@ -205,8 +213,7 @@ class TemplateView extends JsonController
 			return null;
 		}
 
-		$metadataReader = new Activity();
-		$metadataReader->setCurrentUser($this->getCurrentUser());
+		$metadataReader = $this->nodeFilterMetadataBuilder();
 		$result = $metadataReader->buildNodeFilterMetadata(
 			$activityType,
 			$documentType,
@@ -215,10 +222,19 @@ class TemplateView extends JsonController
 			], true),
 			true,
 			$context['activity']['Type'],
+			$contextKey,
 		);
 		$this->addErrors($metadataReader->getErrors());
 
 		return $result;
+	}
+
+	protected function nodeFilterMetadataBuilder(): Activity
+	{
+		$builder = new Activity();
+		$builder->setCurrentUser($this->getCurrentUser());
+
+		return $builder;
 	}
 
 	private function resolveActivityContext(int $templateId, string $activityName): ?array

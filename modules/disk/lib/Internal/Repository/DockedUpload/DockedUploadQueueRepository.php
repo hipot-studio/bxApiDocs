@@ -351,7 +351,12 @@ class DockedUploadQueueRepository implements DockedUploadQueueRepositoryInterfac
 	 * @param int[] $queueIds
 	 * @return int number of queues actually dismissed
 	 */
-	public function markDismissedByIds(array $queueIds, int $userId, int $chunkSize = 500): int
+	public function markDismissedByIds(
+		array $queueIds,
+		int $userId,
+		int $chunkSize = 500,
+		?DateTime $retainUntil = null,
+	): int
 	{
 		$queueIds = array_values(array_unique(array_filter(
 			array_map('intval', $queueIds),
@@ -368,6 +373,19 @@ class DockedUploadQueueRepository implements DockedUploadQueueRepositoryInterfac
 		$queueTable = DockedUploadQueueTable::getTableName();
 		$now = $helper->convertToDbDateTime(new DateTime());
 		$dismissed = $helper->forSql(QueueStatus::Dismissed->value);
+		$retentionUpdate = '';
+		if ($retainUntil !== null)
+		{
+			$retentionDeadline = $helper->convertToDbDateTime($retainUntil);
+			$retentionUpdate = ",
+				NEXT_CLEANUP_AT = CASE
+					WHEN EXPIRES_AT <= {$retentionDeadline}
+						AND (NEXT_CLEANUP_AT IS NULL OR NEXT_CLEANUP_AT < {$now})
+					THEN {$retentionDeadline}
+					ELSE NEXT_CLEANUP_AT
+				END";
+		}
+
 		$open = implode(', ', array_map(
 			static fn(string $status): string => "'" . $helper->forSql($status) . "'",
 			QueueStatus::restorableValues(),
@@ -381,7 +399,7 @@ class DockedUploadQueueRepository implements DockedUploadQueueRepositoryInterfac
 				$idList = implode(',', $chunk);
 				$connection->queryExecute("
 					UPDATE {$queueTable}
-					SET STATUS = '{$dismissed}', UPDATE_TIME = {$now}
+					SET STATUS = '{$dismissed}', UPDATE_TIME = {$now}{$retentionUpdate}
 					WHERE ID IN ({$idList})
 						AND USER_ID = {$userId}
 						AND STATUS IN ({$open})
@@ -398,6 +416,26 @@ class DockedUploadQueueRepository implements DockedUploadQueueRepositoryInterfac
 		}
 
 		return $affected;
+	}
+
+	public function releaseDismissedQueueRetention(array $queueIds, int $userId, DateTime $retainUntil): void
+	{
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$queueTable = DockedUploadQueueTable::getTableName();
+		$deadline = $helper->convertToDbDateTime($retainUntil);
+		$dismissed = $helper->forSql(QueueStatus::Dismissed->value);
+
+		foreach (array_chunk($queueIds, 500) as $chunk)
+		{
+			$idList = implode(',', array_map('intval', $chunk));
+			$connection->queryExecute("
+				UPDATE {$queueTable}
+				SET NEXT_CLEANUP_AT = NULL
+				WHERE ID IN ({$idList}) AND USER_ID = {$userId}
+					AND STATUS = '{$dismissed}' AND NEXT_CLEANUP_AT = {$deadline}
+			");
+		}
 	}
 
 	/**

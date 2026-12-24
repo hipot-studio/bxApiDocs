@@ -13,6 +13,7 @@ abstract class AbstractMetricTexts implements MetricTextsInterface
 {
 	protected const PREFIX = '';
 	protected const WITH_MONTH = false;
+	protected const WITH_MONTH_PREPOSITION = false;
 	protected const DIVISOR = 1;
 	private const VARIANT_COUNT = 100;
 	private const TEXT_LANGUAGE = 'ru';
@@ -73,7 +74,7 @@ abstract class AbstractMetricTexts implements MetricTextsInterface
 		;
 		if ($withMonth)
 		{
-			$replace['#MONTH#'] = $this->formatMonth($month);
+			$replace += $this->getMonthReplacements($month);
 			$replace['#COUNT#'] = $this->formatNumber($monthCount);
 		}
 		$this->loadMessages();
@@ -125,10 +126,15 @@ abstract class AbstractMetricTexts implements MetricTextsInterface
 			: number_format($number, 0, $culture->getNumberDecimalSeparator(), $culture->getNumberThousandsSeparator());
 	}
 
-	private function formatMonth(int $month): string
+	private function getMonthReplacements(int $month): array
 	{
 		Loc::loadMessages(__FILE__);
+		$replace = ['#MONTH#' => $this->getMessage('INTRANET_AS_PREPARED_MONTH_' . $month, [])];
+		if (static::WITH_MONTH_PREPOSITION)
+		{
+			$replace['#IN_MONTH#'] = $this->getMessage('INTRANET_AS_PREPARED_IN_MONTH_' . $month, []);
+		}
 
-		return $this->getMessage('INTRANET_AS_PREPARED_MONTH_' . $month, []);
+		return $replace;
 	}
 }

@@ -8,6 +8,7 @@ use Bitrix\MailMobile\Internal\Integration\Mail\AttachmentLimit;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
 use Bitrix\UI\FileUploader\Configuration;
@@ -68,7 +69,7 @@ final class MailUploaderController extends UploaderController
 		return $configuration;
 	}
 
-	public function canUpload(?UploadRequest $uploadRequest = null): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		$placement = $this->getPlacementForNewUpload();
 		if ($placement === null)

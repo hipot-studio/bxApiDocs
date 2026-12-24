@@ -6,7 +6,7 @@ namespace Bitrix\Intranet\Infrastructure\ImplementationSection\Dto;
 
 final class SectionDto extends Dto
 {
-	/** @param list<SubsectionDto> $subsections */
+	/** @param DtoCollection<SubsectionDto> $subsections */
 	public function __construct(
 		public readonly string $code,
 		public readonly string $moduleId,
@@ -14,8 +14,9 @@ final class SectionDto extends Dto
 		public readonly ?int $responsibleId,
 		public readonly ?ResponsibleDto $responsible,
 		public readonly ProgressDto $progress,
-		public readonly array $subsections,
+		public readonly DtoCollection $subsections,
 	)
 	{
+		$subsections->assertType(SubsectionDto::class);
 	}
 }

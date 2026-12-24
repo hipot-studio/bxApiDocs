@@ -8,7 +8,7 @@ use Bitrix\StaffTrack\Access\Model\DepartmentStatisticsModel;
 
 class DepartmentStatisticsViewRule extends AbstractRule
 {
-	public function execute(AccessibleItem $item = null, $params = null): bool
+	public function execute(AccessibleItem $item = null, mixed $params = null): bool
 	{
 		if (!$item instanceof DepartmentStatisticsModel)
 		{

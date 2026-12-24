@@ -63,7 +63,7 @@ final class SkuCollectionQuery extends Query
 		{
 			$fields = $sku->getFields();
 
-			$basePriceFields = $sku->getPriceCollection()->findBasePrice()->getFields();
+			$basePriceFields = $sku->getPriceCollection()->findBasePrice()?->getFields() ?? [];
 			$basePrice = $basePriceFields['PRICE'] ?? 0.0;
 			$currencyId = $basePriceFields['CURRENCY'] ?? null;
 			if ($currencyId && $currencyId !== $this->currencyId)

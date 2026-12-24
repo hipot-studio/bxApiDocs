@@ -2,11 +2,17 @@
 
 namespace Bitrix\BIConnector\ExternalSource\Dataset\Connector;
 
+use Bitrix\BIConnector\Access\Rls\RlsConditionCollection;
+use Bitrix\BIConnector\Access\Rls\RlsFingerprint;
+use Bitrix\BIConnector\Access\Rls\RlsLinkCondition;
 use Bitrix\BIConnector\Configuration\DataTimezone;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\DataSourceConnector\Aggregation;
 use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsFieldSupport;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLinkKeyReader;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsRowKeyFilter;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
 use Bitrix\BIConnector\DataSourceConnector\Rls\RlsSqlCompiler;
 use Bitrix\BIConnector\ExternalSource\Dataset\Capabilities\RestCapabilitiesProvider;
@@ -52,10 +58,22 @@ final class Rest extends Base
 	private bool $answerEmpty = false;
 
 	/**
+	 * Keys of the parent rows the key of the link of a row of the answer has to be among, null when no link
+	 * applies. The application never receives them: the portal drops the rows of its answer.
+	 *
+	 * @var array<string, true>|null
+	 */
+	private ?array $rlsLinkKeys = null;
+
+	/** Field of this table that points to the parent row, set together with $rlsLinkKeys. */
+	private ?string $rlsLinkKeyField = null;
+
+	/**
 	 * @param RestCapabilitiesProvider|null $capabilitiesProvider Source of the capabilities declaration.
 	 *     Resolved from the connector row when not supplied.
 	 * @param Source\Rest|null $transport Transport of the channel. Resolved from the connection behind
 	 *     the dataset when not supplied.
+	 * @param RlsLinkKeyReader|null $linkKeyReader Reader of the keys of a parent table of a link.
 	 */
 	public function __construct(
 		string $name,
@@ -63,6 +81,7 @@ final class Rest extends Base
 		array $rawInfo,
 		private readonly ?RestCapabilitiesProvider $capabilitiesProvider = null,
 		private readonly ?Source\Rest $transport = null,
+		private readonly ?RlsLinkKeyReader $linkKeyReader = null,
 	)
 	{
 		parent::__construct($name, $fields, $rawInfo);
@@ -110,6 +129,22 @@ final class Rest extends Base
 			$filter[] = $data['rlsFilter'];
 		}
 		$isAggregated = $data['aggregationApplied'] ?? false;
+		$select = array_column($schema, 'NAME');
+
+		// A link is applied to the rows of the answer, so the application answers them unbounded and with the
+		// key of the link; the portal drops the foreign rows, cuts the answer to the limit and the key column
+		// that was not asked for.
+		$linkKeyField = null;
+		$dropLinkKeyColumn = false;
+		if ($this->rlsLinkKeys !== null && !$isAggregated)
+		{
+			$linkKeyField = $this->getFieldName((string)$this->rlsLinkKeyField);
+			if (!in_array($linkKeyField, $select, true))
+			{
+				$select[] = $linkKeyField;
+				$dropLinkKeyColumn = true;
+			}
+		}
 
 		// The aggregated request sends no select: the schema of that answer holds protocol aliases and no
 		// field names. The filter is the very one of the row path - an aggregate computed over other rows
@@ -127,13 +162,17 @@ final class Rest extends Base
 				'mapFields' => $this->getMapFields($tableCode),
 			]
 			: [
-				'select' => array_column($schema, 'NAME'),
+				'select' => $select,
 				'filter' => $filter,
 				'limit' => $limit,
 				'timezone' => DataTimezone::getTimezone(),
 				'mapFields' => $this->getMapFields($tableCode),
 			]
 		;
+		if ($linkKeyField !== null)
+		{
+			unset($queryFields['limit']);
+		}
 
 		try
 		{
@@ -143,7 +182,19 @@ final class Rest extends Base
 			;
 			if (!$isAggregated)
 			{
-				yield $source->getData($tableCode, $queryFields);
+				$body = $source->getData($tableCode, $queryFields);
+				if ($linkKeyField !== null)
+				{
+					$body = RlsRowKeyFilter::filter(
+						$body,
+						$this->getKeyColumns($linkKeyField, $tableCode),
+						$this->rlsLinkKeys,
+						$limit > 0 ? $limit : null,
+						$dropLinkKeyColumn,
+					);
+				}
+
+				yield $body;
 
 				return $result;
 			}
@@ -236,6 +287,12 @@ final class Rest extends Base
 			return false;
 		}
 
+		// The application would aggregate the rows before the portal drops those of foreign parents.
+		if ($this->rlsLinkKeys !== null)
+		{
+			return false;
+		}
+
 		return $this->getAggregationCapabilities()->supported;
 	}
 
@@ -271,6 +328,8 @@ final class Rest extends Base
 	{
 		parent::beginRequest();
 		$this->answerEmpty = false;
+		$this->rlsLinkKeys = null;
+		$this->rlsLinkKeyField = null;
 	}
 
 	/**
@@ -282,12 +341,16 @@ final class Rest extends Base
 	}
 
 	/**
-	 * The condition on the rows travels to the application as one more group of its filter.
+	 * The condition on the rows travels to the application as one more group of its filter; the keys of the
+	 * parent of a link stay on the portal and filter the rows of the answer (ALG-2).
 	 *
 	 * @throws RlsApplyException
 	 */
 	protected function applyRlsScope(RlsScope $scope, \CBIConnectorSqlBuilder $builder): void
 	{
+		$this->rlsLinkKeys = null;
+		$this->rlsLinkKeyField = null;
+
 		$predicate = $scope->getConditions();
 		if ($predicate === null)
 		{
@@ -301,9 +364,24 @@ final class Rest extends Base
 		foreach ($predicate->getConjunctions() as $conjunction)
 		{
 			$cell = [];
+			$link = null;
 			$isFalse = false;
 			foreach ($conjunction as $atom)
 			{
+				if ($atom instanceof RlsLinkCondition)
+				{
+					// A table has one link, so a conjunction holds one link condition at most.
+					if ($link !== null)
+					{
+						throw new RlsApplyException(RlsScope::REASON_COMPILE_FAILED);
+					}
+
+					$link = $atom;
+					$isFalse = $isFalse || $atom->parent->isFalse();
+
+					continue;
+				}
+
 				RlsSqlCompiler::matchField($atom, $fields, $groupKeys);
 				if ($atom->isFalse())
 				{
@@ -323,12 +401,12 @@ final class Rest extends Base
 				}
 			}
 
-			if ($isFalse || $cell === [])
+			if ($isFalse || ($cell === [] && $link === null))
 			{
 				continue;
 			}
 
-			$cells[] = $cell;
+			$cells[] = ['own' => $cell, 'link' => $link];
 		}
 
 		if ($cells === [])
@@ -338,7 +416,100 @@ final class Rest extends Base
 			return;
 		}
 
-		$this->rlsFilter = array_merge(['LOGIC' => 'OR'], $cells);
+		$links = array_filter(array_column($cells, 'link'));
+		if ($links !== [])
+		{
+			$keys = $this->readLinkKeys($cells, $fields, $groupKeys);
+			if ($keys === [])
+			{
+				$this->rlsEmpty = true;
+
+				return;
+			}
+
+			$this->rlsLinkKeys = $keys;
+			$this->rlsLinkKeyField = reset($links)->fieldCode;
+		}
+
+		$ownCells = array_column($cells, 'own');
+
+		// A cell without own atoms lets every row of the application through, and an empty group of the filter
+		// may mean either everything or nothing to the application, so the filter gets no group at all.
+		if (in_array([], $ownCells, true))
+		{
+			return;
+		}
+
+		$this->rlsFilter = array_merge(['LOGIC' => 'OR'], $ownCells);
+	}
+
+	/**
+	 * The keys of the parent a row of the answer has to be among (ALG-2): of the one list when every cell has
+	 * the same link or only links, otherwise of the intersection of the lists of the cells with a link.
+	 *
+	 * @param non-empty-list<array{own: array, link: ?RlsLinkCondition}> $cells
+	 *
+	 * @return array<string, true>
+	 *
+	 * @throws RlsApplyException
+	 */
+	private function readLinkKeys(array $cells, array $fields, array $groupKeys): array
+	{
+		$links = [];
+		$isEveryCellLinked = true;
+		$isEveryCellLinkOnly = true;
+		foreach ($cells as $cell)
+		{
+			$link = $cell['link'];
+			$isEveryCellLinked = $isEveryCellLinked && $link !== null;
+			$isEveryCellLinkOnly = $isEveryCellLinkOnly && $link !== null && $cell['own'] === [];
+			if ($link === null)
+			{
+				continue;
+			}
+
+			$field = $fields[$link->fieldCode] ?? null;
+			if (!is_array($field) || !RlsFieldSupport::isLinkKey($field, $groupKeys))
+			{
+				throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
+			}
+
+			$links[RlsFingerprint::buildCanon(new RlsConditionCollection([[$link]]))] = $link;
+		}
+
+		$links = array_values($links);
+		$reader = $this->linkKeyReader ?? new RlsLinkKeyReader();
+		$reader->setQueryLimits($this->sqlTimeLimitSeconds, $this->abortCheck);
+
+		$merged = null;
+		if ($isEveryCellLinked && count($links) === 1)
+		{
+			$merged = $links[0];
+		}
+		elseif ($isEveryCellLinkOnly)
+		{
+			$merged = RlsLinkCondition::merge($links);
+		}
+
+		if ($merged !== null)
+		{
+			return array_fill_keys($reader->read($merged), true);
+		}
+
+		// Narrowed: a row the filter of the application passed passes the own atoms of some cell, and its key is
+		// among the keys of every cell with a link, so it is a row of that cell. Rows may be lost, none is added.
+		$keys = null;
+		foreach ($links as $link)
+		{
+			$linkKeys = array_fill_keys($reader->read($link), true);
+			$keys = $keys === null ? $linkKeys : array_intersect_key($keys, $linkKeys);
+			if ($keys === [])
+			{
+				break;
+			}
+		}
+
+		return $keys ?? [];
 	}
 
 	/**
@@ -347,6 +518,22 @@ final class Rest extends Base
 	protected function isNeedApplyTimezoneOffset(): bool
 	{
 		return false;
+	}
+
+	/**
+	 * The name the application knows a field of this table by, as the select of the row path carries it.
+	 */
+	private function getFieldName(string $fieldCode): string
+	{
+		foreach ($this->getFields()->toArray() as $fieldInfo)
+		{
+			if ($fieldInfo['ID'] === $fieldCode)
+			{
+				return (string)$fieldInfo['NAME'];
+			}
+		}
+
+		return $fieldCode;
 	}
 
 	private function buildDeclaredCapabilities(): Aggregation\Capabilities
@@ -438,13 +625,45 @@ final class Rest extends Base
 	}
 
 	/**
-	 * @param string $tableCode External table code, the same one the data address receives.
+	 * The names the application may give the column of the key of the link under in its header: the name of the field
+	 * in BI it is asked for, and the code of the field in the application the map of fields bridges the name to.
+	 *
+	 * @return list<string>
+	 */
+	private function getKeyColumns(string $fieldName, string $tableCode): array
+	{
+		$columns = [$fieldName];
+		foreach ($this->getMapFields($tableCode) as $externalCode => $name)
+		{
+			if ($name === $fieldName && (string)$externalCode !== $fieldName)
+			{
+				$columns[] = (string)$externalCode;
+			}
+		}
+
+		return $columns;
+	}
+
+	/**
+	 * The map of the fields of this dataset: the code of the table may be shared by other datasets, whose fields would
+	 * otherwise overwrite these ones.
+	 *
+	 * @param string $tableCode External table code, the same one the data address receives; the map is built by it
+	 *     only when the dataset is not found.
 	 *
 	 * @return array<string, string> EXTERNAL_CODE => NAME.
 	 */
 	private function getMapFields(string $tableCode): array
 	{
-		$this->mapFields ??= DatasetManager::getMapFieldsByTableName($tableCode);
+		if ($this->mapFields === null)
+		{
+			$this->loadDataset();
+			$datasetId = (int)$this->dataset?->getId();
+			$this->mapFields = $datasetId > 0
+				? DatasetManager::getMapFieldsByDatasetId($datasetId)
+				: DatasetManager::getMapFieldsByTableName($tableCode)
+			;
+		}
 
 		return $this->mapFields;
 	}

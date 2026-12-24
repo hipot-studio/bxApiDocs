@@ -6,6 +6,7 @@ use Bitrix\Main\ORM\Event;
 use Bitrix\Main\ORM\EventResult;
 use Bitrix\Main\ORM\Fields;
 use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\Text\Emoji;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordTable;
 use Bitrix\Timeman\Service\DependencyManager;
 
@@ -115,7 +116,10 @@ class WorktimeReportTable extends Main\ORM\Data\DataManager
 			,
 			(new Fields\TextField('REPORT_TYPE'))
 			,
-			(new Fields\TextField('REPORT'))
+			(new Fields\TextField('REPORT', [
+				'save_data_modification' => [Emoji::class, 'getSaveModificator'],
+				'fetch_data_modification' => [Emoji::class, 'getFetchModificator'],
+			]))
 			,
 			# relations
 			(new Fields\Relations\Reference(

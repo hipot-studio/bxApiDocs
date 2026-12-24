@@ -78,7 +78,7 @@ class WorktimeRecord extends EO_WorktimeRecord
 	 * @param $recordStopUtcTimestamp
 	 * @param null $stopOffset
 	 */
-	public function stopWork($workRecordForm, $recordStopUtcTimestamp)
+	public function stopWork($workRecordForm, $recordStopUtcTimestamp, bool $limitWorkAndPausesToStop = false)
 	{
 		$this->setLatClose($workRecordForm->latitudeClose);
 		$this->setLonClose($workRecordForm->longitudeClose);
@@ -86,7 +86,7 @@ class WorktimeRecord extends EO_WorktimeRecord
 		$actualNowTimestamp = $this->getTimeHelper()->getUtcNowTimestamp();
 		$recordStopUtcTimestamp = $recordStopUtcTimestamp ?: $actualNowTimestamp;
 		$this->setRecordedStopTimestamp($recordStopUtcTimestamp);
-		$this->normalizeBreakLengthForBackdatedStop($recordStopUtcTimestamp);
+		$this->normalizeBreakLengthForBackdatedStop($recordStopUtcTimestamp, $limitWorkAndPausesToStop);
 		$hasFutureStopWhilePaused = $this->hasFutureStopWhilePaused($recordStopUtcTimestamp, $actualNowTimestamp);
 
 		if ($this->isOpened() || $this->isClosed())
@@ -96,7 +96,12 @@ class WorktimeRecord extends EO_WorktimeRecord
 		elseif ($this->isPaused())
 		{
 			$breakStopTimestamp = $hasFutureStopWhilePaused ? $actualNowTimestamp : $this->getRecordedStopTimestamp();
-			$newBreak = $this->calculateDurationSince($breakStopTimestamp) - $this->getRecordedDuration();
+			$durationAtStop = $this->calculateDurationSince($breakStopTimestamp);
+			$newBreak = $durationAtStop - $this->getRecordedDuration();
+			if ($limitWorkAndPausesToStop && !$hasFutureStopWhilePaused && $newBreak < 0)
+			{
+				$this->setRecordedDuration($durationAtStop);
+			}
 			$this->increaseBreaks($this->clampNonNegative($newBreak));
 		}
 
@@ -853,21 +858,71 @@ class WorktimeRecord extends EO_WorktimeRecord
 		$this->setActualBreakLength($this->clampDaySeconds((int)($this->getActualBreakLength() + $newBreak)));
 	}
 
-	private function normalizeBreakLengthForBackdatedStop(int $recordStopUtcTimestamp): void
+	private function normalizeBreakLengthForBackdatedStop(
+		int $recordStopUtcTimestamp,
+		bool $limitWorkAndPausesToStop,
+	): void
 	{
 		$breakDurationAfterBackdatedStop = 0;
-		$openBreakStartTimestamp = null;
+		$deductionBeforeBreakEdit = 0;
+		$pauseStartedAt = null;
+		$pauseCountedUntil = null;
+		$stoppedAt = null;
 
 		foreach ($this->getWorktimeEventsOrderedByActualTimestamp() as $worktimeEvent)
 		{
 			$eventType = $worktimeEvent->getEventType();
-			if ($this->isBreakStartingEventType($eventType))
+			if ($eventType === WorktimeEventTable::EVENT_TYPE_PAUSE)
 			{
-				$openBreakStartTimestamp = $this->resolveBreakStartTimestamp($worktimeEvent);
+				$pauseStartedAt = $this->resolveBreakStartTimestamp($worktimeEvent);
+				$pauseCountedUntil = null;
+				$stoppedAt = null;
 
 				continue;
 			}
 
+			// The first stop can also be stored as EDIT_STOP.
+			$isStopTimeEdit = $stoppedAt !== null && $eventType === WorktimeEventTable::EVENT_TYPE_EDIT_STOP;
+			$isBreakLengthEdit = $eventType === WorktimeEventTable::EVENT_TYPE_EDIT_BREAK_LENGTH
+				&& $worktimeEvent->getEventSource() !== WorktimeEventTable::SYSTEM_EVENT_SOURCE;
+			if (
+				$limitWorkAndPausesToStop
+				&& $pauseStartedAt !== null
+				&& $pauseCountedUntil !== null
+				&& ($isStopTimeEdit || $isBreakLengthEdit)
+			)
+			{
+				// Editing a closed day recalculates the work since its first stop.
+				$breakDurationAfterBackdatedStop += max(
+					$pauseCountedUntil - max($pauseStartedAt, $recordStopUtcTimestamp),
+					0,
+				);
+				$pauseStartedAt = null;
+			}
+			if ($limitWorkAndPausesToStop && $isBreakLengthEdit)
+			{
+				// The edited total supersedes earlier deductions from the recorded break only.
+				$deductionBeforeBreakEdit = $breakDurationAfterBackdatedStop;
+
+				continue;
+			}
+
+			if ($this->isStopEventType($eventType))
+			{
+				if (!$limitWorkAndPausesToStop)
+				{
+					$pauseStartedAt = null;
+				}
+				$stoppedAt = $this->resolveBreakStartTimestamp($worktimeEvent);
+				$actualStoppedAt = $worktimeEvent->getActualTimestamp();
+				$pauseCountedUntil = $stoppedAt !== null && $actualStoppedAt > 0
+					? min($stoppedAt, $actualStoppedAt)
+					: $stoppedAt;
+
+				continue;
+			}
+
+			$openBreakStartTimestamp = $pauseStartedAt ?? $stoppedAt;
 			if ($eventType !== WorktimeEventTable::EVENT_TYPE_CONTINUE || $openBreakStartTimestamp === null)
 			{
 				continue;
@@ -877,10 +932,15 @@ class WorktimeRecord extends EO_WorktimeRecord
 			$isBackdatedStopBeforeContinue = $continueTimestamp > 0 && $recordStopUtcTimestamp < $continueTimestamp;
 			if ($isBackdatedStopBeforeContinue)
 			{
-				$breakDurationAfterBackdatedStop += max($continueTimestamp - $openBreakStartTimestamp, 0);
+				$startOfExcludedBreak = $limitWorkAndPausesToStop
+					? max($openBreakStartTimestamp, $recordStopUtcTimestamp)
+					: $openBreakStartTimestamp;
+				$breakDurationAfterBackdatedStop += max($continueTimestamp - $startOfExcludedBreak, 0);
 			}
 
-			$openBreakStartTimestamp = null;
+			$pauseStartedAt = null;
+			$pauseCountedUntil = null;
+			$stoppedAt = null;
 		}
 
 		if ($breakDurationAfterBackdatedStop <= 0)
@@ -888,8 +948,9 @@ class WorktimeRecord extends EO_WorktimeRecord
 			return;
 		}
 
+		$recordedDeduction = $breakDurationAfterBackdatedStop - $deductionBeforeBreakEdit;
 		$this->setRecordedBreakLength(
-			$this->clampNonNegative($this->getRecordedBreakLength() - $breakDurationAfterBackdatedStop)
+			$this->clampNonNegative($this->getRecordedBreakLength() - $recordedDeduction)
 		);
 
 		$this->setActualBreakLength(
@@ -913,10 +974,9 @@ class WorktimeRecord extends EO_WorktimeRecord
 		return $worktimeEvents;
 	}
 
-	private function isBreakStartingEventType(string $eventType): bool
+	private function isStopEventType(string $eventType): bool
 	{
 		return in_array($eventType, [
-			WorktimeEventTable::EVENT_TYPE_PAUSE,
 			WorktimeEventTable::EVENT_TYPE_STOP,
 			WorktimeEventTable::EVENT_TYPE_EDIT_STOP,
 			WorktimeEventTable::EVENT_TYPE_STOP_WITH_ANOTHER_TIME,

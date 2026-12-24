@@ -51,7 +51,10 @@ abstract class AbstractCommand
 			return;
 		}
 
-		$departmentIds = array_map(static fn (Department $department) => $department->id, $user->departments->getValues());
+		$departmentIds = array_map(
+			static fn (Department $department) => $department->id,
+			$user->departments?->getValues() ?? [],
+		);
 
 		foreach ($departmentIds as $departmentId)
 		{

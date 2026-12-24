@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Internal\Service\Registration;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Service\MicroService\Client;
 use Bitrix\Vibecodeconnector\Internal\Entity\Pairing\Pairing;
+use Bitrix\Vibecodeconnector\Internal\Exception\Registration\DemoLicenceException;
+use Bitrix\Vibecodeconnector\Internal\Integration\Main\MainPortalFieldsProvider;
 use Bitrix\Vibecodeconnector\Internal\Repository\Pairing\PairingRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Messenger\Message\UserListPullMessage;
 use Bitrix\Vibecodeconnector\Internal\Service\Messenger\UserListPullQueueGuard;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceSyncCoordinator;
 use Bitrix\Vibecodeconnector\Internal\Service\Auth\CloudSharedVerifier;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Deactivation\PairingCatalogDeactivator;
-use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\EndpointResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\EndpointUrlGuard;
 use Bitrix\Vibecodeconnector\Internal\Service\PublicKey\PublicKeySource;
 
@@ -33,23 +35,34 @@ final class RegistrationService
 		?UserListPullQueueGuard $userListPullQueueGuard = null,
 		?\Closure $unregisterRequest = null,
 		?BalanceSyncCoordinator $balanceSyncCoordinator = null,
+		private readonly MainPortalFieldsProvider $portalFields = new MainPortalFieldsProvider(),
 	) {
 		$this->registrationRequest = $registrationRequest
-			?? static fn (string $url): RegistrationResponse => (new RegistrationClient(new EndpointResolver($url)))->register();
+			?? static fn (string $url, bool $fromCowork): RegistrationResponse =>
+				(new RegistrationClient($url))->register($fromCowork)
+			;
 		$this->unregisterRequest = $unregisterRequest
 			?? static function (string $url, string $iss): void {
-				(new RegistrationClient(new EndpointResolver($url)))->unregister($iss);
+				(new RegistrationClient($url))->unregister($iss);
 			};
 		$this->userListPullQueueGuard = $userListPullQueueGuard;
 		$this->balanceSyncCoordinator = $balanceSyncCoordinator;
 	}
 
-	public function register(string $endpointUrl): Pairing
+	public function register(string $endpointUrl, bool $fromCowork = false): Pairing
 	{
+		if (
+			$this->portalFields->getPortalType() === Client::TYPE_BOX
+			&& Application::getInstance()->getLicense()->isDemoKey()
+		)
+		{
+			throw new DemoLicenceException();
+		}
+
 		$url = $endpointUrl;
 		$this->urlGuard->assertValid($url);
 
-		$response = ($this->registrationRequest)($url);
+		$response = ($this->registrationRequest)($url, $fromCowork);
 		if (!$response instanceof RegistrationResponse)
 		{
 			throw new \UnexpectedValueException('Invalid registration response');

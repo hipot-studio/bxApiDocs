@@ -18,7 +18,6 @@ use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
 use Bitrix\Mail\Helper\Dto\Mailbox\BulkActionResult;
 use Bitrix\Mail\Helper\Mailbox\MailMassConnect;
 use Bitrix\Mail\Helper\Enum\MailboxStatus;
-use Bitrix\Mail\Helper\Enum\MailboxConnectionRequestStatus;
 use Bitrix\Mail\Helper\Mailbox\MailboxConnectionRequestService;
 use Bitrix\Mail\Helper\Mailbox\MailboxConnector;
 use Bitrix\Mail\Helper\Mailbox\MailboxSettingsConfig;
@@ -30,6 +29,7 @@ use Bitrix\Mail\Helper\OAuth;
 use Bitrix\Mail\Integration\HumanResources\NodeMemberService;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Mail\MailServicesTable;
+use Bitrix\Mail\Public\Service\Mailbox\Avatar\MailboxAvatarService;
 use Bitrix\Mail\Public\Service\Message\Conversation\ConversationSettingsService;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\CurrentUser;
@@ -37,6 +37,7 @@ use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Mail\Address;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Validation\Engine\AutoWire\ValidationParameter;
@@ -254,39 +255,33 @@ class MailboxConnecting extends Controller
 	): array
 	{
 		$requestService = new MailboxConnectionRequestService();
-		$request = $requestService->getRequestById($connectionRequestId);
+		$result = [];
 
-		if ($request === null)
+		$requestResult = $requestService->connectMailboxByRequest(
+			$connectionRequestId,
+			function (int $requesterId) use ($mailboxConnectDTO, &$result): int
+			{
+				$mailboxConnectDTO->userIdToConnect = $requesterId;
+
+				$mailboxConnector = new MailboxConnector();
+				$result = $mailboxConnector->connectMailboxWithCustomCrm($mailboxConnectDTO);
+				$this->addErrors($mailboxConnector->getErrors());
+
+				return empty($this->getErrors()) ? (int)($result['id'] ?? 0) : 0;
+			},
+		);
+
+		$mailboxId = (int)($requestResult->getData()['mailboxId'] ?? 0);
+		if ($mailboxId <= 0)
 		{
-			$this->addError(new Error(Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_CONNECTION_REQUEST_NOT_FOUND')));
+			$this->addRequestErrors($requestResult);
 
-			return [];
-		}
-
-		if ($request['STATUS'] !== MailboxConnectionRequestStatus::Pending->value)
-		{
-			$this->addError(new Error(Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_CONNECTION_REQUEST_NOT_PENDING')));
-
-			return [];
-		}
-
-		$mailboxConnectDTO->userIdToConnect = (int)$request['REQUESTER_ID'];
-
-		$mailboxConnector = new MailboxConnector();
-		$result = $mailboxConnector->connectMailboxWithCustomCrm($mailboxConnectDTO);
-		$this->addErrors($mailboxConnector->getErrors());
-
-		$mailboxId = (int)($result['id'] ?? 0);
-
-		if ($mailboxId <= 0 || !empty($this->getErrors()))
-		{
 			return $result;
 		}
 
-		$completeResult = $requestService->completeRequest($connectionRequestId, $mailboxId);
-		if (!$completeResult->isSuccess())
+		if (!$requestResult->isSuccess())
 		{
-			$this->addErrors($completeResult->getErrors());
+			$this->addErrors($requestResult->getErrors());
 
 			return $result;
 		}
@@ -295,21 +290,39 @@ class MailboxConnecting extends Controller
 			'id' => $mailboxId,
 			'senderName' => $result['senderName'] ?? null,
 			'connectionRequestCompleted' => true,
-			'pendingCount' => $completeResult->getData()['pendingCount'] ?? null,
+			'pendingCount' => $requestResult->getData()['pendingCount'] ?? null,
 		];
+	}
+
+	private function addRequestErrors(Main\Result $requestResult): void
+	{
+		foreach ($requestResult->getErrors() as $error)
+		{
+			$message = match ($error->getCode())
+			{
+				MailboxConnectionRequestService::ERROR_REQUEST_NOT_FOUND
+					=> Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_CONNECTION_REQUEST_NOT_FOUND'),
+				MailboxConnectionRequestService::ERROR_REQUEST_NOT_PENDING
+					=> Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_CONNECTION_REQUEST_NOT_PENDING'),
+				MailboxConnectionRequestService::ERROR_REQUEST_BUSY
+					=> Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_CONNECTION_REQUEST_BUSY'),
+				default => null,
+			};
+
+			$this->addError($message === null ? $error : new Error($message, $error->getCode()));
+		}
 	}
 
 	public function getMailboxAction(int $mailboxId): array
 	{
-		if (!MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId))
+		if (!$this->canEditMailbox($mailboxId))
 		{
 			$this->addError(new Error(Loc::getMessage('MAIL_MAILBOX_CONNECTING_ERROR_HAS_NOT_PERMISSION')));
 
 			return [];
 		}
 
-		$mailboxConnector = new MailboxConnector();
-		$data = $mailboxConnector->getMailboxDataSafe($mailboxId);
+		$data = $this->loadMailboxData($mailboxId);
 
 		if (empty($data))
 		{
@@ -318,7 +331,36 @@ class MailboxConnecting extends Controller
 			return [];
 		}
 
+		// Google limits mass sending on any edition, so the warning is not tied to the cloud.
+		$data['gmailMassMailWarning'] = self::isGmailAddress($data['imap']['email'] ?? null);
+
 		return $data;
+	}
+
+	/**
+	 * Kept in the module instead of a call to main: the module is released apart from main.
+	 */
+	private static function isGmailAddress(mixed $address): bool
+	{
+		$email = is_string($address) ? (new Address($address))->getEmail() : null;
+		if (!is_string($email))
+		{
+			return false;
+		}
+
+		$domain = mb_strtolower(substr($email, strrpos($email, '@') + 1));
+
+		return in_array($domain, ['gmail.com', 'googlemail.com'], true);
+	}
+
+	protected function canEditMailbox(int $mailboxId): bool
+	{
+		return MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId);
+	}
+
+	protected function loadMailboxData(int $mailboxId): array
+	{
+		return (new MailboxConnector())->getMailboxDataSafe($mailboxId);
 	}
 
 	/**
@@ -622,6 +664,7 @@ class MailboxConnecting extends Controller
 		$previousSeenMailboxId = (int)\CUserOptions::getOption('mail', 'previous_seen_mailbox_id', 0);
 		$this->captureConversationOnboardingEligibility();
 		$signaturesAvailable = Helper\Config\Feature::isMobileSignaturesAvailable();
+		$avatarUrls = $this->loadMailboxAvatarUrls(array_map('intval', array_column($mailboxesFullData, 'ID')));
 
 		foreach ($mailboxesFullData as $mailbox)
 		{
@@ -642,6 +685,7 @@ class MailboxConnecting extends Controller
 					'COUNTER' => $mailboxesCounters[$mailboxId]['UNSEEN'],
 					'CAN_EDIT_SETTINGS' => MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId),
 					'SIGNATURES_AVAILABLE' => $signaturesAvailable,
+					'AVATAR_URL' => $avatarUrls[$mailboxId] ?? null,
 				];
 
 			if ($previousSeenMailboxId === 0)
@@ -651,6 +695,21 @@ class MailboxConnecting extends Controller
 		}
 
 		return $mailboxesProtectedData;
+	}
+
+	/** A photo is decoration: its failure must not cost the client the list of mailboxes. */
+	private function loadMailboxAvatarUrls(array $mailboxIds): array
+	{
+		try
+		{
+			return (new MailboxAvatarService())->getUrls($mailboxIds);
+		}
+		catch (\Throwable $exception)
+		{
+			Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return [];
+		}
 	}
 
 	/**

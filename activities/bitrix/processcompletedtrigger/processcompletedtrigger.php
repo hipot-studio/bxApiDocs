@@ -74,7 +74,6 @@ class CBPProcessCompletedTrigger extends BaseProcessControlTrigger
 	protected static function getOwnPropertiesMap(array $documentType, array $context = []): array
 	{
 		$visibility = [
-			'Version' => 1,
 			'Inputs' => [
 				ProcessCompletedTrigger::PROPERTY_DURATION_MODE => [
 					'Kind' => 'enum',

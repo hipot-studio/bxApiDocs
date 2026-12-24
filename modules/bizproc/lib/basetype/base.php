@@ -30,6 +30,15 @@ class Base
 		return FieldType::STRING;
 	}
 
+	/**
+	 * Whether a value of the type is self-sufficient and needs no context of a template, a workflow or a document.
+	 * @return bool
+	 */
+	public static function isContextFree(): bool
+	{
+		return true;
+	}
+
 	/** @var array $formats */
 	protected static $formats = [
 		'printable' => [

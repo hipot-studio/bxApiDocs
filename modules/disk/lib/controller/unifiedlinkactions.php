@@ -19,6 +19,8 @@ use Bitrix\Disk\Internals\Engine\ActionFilter\CheckReadPermission;
 use Bitrix\Disk\Infrastructure\Controller\UnifiedLink\ActionFilter\DirectOnlyCollectionReadAccessChecker;
 use Bitrix\Disk\Infrastructure\Controller\UnifiedLink\ActionFilter\UnifiedLinkAccessChecker;
 use Bitrix\Disk\Infrastructure\Controller\UnifiedLink\ActionFilter\UnifiedLinkBulkAccessChecker;
+use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
+use Bitrix\Disk\Internal\Service\Audit\AuditBulkOperation;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessResult;
 use Bitrix\Disk\Public\Command\ExternalLink\ValidatePassword\ExternalLinkValidatePasswordCommand;
@@ -159,6 +161,7 @@ class UnifiedLinkActions extends BaseObject
 				'rename' => Disk\RightsManager::OP_EDIT,
 				'restore' => Disk\RightsManager::OP_DELETE,
 				'restoreFromVersion' => Disk\RightsManager::OP_EDIT,
+				'deleteVersion' => Disk\RightsManager::OP_EDIT,
 			],
 			'singleCheckAllSource' => [
 				'getChildren' => Disk\RightsManager::OP_READ,
@@ -189,7 +192,18 @@ class UnifiedLinkActions extends BaseObject
 			}
 		}
 
-		foreach (['addSubFolder', 'createFileByContent', 'markDeleted', 'move', 'rename'] as $action)
+		$actionsWithStructuralCheck = [
+			'addSubFolder',
+			'createFileByContent',
+			'markDeleted',
+			'move',
+			'rename',
+			// The history of a file is not given by the level by default either.
+			'restoreFromVersion',
+			'deleteVersion',
+		];
+
+		foreach ($actionsWithStructuralCheck as $action)
 		{
 			if ($this->checkers[$action] === $editAccessChecker)
 			{
@@ -205,6 +219,16 @@ class UnifiedLinkActions extends BaseObject
 		$configureActions['rename'] = [
 			'+prefilters' => [
 				$this->checkers['rename'],
+			],
+		];
+		$configureActions['restoreFromVersion'] = [
+			'+prefilters' => [
+				$this->checkers['restoreFromVersion'],
+			],
+		];
+		$configureActions['deleteVersion'] = [
+			'+prefilters' => [
+				$this->checkers['deleteVersion'],
 			],
 		];
 		$configureActions['copyTo'] = [
@@ -691,35 +715,47 @@ class UnifiedLinkActions extends BaseObject
 			];
 		}
 
-		$markedDeletedObjectIds = [];
+		return AuditBulkOperation::run(
+			AuditEventCode::BulkMarkedDeleted,
+			$currentUserId,
+			function (AuditBulkOperation $audit) use (
+				$parentFolder,
+				$unifiedObjectCollection,
+				$securityContext,
+				$currentUserId,
+			): array {
+				$storage = $parentFolder?->getStorage();
+				$markedDeletedObjectIds = [];
+				foreach ($unifiedObjectCollection as $object)
+				{
+					if ($object->isDeleted())
+					{
+						continue;
+					}
 
-		foreach ($unifiedObjectCollection as $object)
-		{
-			if ($object->isDeleted())
-			{
-				continue;
-			}
+					if (!$object->canMarkDeleted($securityContext))
+					{
+						$this->addError(
+							new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED')),
+						);
 
-			if (!$object->canMarkDeleted($securityContext))
-			{
-				$this->errorCollection[] = new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED'));
+						continue;
+					}
 
-				continue;
-			}
+					if (!$object->markDeleted($currentUserId))
+					{
+						$this->errorCollection->add($object->getErrors());
 
-			if (!$object->markDeleted($currentUserId))
-			{
-				$this->errorCollection->add($object->getErrors());
+						continue;
+					}
 
-				continue;
-			}
+					$markedDeletedObjectIds[] = $object->getId();
+					$audit->addCompletedObjects(storage: $storage);
+				}
 
-			$markedDeletedObjectIds[] = $object->getId();
-		}
-
-		return [
-			'markedDeletedObjectIds' => $markedDeletedObjectIds,
-		];
+				return ['markedDeletedObjectIds' => $markedDeletedObjectIds];
+			},
+		);
 	}
 
 	protected function preloadUnifiedLinkAccessForCollection(
@@ -782,29 +818,36 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		$copiedObjectIds = [];
 		$userId = (int)$currentUser->getId();
 
-		foreach ($unifiedObjectCollection as $object)
-		{
-			if (!$this->canCopyTo($object, $userId))
-			{
-				$this->addError(new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED')));
+		return AuditBulkOperation::run(
+			AuditEventCode::BulkCopied,
+			$userId,
+			function (AuditBulkOperation $audit) use ($unifiedObjectCollection, $targetFolder, $userId): array {
+				$copiedObjectIds = [];
+				foreach ($unifiedObjectCollection as $object)
+				{
+					if (!$this->canCopyTo($object, $userId))
+					{
+						$this->addError(
+							new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED')),
+						);
 
-				continue;
-			}
+						continue;
+					}
 
-			$copiedObject = $this->copyObjectToFolder($object, $targetFolder, $userId);
+					$copiedObject = $this->copyObjectToFolder($object, $targetFolder, $userId);
+					if ($copiedObject)
+					{
+						$copiedObjectIds[] = $copiedObject->getId();
+						$audit->addCompletedObjects();
+					}
+				}
 
-			if ($copiedObject)
-			{
-				$copiedObjectIds[] = $copiedObject->getId();
-			}
-		}
-
-		return [
-			'copiedObjectIds' => $copiedObjectIds,
-		];
+				return ['copiedObjectIds' => $copiedObjectIds];
+			},
+			(int)$targetFolder->getRealObjectId(),
+		);
 	}
 
 	public function copyToAction(
@@ -881,9 +924,6 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		$movedObjectIds = [];
-		$skippedObjectIds = [];
-		$delayedErrors = [];
 		$userId = (int)$currentUser->getId();
 		$shouldCheckUnifiedLink = $this->shouldCheckUnifiedLinkForCurrentCollectionAction();
 
@@ -904,44 +944,66 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		foreach ($unifiedObjectCollection as $object)
-		{
-			if (!$object->canMove($securityContext, $targetFolder))
-			{
-				$skippedObjectIds[] = $object->getId();
-				$delayedErrors[] = new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED'));
+		return AuditBulkOperation::run(
+			AuditEventCode::BulkMoved,
+			$userId,
+			function (AuditBulkOperation $audit) use (
+				$unifiedObjectCollection,
+				$securityContext,
+				$targetFolder,
+				$userId,
+			): array {
+				$movedObjectIds = [];
+				$skippedObjectIds = [];
+				$delayedErrors = [];
 
-				continue;
-			}
-
-			$movedObject = $object->moveTo($targetFolder, $userId, true);
-
-			if (!$movedObject)
-			{
-				$skippedObjectIds[] = $object->getId();
-				foreach ($object->getErrors() as $error)
+				foreach ($unifiedObjectCollection as $object)
 				{
-					$delayedErrors[] = $error;
+					if (!$object->canMove($securityContext, $targetFolder))
+					{
+						$skippedObjectIds[] = $object->getId();
+						$delayedErrors[] = new Error(
+							Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED'),
+						);
+
+						continue;
+					}
+
+					$sourceParentId = (int)$object->getParentId();
+					$movedObject = $object->moveTo($targetFolder, $userId, true);
+					if (!$movedObject)
+					{
+						$skippedObjectIds[] = $object->getId();
+						foreach ($object->getErrors() as $error)
+						{
+							$delayedErrors[] = $error;
+						}
+
+						continue;
+					}
+
+					$movedObjectIds[] = $movedObject->getId();
+					if ($sourceParentId !== (int)$movedObject->getParentId())
+					{
+						$audit->addCompletedObjects();
+					}
 				}
 
-				continue;
-			}
+				if (empty($movedObjectIds))
+				{
+					foreach ($delayedErrors as $error)
+					{
+						$this->addError($error);
+					}
+				}
 
-			$movedObjectIds[] = $movedObject->getId();
-		}
-
-		if (empty($movedObjectIds))
-		{
-			foreach ($delayedErrors as $error)
-			{
-				$this->addError($error);
-			}
-		}
-
-		return [
-			'movedObjectIds' => $movedObjectIds,
-			'skippedObjectIds' => $skippedObjectIds,
-		];
+				return [
+					'movedObjectIds' => $movedObjectIds,
+					'skippedObjectIds' => $skippedObjectIds,
+				];
+			},
+			(int)$targetFolder->getRealObjectId(),
+		);
 	}
 
 	public function moveAction(
@@ -1493,25 +1555,35 @@ class UnifiedLinkActions extends BaseObject
 			}
 		}
 
-		$restoredIds = [];
-		$currentUserId = $this->getCurrentUser()->getId();
+		$currentUserId = (int)$this->getCurrentUser()->getId();
 
-		foreach ($objects as $object)
-		{
-			if (!$object->restore($currentUserId))
-			{
-				$this->errorCollection->add($object->getErrors());
+		return AuditBulkOperation::run(
+			AuditEventCode::BulkRestored,
+			$currentUserId,
+			function (AuditBulkOperation $audit) use ($objects, $currentUserId, $storage): array {
+				$restoredIds = [];
+				foreach ($objects as $object)
+				{
+					$original = $object->getRealObject();
+					$wasDeleted = $original?->isDeleted();
+					if (!$object->restore($currentUserId))
+					{
+						$this->errorCollection->add($object->getErrors());
 
-				continue;
-			}
-			$this->addErrorsOfRestoredObject($object);
+						continue;
+					}
+					$this->addErrorsOfRestoredObject($object);
+					$restoredIds[] = $object->getRealObjectId();
 
-			$restoredIds[] = $object->getRealObjectId();
-		}
+					if ($wasDeleted && !$original->isDeleted())
+					{
+						$audit->addCompletedObjects(storage: $storage);
+					}
+				}
 
-		return [
-			'restoredObjectIds' => $restoredIds,
-		];
+				return ['restoredObjectIds' => $restoredIds];
+			},
+		);
 	}
 
 	/**

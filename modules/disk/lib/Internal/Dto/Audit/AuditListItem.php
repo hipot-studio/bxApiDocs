@@ -29,6 +29,8 @@ final class AuditListItem implements JsonSerializable
 		public readonly string $result,
 		public readonly ?int $storageId,
 		public readonly ?string $storageName,
+		public readonly ?string $initiatorProfileUrl = null,
+		public readonly int $initiatorPhotoId = 0,
 	)
 	{
 		$this->occurredAt = clone $occurredAt;
@@ -44,6 +46,7 @@ final class AuditListItem implements JsonSerializable
 				'type' => $this->initiatorType,
 				'id' => $this->initiatorId,
 				'name' => $this->initiatorName,
+				...($this->initiatorProfileUrl === null ? [] : ['profileUrl' => $this->initiatorProfileUrl]),
 			],
 			'channel' => $this->channel,
 			'context' => [

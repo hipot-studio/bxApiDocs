@@ -10,6 +10,7 @@ use Bitrix\Main\Web\Json;
 use Bitrix\MessageService\DTO;
 use Bitrix\MessageService\Message;
 use Bitrix\MessageService\MessageStatus;
+use Bitrix\MessageService\Providers;
 use Bitrix\MessageService\Sender;
 
 class EdnaruImHpx extends Sender\BaseConfigurable
@@ -73,6 +74,10 @@ class EdnaruImHpx extends Sender\BaseConfigurable
 		$this->setOption(static::LOGIN_OPTION, $fields['login']);
 		$this->setOption(static::PASSWORD_OPTION, $fields['password']);
 		$this->setOption(static::SUBJECT_OPTION, $fields['subject_id']);
+
+		// The token goes after the sender options so it is merged into the row that already exists.
+		$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+		(new Providers\CallbackAuth\TokenManager($this->getId(), $this->optionManager))->ensure();
 
 		return new Result();
 	}

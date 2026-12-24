@@ -8,6 +8,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Timeman\Helper\TimeHelper;
+use Bitrix\Timeman\Model\Report\FullReportTable;
 use Bitrix\Timeman\V2\Internal\Agent\FullReportAiGenerator;
 use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReport;
 use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReportApprove;
@@ -23,6 +24,8 @@ use Bitrix\Timeman\V2\Public\Event\OnFullReportSavedEvent;
 
 class FullReportService
 {
+	private const ERROR_REPORT_PERIOD_CHANGED = 'REPORT_PERIOD_CHANGED';
+
 	public function __construct(
 		private readonly FullReportRepository $fullReportRepository,
 		private readonly RecordRepository $recordRepository,
@@ -35,7 +38,7 @@ class FullReportService
 	{
 	}
 
-	public function add(FullReportForm $reportForm): Result
+	public function add(FullReportForm $reportForm, bool $exactPeriod = false): Result
 	{
 		$result = new Result();
 
@@ -47,6 +50,50 @@ class FullReportService
 			return $result;
 		}
 
+		$created = FullReportTable::withCreationLock(
+			$userId,
+			fn (): Result => $this->createReport($userId, $reportForm, $exactPeriod),
+		);
+		if ($created === null)
+		{
+			return $result->addError(new Error('Failed to lock report creation'));
+		}
+
+		if ($created->isSuccess() && isset($created->getData()['dateFrom']))
+		{
+			$this->clearReportInfoCache($userId);
+			OnFullReportSavedEvent::sendEvent($userId, (int)$created->getData()['id'], false);
+		}
+
+		return $created;
+	}
+
+	private function createReport(int $userId, FullReportForm $reportForm, bool $exactPeriod): Result
+	{
+		$report = FullReportTable::withPrimaryReads(
+			fn (): FullReport|Result => $this->prepareReport($userId, $reportForm, $exactPeriod),
+		);
+		if ($report instanceof Result)
+		{
+			return $report;
+		}
+
+		$result = $this->fullReportRepository->add($report);
+		if ($result->isSuccess())
+		{
+			$result->setData([
+				'id' => (int)($result->getData()['id'] ?? 0),
+				'dateFrom' => $report->dateFrom,
+				'dateTo' => $report->dateTo,
+			]);
+		}
+
+		return $result;
+	}
+
+	private function prepareReport(int $userId, FullReportForm $reportForm, bool $exactPeriod): FullReport|Result
+	{
+		$result = new Result();
 		[$dateFrom, $dateTo] = $this->resolveReportPeriod($userId, $reportForm->dateFrom, $reportForm->dateTo);
 		if (!$dateFrom || !$dateTo)
 		{
@@ -55,8 +102,22 @@ class FullReportService
 			return $result;
 		}
 
-		// Avoid overlaps with any existing report: shift period forward if needed.
-		[$dateFrom, $dateTo] = $this->shiftPeriodAfterOverlaps($userId, $dateFrom, $dateTo);
+		if ($exactPeriod)
+		{
+			$draftId = $this->resolveDraftForPeriod($userId, $reportForm, $dateFrom, $dateTo);
+			if ($draftId === null)
+			{
+				return $result->addError($this->unavailablePeriodError());
+			}
+			if ($draftId > 0)
+			{
+				return $result->setData(['id' => $draftId]);
+			}
+		}
+		else
+		{
+			[$dateFrom, $dateTo] = $this->shiftPeriodAfterOverlaps($userId, $dateFrom, $dateTo);
+		}
 
 		if ($dateFrom->getTimestamp() > $dateTo->getTimestamp())
 		{
@@ -72,7 +133,7 @@ class FullReportService
 			autoDailyText: $dailyText,
 		);
 
-		$report = new FullReport(
+		return new FullReport(
 			id: 0,
 			userId: $userId,
 			active: false,
@@ -93,26 +154,49 @@ class FullReportService
 			forumTopicId: 0,
 			timestamp: null,
 		);
+	}
 
-		$addResult = $this->fullReportRepository->add($report);
-		if (!$addResult->isSuccess())
+	private function resolveDraftForPeriod(
+		int $userId,
+		FullReportForm $reportForm,
+		DateTime $dateFrom,
+		DateTime $dateTo,
+	): ?int
+	{
+		$ready = $this->fullReportFacade->getReportToSend($userId, true, true);
+		if (
+			!$ready['isReadyForSubmit']
+			|| $reportForm->dateFrom !== $ready['dateFrom']
+			|| $reportForm->dateTo !== $ready['dateTo']
+		)
 		{
-			$result->addErrors($addResult->getErrors());
-
-			return $result;
+			return null;
 		}
 
-		$reportId = (int)($addResult->getData()['id'] ?? 0);
-		$result->setData([
-			'id' => $reportId,
-			'dateFrom' => $dateFrom->getTimestamp(),
-			'dateTo' => $dateTo->getTimestamp(),
-		]);
+		$draftId = $ready['id'];
+		$endOfPeriod = clone $dateTo;
+		$endOfPeriod->setTime(23, 59, 59);
+		if ($this->fullReportRepository->findOverlap($userId, $draftId, $dateFrom, $endOfPeriod) !== null)
+		{
+			return null;
+		}
 
-		$this->clearReportInfoCache($userId);
-		OnFullReportSavedEvent::sendEvent($userId, $reportId, false);
+		if ($draftId > 0)
+		{
+			$draft = $this->fullReportRepository->getById($draftId);
+			if (
+				$draft === null
+				|| $draft->active
+				|| $draft->userId !== $userId
+				|| $draft->dateFrom !== $reportForm->dateFrom
+				|| $draft->dateTo !== $reportForm->dateTo
+			)
+			{
+				return null;
+			}
+		}
 
-		return $result;
+		return $draftId;
 	}
 
 	public function update(FullReportForm $reportForm): Result
@@ -170,7 +254,13 @@ class FullReportService
 		return $result;
 	}
 
-	public function send(int $reportId, int $senderId): Result
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	public function send(
+		int $reportId,
+		int $senderId,
+		?string $reportText = null,
+		?array $expectedPeriod = null,
+	): Result
 	{
 		$result = new Result();
 
@@ -184,7 +274,9 @@ class FullReportService
 			return $result->addError(new Error('Sender ID is required'));
 		}
 
-		$currentReport = $this->fullReportRepository->getById($reportId);
+		$currentReport = FullReportTable::withPrimaryReads(
+			fn (): ?FullReport => $this->fullReportRepository->getById($reportId),
+		);
 		if ($currentReport === null)
 		{
 			return $result->addError(new Error('Report not found'));
@@ -192,6 +284,11 @@ class FullReportService
 
 		if ($currentReport->active === true)
 		{
+			if ($expectedPeriod !== null)
+			{
+				return $result->addError($this->unavailablePeriodError());
+			}
+
 			$result->setData(['id' => $reportId]);
 			$this->clearReportInfoCache($currentReport->userId);
 
@@ -207,6 +304,10 @@ class FullReportService
 			'active' => true,
 			'mark' => FullReportMark::NEUTRAL->value,
 		];
+		if ($reportText !== null)
+		{
+			$fields['reportText'] = $reportText;
+		}
 
 		if (!empty($externalApproverIds))
 		{
@@ -222,23 +323,37 @@ class FullReportService
 		}
 
 		$updatedReport = $currentReport->withChanges($fields);
-		$updateResult = $this->fullReportRepository->update($updatedReport);
-		if (!$updateResult->isSuccess())
+		if (!$this->fullReportRepository->markAsSent($updatedReport, $reportText !== null, $expectedPeriod))
 		{
-			$result->addErrors($updateResult->getErrors());
+			if ($expectedPeriod !== null)
+			{
+				return $result->addError($this->unavailablePeriodError());
+			}
 
-			return $result;
+			if ($this->fullReportRepository->getById($reportId)?->active === true)
+			{
+				$this->clearReportInfoCache($currentReport->userId);
+
+				return $result->setData(['id' => $reportId]);
+			}
+
+			return $result->addError(new Error('Failed to send report'));
 		}
 
 		$this->clearDelay($currentReport->userId);
 		$this->clearReportInfoCache($currentReport->userId);
 		if (!empty($externalApproverIds))
 		{
-			$this->fullReportSendNotifier->notifyManagerAboutSentReport(
-				report: $updatedReport,
-				senderId: $senderId,
-				managerIds: $externalApproverIds,
-			);
+			// Other edits to the draft may have been saved before the conditional update.
+			$sentReport = $this->fullReportRepository->getByIdWithoutPayload($reportId);
+			if ($sentReport !== null)
+			{
+				$this->fullReportSendNotifier->notifyManagerAboutSentReport(
+					report: $sentReport,
+					senderId: $senderId,
+					managerIds: $externalApproverIds,
+				);
+			}
 		}
 
 		OnFullReportSavedEvent::sendEvent($currentReport->userId, $reportId, true);
@@ -246,6 +361,11 @@ class FullReportService
 		$result->setData(['id' => $reportId]);
 
 		return $result;
+	}
+
+	private function unavailablePeriodError(): Error
+	{
+		return new Error('This report period is no longer available.', self::ERROR_REPORT_PERIOD_CHANGED);
 	}
 
 	public function approve(int $reportId, int $approverId): Result

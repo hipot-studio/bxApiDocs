@@ -5,15 +5,18 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\StaffTrack\Infrastructure\Component\OfficesTariffStub;
 use Bitrix\StaffTrack\Integration\Calendar\SettingsProvider;
+use Bitrix\StaffTrack\Public\Feature\WebPresenceFlag;
 use Bitrix\StaffTrack\Public\Provider\OfficeProvider;
+use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficesMapProvider;
-use Bitrix\UI\Buttons\Button;
-use Bitrix\UI\Buttons\Color;
 use Bitrix\UI\Buttons\CreateButton;
+use Bitrix\UI\Buttons\Icon;
 use Bitrix\UI\Buttons\JsCode;
 use Bitrix\UI\Toolbar\ButtonLocation;
 use Bitrix\UI\Toolbar\Facade\Toolbar;
@@ -24,8 +27,7 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 {
 	private const CREATE_BUTTON_ID = 'stafftrack-offices-create-button';
 	private const CREATE_OFFICE_CLICK_EVENT = 'BX.Stafftrack.Offices:onCreateOfficeClick';
-	private const UNASSIGNED_BUTTON_ID = 'stafftrack-offices-unassigned-button';
-	private const UNASSIGNED_EMPLOYEES_CLICK_EVENT = 'BX.Stafftrack.Offices:onUnassignedEmployeesClick';
+	private const UNASSIGNED_COUNTER_ID = 'stafftrack-offices-unassigned-counter';
 	private const SEARCH_CONTAINER_ID = 'stafftrack-offices-search';
 
 	public function onPrepareComponentParams($arParams): array
@@ -45,6 +47,17 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 
 	protected function prepareResult(): array
 	{
+		if ($this->getAvailabilityProvider()->isTariffLocked())
+		{
+			return [
+				'PAGE_TITLE' => Loc::getMessage('STAFFTRACK_OFFICES_PAGE_TITLE'),
+				'IS_TARIFF_LOCKED' => true,
+				'IS_MAP_AVAILABLE' => false,
+				'MAP_PARAMS' => [],
+				'LOCKED_HEADER' => $this->prepareLockedHeader(),
+			];
+		}
+
 		$mapProvider = $this->getMapProvider();
 
 		$isMapAvailable = $mapProvider->isMapAvailable();
@@ -65,6 +78,7 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 			{
 				$mapParams['officeForm'] = [
 					'isPhotoUploadAvailable' => $this->isPhotoUploadAvailable(),
+					'isNetworkAvailable' => $this->isOfficeNetworkAvailable(),
 				];
 
 				if ($canCreateOffice)
@@ -73,14 +87,19 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 				}
 			}
 
-			if ($canCreateOffice && $this->hasUnassignedEmployees())
+			if ($canCreateOffice)
 			{
-				$this->addUnassignedEmployeesButton();
+				$mapParams['unassignedEmployees'] = [
+					'containerId' => self::UNASSIGNED_COUNTER_ID,
+					'count' => $this->getUnassignedEmployeesCount(),
+				];
+				$this->addUnassignedEmployeesCounter();
 			}
 		}
 
 		return [
 			'PAGE_TITLE' => Loc::getMessage('STAFFTRACK_OFFICES_PAGE_TITLE'),
+			'IS_TARIFF_LOCKED' => false,
 			'IS_MAP_AVAILABLE' => $isMapAvailable,
 			'MAP_PARAMS' => $mapParams,
 		];
@@ -89,6 +108,11 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 	protected function getMapProvider(): OfficesMapProvider
 	{
 		return new OfficesMapProvider();
+	}
+
+	protected function getAvailabilityProvider(): OfficesAvailabilityProvider
+	{
+		return new OfficesAvailabilityProvider();
 	}
 
 	protected function getOfficeProvider(): OfficeProvider
@@ -106,6 +130,11 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 		return Loader::includeModule('disk');
 	}
 
+	protected function isOfficeNetworkAvailable(): bool
+	{
+		return Feature::isEnabled(WebPresenceFlag::class);
+	}
+
 	protected function getFirstIsoWeekDay(): int
 	{
 		return SettingsProvider::getInstance()->getFirstIsoWeekDay();
@@ -121,42 +150,62 @@ class StaffTrackOfficesComponent extends \CBitrixComponent
 		return $this->getOfficeProvider()->canCreateOffice($this->getCurrentUserId());
 	}
 
-	private function hasUnassignedEmployees(): bool
+	private function getUnassignedEmployeesCount(): int
 	{
-		return $this->getOfficeProvider()->hasUnassignedEmployees($this->getCurrentUserId());
+		return $this->getOfficeProvider()->getUnassignedEmployeesCount($this->getCurrentUserId());
 	}
 
-	private function addCreateButton(): void
+	/**
+	 * @return array{searchContainerId?: string, unassignedContainerId?: ?string}
+	 */
+	private function prepareLockedHeader(): array
 	{
-		Toolbar::addButton(
-			new CreateButton([
-				'id' => self::CREATE_BUTTON_ID,
-				'text' => Loc::getMessage('STAFFTRACK_OFFICES_CREATE_BUTTON'),
-				'dataset' => [
-					'testid' => self::CREATE_BUTTON_ID,
-				],
-				'click' => new JsCode("BX.Event.EventEmitter.emit('" . self::CREATE_OFFICE_CLICK_EVENT . "');"),
-			]),
-			ButtonLocation::AFTER_TITLE,
-		);
+		if (!$this->isToolbarAvailable())
+		{
+			return [];
+		}
+
+		$header = [
+			'searchContainerId' => self::SEARCH_CONTAINER_ID,
+			'unassignedContainerId' => null,
+		];
+
+		if ($this->canCreateOffice())
+		{
+			$this->addCreateButton(true);
+			$this->addUnassignedEmployeesCounter();
+			$header['unassignedContainerId'] = self::UNASSIGNED_COUNTER_ID;
+		}
+
+		return $header;
 	}
 
-	private function addUnassignedEmployeesButton(): void
+	private function addCreateButton(bool $isTariffLocked = false): void
 	{
-		$button = new Button([
-			'id' => self::UNASSIGNED_BUTTON_ID,
-			'text' => Loc::getMessage('STAFFTRACK_OFFICES_UNASSIGNED_EMPLOYEES_BUTTON'),
-			'color' => Color::LIGHT_BORDER,
+		$params = [
+			'id' => self::CREATE_BUTTON_ID,
+			'text' => Loc::getMessage('STAFFTRACK_OFFICES_CREATE_BUTTON'),
 			'dataset' => [
-				'testid' => self::UNASSIGNED_BUTTON_ID,
+				'testid' => self::CREATE_BUTTON_ID,
 			],
-			'click' => new JsCode(
-				"BX.Event.EventEmitter.emit('" . self::UNASSIGNED_EMPLOYEES_CLICK_EVENT . "');",
-			),
-		]);
-		$button->setUniqId(self::UNASSIGNED_BUTTON_ID);
+			'click' => new JsCode("BX.Event.EventEmitter.emit('" . self::CREATE_OFFICE_CLICK_EVENT . "');"),
+		];
 
-		Toolbar::addButton($button, ButtonLocation::AFTER_TITLE);
+		if ($isTariffLocked)
+		{
+			$params['icon'] = Icon::LOCK;
+			$params['click'] = new JsCode(OfficesTariffStub::OFFER_JS);
+		}
+
+		Toolbar::addButton(new CreateButton($params), ButtonLocation::AFTER_TITLE);
+	}
+
+	private function addUnassignedEmployeesCounter(): void
+	{
+		Toolbar::addRightCustomHtml(
+			'<div id="' . self::UNASSIGNED_COUNTER_ID . '" class="stafftrack-offices-unassigned"'
+			. ' data-testid="' . self::UNASSIGNED_COUNTER_ID . '"></div>',
+		);
 	}
 
 	private function preparePositiveId(mixed $value): ?int

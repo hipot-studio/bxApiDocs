@@ -21,6 +21,8 @@ final readonly class MessageListContext
 		public array $outcomeDirectoryHashes,
 		public ?string $providerRestriction,
 		public int $unseenCounter,
+		/** @var array<int, string[]> Mailbox id => DIR_MD5 of its folders of the all mail set. */
+		public array $allMailDirectoryHashes = [],
 	)
 	{
 	}

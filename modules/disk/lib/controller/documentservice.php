@@ -14,7 +14,6 @@ use Bitrix\Disk\Infrastructure\Controller\DocumentCreationErrorPage;
 use Bitrix\Disk\Integration\Baas\BaasSessionBoostService;
 use Bitrix\Disk\Integration\Collab\CollabDocumentCreationService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
-use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkSupportService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internals\Engine;
@@ -24,6 +23,7 @@ use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 use Bitrix\Main\Engine\Response;
+use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Loader;
@@ -63,6 +63,7 @@ final class DocumentService extends Engine\Controller
 					(new DocumentSessionCheck())
 						->enableOwnerCheck()
 						->enableStrictCheckRight()
+						->enableTrashedEditRefusal()
 						->enableHashCheck(function(){
 							return Context::getCurrent()->getRequest()->get('documentSessionHash');
 						})
@@ -130,10 +131,25 @@ final class DocumentService extends Engine\Controller
 			return null;
 		}
 
-		$sessionManager = $documentSession->getService() === Document\Models\DocumentService::Vibeoffice
-			? new Document\Vibeoffice\DocumentSessionManager()
-			: new Document\OnlyOffice\DocumentSessionManager();
+		if ($documentSession->getService() === Document\Models\DocumentService::Vibeoffice)
+		{
+			return Document\Vibeoffice\Open\SessionEntry::render(Document\Vibeoffice\Open\SessionEntry::resolve(
+				$documentSession, $documentSession->isEdit() ? 'edit' : 'view',
+			));
+		}
+
 		$file = $documentSession->getFile();
+		if ($file && $this->shouldReopenLegacySessionInVibeoffice($documentSession, $file))
+		{
+			return $this->reopenLegacySessionInVibeoffice(
+				$documentSession,
+				$file,
+				$documentSession->isEdit(),
+				allowPublicLink: true,
+			);
+		}
+
+		$sessionManager = new Document\OnlyOffice\DocumentSessionManager();
 		$version = $documentSession->getVersion();
 		$sessionManager
 			->setUserId($currentUser->getId())
@@ -143,63 +159,26 @@ final class DocumentService extends Engine\Controller
 			->setVersion($version)
 			->setAttachedObject($documentSession->getContext()?->getAttachedObject())
 		;
-		$restoredSharedOpening = false;
-		$restoredOpenToken = null;
-
-		if ($sessionManager instanceof Document\Vibeoffice\DocumentSessionManager
-			&& $sessionManager->requiresSharedAdmission())
+		if (!$sessionManager->lock())
 		{
-			$unifiedLinkService = ServiceLocator::getInstance()->get(
-				\Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService::class,
-			);
-			if (!$sessionManager->configureFromPreviousSession($documentSession, $unifiedLinkService))
-			{
-				$this->addError(new Error('The editing source is unavailable.', 'vibeoffice_access_denied'));
+			$this->addError(new Error('Could not getting lock for the session.'));
 
-				return null;
-			}
-			$admission = $sessionManager->admitSharedEdit(new Document\Vibeoffice\OpeningBudget(
-				ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-			));
-			if (!$admission->isSuccess())
-			{
-				$this->addErrors($admission->getErrors());
-
-				return null;
-			}
-			$forkedSession = $admission->getData()['session'];
-			$restoredOpenToken = is_string($admission->getData()['openToken'] ?? null)
-				? $admission->getData()['openToken']
-				: null;
-			$restoredSharedOpening = true;
+			return null;
 		}
-		else
+		try
 		{
-			if (!$sessionManager->lock())
+			$forkedSession = $sessionManager->findOrCreateSession();
+			if (!$forkedSession)
 			{
-				$this->addError(new Error('Could not getting lock for the session.'));
+				$this->addErrors($sessionManager->getErrors());
 
 				return null;
-			}
-			try
-			{
-				$forkedSession = $sessionManager->findOrCreateSession();
-				if (!$forkedSession)
-				{
-					$this->addErrors($sessionManager->getErrors());
-
-					return null;
-				}
-			}
-			finally
-			{
-				$sessionManager->unlock();
 			}
 		}
-		$restrictionOutcome = $sessionManager instanceof Document\Vibeoffice\DocumentSessionManager
-			? $sessionManager->getRestrictionOutcome()
-			: null
-		;
+		finally
+		{
+			$sessionManager->unlock();
+		}
 
 		$response = new HttpResponse();
 
@@ -211,76 +190,7 @@ final class DocumentService extends Engine\Controller
 			{
 				$unifiedLinkOptions['versionId'] = (int)$version->getId();
 			}
-			if (
-				$restoredSharedOpening
-				|| $forkedSession->getService() === Document\Models\DocumentService::Vibeoffice
-			)
-			{
-				$context = $forkedSession->getContext();
-				$link = $context?->getExternalLink();
-				if (!$context || ($context->getExternalLinkId() !== null
-					&& (!($link instanceof Disk\ExternalLink)
-						|| (int)$link->getId() !== (int)$context->getExternalLinkId())))
-				{
-					if ($restoredOpenToken !== null)
-					{
-						(new Document\Vibeoffice\SessionRegistry())->cancelDefinitiveOpen($restoredOpenToken);
-					}
-					$forkedSession->setAsNonActive();
-					$this->addError(new Error('The editing source is unavailable.', 'vibeoffice_access_denied'));
-
-					return null;
-				}
-				$shortLinkOpening = $sessionManager instanceof Document\Vibeoffice\DocumentSessionManager
-					? $sessionManager->getShortLinkOpening()
-					: null;
-				if ($shortLinkOpening !== null)
-				{
-					$freshOpening = \Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening::resolve(
-						(string)$link?->getShortCode(),
-					);
-					if ($freshOpening === null
-						|| (int)$freshOpening->getExternalLink()->getId() !== (int)$context->getExternalLinkId())
-					{
-						if ($restoredOpenToken !== null)
-						{
-							(new Document\Vibeoffice\SessionRegistry())->cancelDefinitiveOpen($restoredOpenToken);
-						}
-						$forkedSession->setAsNonActive();
-						$this->addError(new Error('The editing source is unavailable.', 'vibeoffice_access_denied'));
-
-						return null;
-					}
-					$response->setStatus(302);
-					$response->getHeaders()->set('Location', $freshOpening->getCanonicalUrl());
-
-					return $response;
-				}
-				$attachedId = $context->getAttachedObjectId();
-				if ($attachedId !== null)
-				{
-					$unifiedLinkOptions['attachedId'] = $attachedId;
-				}
-				if ($link instanceof Disk\ExternalLink)
-				{
-					$unifiedLinkOptions['additionalQueryParams'][ExternalLinkContext::getParameterName()]
-						= ExternalLinkContext::create($link, $file, $attachedId, $forkedSession->getVersionId());
-				}
-			}
-
-			$urlManager = Driver::getInstance()->getUrlManager();
-			if ($forkedSession->getService() === Document\Models\DocumentService::Vibeoffice)
-			{
-				$unifiedLinkOptions['exactMode'] = true;
-				$unifiedLink = $forkedSession->isEdit()
-					? $urlManager->getUnifiedEditLink($file, $unifiedLinkOptions)
-					: $urlManager->getUnifiedLink($file, $unifiedLinkOptions)
-				;
-			}
-			else
-			{
-				$unifiedLink = $urlManager->getUnifiedLink($file, $unifiedLinkOptions);
-			}
+			$unifiedLink = Driver::getInstance()->getUrlManager()->getUnifiedLink($file, $unifiedLinkOptions);
 
 			$response->setStatus(302);
 			$response->getHeaders()->set('Location', $unifiedLink);
@@ -298,7 +208,6 @@ final class DocumentService extends Engine\Controller
 					'POPUP_COMPONENT_TEMPLATE_NAME' => '',
 					'POPUP_COMPONENT_PARAMS' => [
 						'DOCUMENT_SESSION' => $forkedSession,
-						'RESTRICTION_OUTCOME' => $restrictionOutcome,
 						'SHOW_BUTTON_OPEN_NEW_WINDOW' => false,
 					],
 					'PLAIN_VIEW' => true,
@@ -309,49 +218,36 @@ final class DocumentService extends Engine\Controller
 			);
 
 			$response->setContent($content);
-			if ($documentSession->getService() === Document\Models\DocumentService::Vibeoffice)
-			{
-				$response->getHeaders()->set('Cache-Control', 'no-store');
-			}
 		}
 
 		return $response;
 	}
 
-	public function viewDocumentAction(Document\Models\DocumentSession $documentSession): HttpResponse
+	public function viewDocumentAction(
+		Document\Models\DocumentSession $documentSession,
+		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+	): ?HttpResponse
 	{
 		$currentUser = $this->getCurrentUser();
-		if (
-			$documentSession->getService() === Document\Models\DocumentService::Vibeoffice
-			&& !$documentSession->isVersion()
-		)
+		if ($documentSession->getService() === Document\Models\DocumentService::OnlyOffice)
 		{
-			try
+			$file = $documentSession->getFile();
+			if ($file && $this->shouldReopenLegacySessionInVibeoffice($documentSession, $file))
 			{
-				$file = $documentSession->getFile();
-				if ($file)
-				{
-					(new Document\Vibeoffice\SavedContentSynchronizer())->synchronize($file);
-				}
+				return $this->reopenLegacySessionInVibeoffice($documentSession, $file, false, $editorMode);
+			}
+		}
 
-				$reloadedSession = Document\Models\DocumentSession::loadById($documentSession->getId());
-				if ($reloadedSession)
-				{
-					$documentSession = $reloadedSession;
-				}
-			}
-			catch (\Throwable)
-			{
-				// A delayed platform save must not turn a readable document into an error page.
-			}
+		if ($documentSession->getService() === Document\Models\DocumentService::Vibeoffice)
+		{
+			return Document\Vibeoffice\Open\SessionEntry::render(Document\Vibeoffice\Open\SessionEntry::resolve(
+				$documentSession, $documentSession->isEdit() ? 'edit' : 'view', allowNativeView: true,
+			));
 		}
 
 		if ($documentSession->isOutdatedByFileContent())
 		{
-			$forkedSession = $documentSession->getService() === Document\Models\DocumentService::Vibeoffice
-				? (new Document\Vibeoffice\DocumentSessionManager())
-					->cloneSessionWithCurrentContentVersion($documentSession, $currentUser->getId())
-				: $documentSession->cloneWithNewHash($currentUser->getId());
+			$forkedSession = $documentSession->cloneWithNewHash($currentUser->getId());
 
 			/** @see \Bitrix\Disk\Controller\DocumentService::viewDocumentAction() */
 			$viewUri = $this->getActionUri('viewDocument', ['documentSessionId' => $forkedSession->getId()]);
@@ -406,6 +302,96 @@ final class DocumentService extends Engine\Controller
 		}
 
 		return $response;
+	}
+
+	private function shouldReopenLegacySessionInVibeoffice(Document\Models\DocumentSession $session, Disk\File $file): bool
+	{
+		return $session->getService() === Document\Models\DocumentService::OnlyOffice
+			&& Driver::getInstance()->getDocumentHandlersManager()->shouldOpenOnlyOfficeFileInVibeoffice($file);
+	}
+
+	private function reopenLegacySessionInVibeoffice(
+		Document\Models\DocumentSession $session,
+		Disk\File $file,
+		bool $edit,
+		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+		bool $allowPublicLink = false,
+	): ?HttpResponse
+	{
+		$context = $session->getContextRaw() !== null ? $session->getContext() : null;
+		$externalLinkId = $context?->getExternalLinkId() ?? $session->getExternalLinkId();
+		if (
+			($context?->getAttachedObjectId() !== null && $context->getAttachedObject() === null)
+			|| ($session->isVersion() && $session->getVersion() === null)
+		)
+		{
+			$this->addError(new Error('The document source is unavailable.'));
+
+			return null;
+		}
+
+		$edit = $edit && !$session->isVersion();
+		if ($externalLinkId !== null)
+		{
+			// Only the owner-and-hash-checked restore may hand the public link back to its editor.
+			$link = $allowPublicLink ? $context?->getExternalLink() : null;
+			if (
+				!($link instanceof Disk\ExternalLink)
+				|| $link->isExpired()
+				|| (int)$link->getObjectId() !== (int)$file->getId()
+				|| (int)$link->getVersionId() !== (int)$session->getVersionId()
+				|| ($edit && !$link->allowEdit())
+			)
+			{
+				$this->addError(new Error('The document source is unavailable.'));
+
+				return null;
+			}
+
+			if ($link->getShortCode())
+			{
+				$opening = \Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening::resolve($link->getShortCode());
+				if ($opening === null || (int)$opening->getExternalLink()->getId() !== $externalLinkId)
+				{
+					$this->addError(new Error('The document source is unavailable.'));
+
+					return null;
+				}
+
+				return $this->redirectTo($opening->getCanonicalUrl());
+			}
+
+			return $this->redirectTo(Driver::getInstance()->getUrlManager()->getUrlExternalLink([
+				'hash' => $link->getHash(),
+				'action' => $edit ? 'goToEdit' : 'default',
+			]));
+		}
+
+		$uls = $this->unifiedLinkUrl->getUlsFromRequest($this->request);
+		if ($uls !== null)
+		{
+			$options = [
+				'attachedId' => $context?->getAttachedObjectId(),
+				'versionId' => $session->getVersionId(),
+				'exactMode' => true,
+				'additionalQueryParams' => $this->unifiedLinkUrl->addUlsToParams([], $uls),
+			];
+			$urlManager = Driver::getInstance()->getUrlManager();
+			$url = $edit ? $urlManager->getUnifiedEditLink($file, $options) : $urlManager->getUnifiedLink($file, $options);
+
+			return $this->redirectTo($url);
+		}
+
+		$action = $edit ? 'loadDocumentEditor' : 'loadDocumentViewer';
+		$url = UrlManager::getInstance()->create('disk.api.vibeoffice.' . $action, [
+			'objectId' => $file->getId(),
+			'versionId' => $session->getVersionId(),
+			'attachedObjectId' => $context?->getAttachedObjectId(),
+			'editorMode' => $editorMode,
+			'requireAttachment' => $context?->getAttachedObjectId() !== null,
+		]);
+
+		return $this->redirectTo($url);
 	}
 
 	public function downloadDocumentAction(Document\Models\DocumentSession $documentSession): HttpResponse
@@ -633,6 +619,11 @@ final class DocumentService extends Engine\Controller
 			LocalRedirect($unifiedLink);
 		}
 
+		if ($documentHandler instanceof VibeofficeHandler && $versionId)
+		{
+			return $this->goToPreviewAction($serviceCode, $attachedObjectId, $objectId, $versionId);
+		}
+
 		if ($canEdit)
 		{
 			if (Document\Vibeoffice\Feature::servesPortalEditing())
@@ -707,16 +698,18 @@ final class DocumentService extends Engine\Controller
 		}
 	}
 
-	public function goToEditAction($serviceCode, $attachedObjectId = null, $objectId = null, $documentSessionId = null, $documentSessionHash = null)
+	public function goToEditAction(
+		$serviceCode,
+		$attachedObjectId = null,
+		$objectId = null,
+		$documentSessionId = null,
+		$documentSessionHash = null,
+	)
 	{
 		if ($documentSessionId)
 		{
-			// An already-existing session must continue in the engine it was opened with
-			// ("one document — one engine"): route the view→edit transformation by the
-			// session's own SERVICE, not by the currently effective handler. Otherwise, after
-			// the vibeoffice flag is turned on, a live OnlyOffice-family session would be
-			// forwarded into the Vibeoffice controller, whose auto-wire filters by
-			// SERVICE=vibeoffice and fails to load the onlyoffice session.
+			// Let the session's controller validate the view before starting an edit.
+			// OnlyOffice can open a fresh VibeOffice edit after the portal has switched engines.
 			$documentSession = Document\Models\DocumentSession::loadById((int)$documentSessionId);
 			if ($documentSession)
 			{

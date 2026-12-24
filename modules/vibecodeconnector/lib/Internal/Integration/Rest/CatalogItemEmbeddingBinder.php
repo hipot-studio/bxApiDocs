@@ -34,9 +34,10 @@ final class CatalogItemEmbeddingBinder
 		string $handler,
 		array $options = [],
 		array $languages = [],
+		bool $isAdmin = false,
 	): EmbeddingDto
 	{
-		$item = $this->getItem($catalogItemId, $userId);
+		$item = $this->getItem($catalogItemId, $userId, $isAdmin);
 
 		$result = $this->commandRunner->run(new BindEmbeddingCommand(
 			owner: CatalogItemEmbeddingOwner::forItem((int)$item->getId()),
@@ -56,7 +57,7 @@ final class CatalogItemEmbeddingBinder
 		return $embedding;
 	}
 
-	private function getItem(int $catalogItemId, int $userId): CatalogItem
+	private function getItem(int $catalogItemId, int $userId, bool $isAdmin): CatalogItem
 	{
 		$item = $this->itemRepository->getById($catalogItemId);
 		if ($item === null || $item->isDeactivated())
@@ -64,7 +65,7 @@ final class CatalogItemEmbeddingBinder
 			throw new CatalogItemNotFoundException($catalogItemId);
 		}
 
-		if ($item->getOwnerId() !== $userId)
+		if (!$isAdmin && $item->getOwnerId() !== $userId)
 		{
 			throw new NotOwnerException();
 		}

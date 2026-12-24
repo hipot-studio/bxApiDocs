@@ -10,6 +10,7 @@ use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeElementType;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeEventType;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeKind;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeOperation;
 use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Api\Enum\Template\TemplatePublicationType;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
@@ -19,6 +20,7 @@ use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionDifferen
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionsRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordChangeRequest;
+use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordEventRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordPublicationRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RestoreVersionRequest;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetChangeEventResponse;
@@ -31,7 +33,9 @@ use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\RecordPublication
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\RestoreVersionResponse;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\Internal\Config\TemplateHistory;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\CanvasBaseStateProvider;
 use Bitrix\Bizproc\Internal\Service\TemplateChange\TemplateChangeDiffBuilder;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateTrackingService;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
@@ -48,7 +52,18 @@ use Bitrix\Main\Type\DateTime;
 
 class WorkflowTemplateHistoryService
 {
-	private const SNAPSHOT_FIELDS = ['TEMPLATE', 'PARAMETERS', 'VARIABLES', 'CONSTANTS', 'NAME', 'DESCRIPTION'];
+	private const SNAPSHOT_FIELDS = [
+		'TEMPLATE',
+		'PARAMETERS',
+		'VARIABLES',
+		'CONSTANTS',
+		'NAME',
+		'DESCRIPTION',
+		'AUTO_EXECUTE',
+	];
+	private const TRACK_ON_FIELD = 'TRACK_ON';
+	private const LABELS_FIELD = 'LABELS';
+	private const OPTIONAL_DRAFT_FIELDS = ['AUTO_EXECUTE', self::TRACK_ON_FIELD];
 	private const PARTICIPATION_FIELDS = ['TYPE', 'SYSTEM_CODE'];
 	private const DOCUMENT_TYPE_FIELDS = ['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'];
 
@@ -61,14 +76,17 @@ class WorkflowTemplateHistoryService
 
 	private TemplateAccessService $templateAccessService;
 	private ExceptionHandler $exceptionHandler;
+	private CanvasBaseStateProvider $canvasBaseState;
 
 	public function __construct(
 		?TemplateAccessService $templateAccessService = null,
 		?ExceptionHandler $exceptionHandler = null,
+		?CanvasBaseStateProvider $canvasBaseState = null,
 	)
 	{
 		$this->templateAccessService = $templateAccessService ?? new TemplateAccessService();
 		$this->exceptionHandler = $exceptionHandler ?? Application::getInstance()->getExceptionHandler();
+		$this->canvasBaseState = $canvasBaseState ?? new CanvasBaseStateProvider();
 	}
 
 	/**
@@ -111,7 +129,7 @@ class WorkflowTemplateHistoryService
 
 		$persisted = $this->getPersistedTemplate(
 			$request->templateId,
-			[...$missingFields, 'MODIFIED', ...self::PARTICIPATION_FIELDS],
+			[...$missingFields, 'MODIFIED', ...self::PARTICIPATION_FIELDS, ...self::DOCUMENT_TYPE_FIELDS],
 		);
 		if ($persisted === null)
 		{
@@ -128,6 +146,12 @@ class WorkflowTemplateHistoryService
 		}
 
 		$versionNumber = $this->getNextVersionNumber($request->templateId);
+		$now = new DateTime();
+		$snapshot = $this->buildSnapshot($request->templateId, $writtenFields + $persisted, $request->templateFields);
+		$entries = $this->buildPublicationEntries($request, $snapshot, $persisted);
+		$attribution = $request->attribution
+			?? TemplateChangeAttribution::forUser($request->userId, TemplateChangeRequestSource::System)
+		;
 
 		try
 		{
@@ -135,12 +159,17 @@ class WorkflowTemplateHistoryService
 				'TEMPLATE_ID' => $request->templateId,
 				'EVENT_TYPE' => TemplateChangeEventType::Publication->value,
 				'USER_ID' => $request->userId > 0 ? $request->userId : null,
-				'CREATED' => new DateTime(),
+				'CREATED' => $now,
 				'VERSION_NUMBER' => $versionNumber,
 				'PUBLICATION_TYPE' => $request->publicationType->value,
-				'SNAPSHOT' => $this->buildSnapshot($writtenFields + $persisted),
+				'SNAPSHOT' => $snapshot,
 				'HAS_SNAPSHOT' => true,
 				'TEMPLATE_MODIFIED' => $persisted['MODIFIED'],
+				...($entries === [] ? [] : self::buildChangesFields($entries, $now->getTimestamp())),
+				'AUTHOR_TYPE' => $attribution->authorType->value,
+				'AI_TOOL' => $attribution->aiTool,
+				'INITIATOR_USER_ID' => $attribution->initiatorUserId,
+				'REQUEST_SOURCE' => $attribution->requestSource->value,
 			]);
 		}
 		catch (DuplicateEntryException)
@@ -175,7 +204,7 @@ class WorkflowTemplateHistoryService
 	 * A template outside the history gets no mark at all: it may still be converted into a node one later,
 	 * and a birth record would then pass its pre-feature configuration off as born with the journal.
 	 */
-	public function recordCreation(int $templateId, int $userId): bool
+	public function recordCreation(int $templateId, TemplateChangeAttribution|int $author): bool
 	{
 		$persisted = $this->getPersistedTemplate($templateId, self::PARTICIPATION_FIELDS);
 		if ($persisted === null || !$this->isTemplateRowInHistory($persisted))
@@ -183,21 +212,86 @@ class WorkflowTemplateHistoryService
 			return true;
 		}
 
+		$attribution = is_int($author)
+			? TemplateChangeAttribution::forUser($author, TemplateChangeRequestSource::System)
+			: $author
+		;
+
 		try
 		{
-			$added = WorkflowTemplateChangeTable::add([
-				'TEMPLATE_ID' => $templateId,
-				'EVENT_TYPE' => TemplateChangeEventType::Creation->value,
-				'USER_ID' => $userId > 0 ? $userId : null,
-				'CREATED' => new DateTime(),
-			]);
+			return $this->addEvent(
+				new RecordEventRequest($templateId, TemplateChangeEventType::Creation, $attribution),
+			);
 		}
 		catch (SqlQueryException)
 		{
 			return false;
 		}
+	}
 
-		return $added->isSuccess();
+	public function capturePublicationBase(int $templateId): array
+	{
+		return $this->capturePublicationBaseFromDraft(
+			$templateId,
+			WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId),
+		);
+	}
+
+	/**
+	 * The same base built from the latest draft the caller has already read under the row lock of its write.
+	 */
+	public function capturePublicationBaseFromDraft(int $templateId, ?array $draft): array
+	{
+		$live = $this->getPersistedTemplate($templateId, ['AUTO_EXECUTE']) ?? [];
+
+		return $this->canvasBaseState->getFromDraftSnapshot($templateId, $draft) + $live + [
+			self::TRACK_ON_FIELD => $this->readTrackOn($templateId),
+		];
+	}
+
+	private function readTrackOn(int $templateId): string
+	{
+		return (new TemplateTrackingService())->getActiveTill($templateId) === null ? 'N' : 'Y';
+	}
+
+	/**
+	 * @return TemplateChangeEntry[]
+	 */
+	private function buildPublicationEntries(
+		RecordPublicationRequest $request,
+		array $snapshot,
+		array $persisted,
+	): array
+	{
+		$entries = [];
+		if ($request->baseState !== null)
+		{
+			$published = array_intersect_key($snapshot, $request->baseState);
+			try
+			{
+				$entries = TemplateChangeDiffBuilder::buildDiff(
+					self::withDocumentType(array_intersect_key($request->baseState, $published), $persisted),
+					self::withDocumentType($published, $persisted),
+				);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->exceptionHandler->writeToLog($exception);
+			}
+		}
+
+		if ($request->endsPilot)
+		{
+			$entries[] = new TemplateChangeEntry(
+				TemplateChangeElementType::Pilot,
+				null,
+				null,
+				TemplateChangeKind::Removed,
+				operation: TemplateChangeOperation::PilotFinished,
+			);
+		}
+
+		return $entries;
 	}
 
 	/**
@@ -208,11 +302,6 @@ class WorkflowTemplateHistoryService
 	public function recordChange(RecordChangeRequest $request): RecordChangeResponse
 	{
 		$response = new RecordChangeResponse();
-
-		if (!TemplateHistory::isEnabled())
-		{
-			return $response;
-		}
 
 		try
 		{
@@ -241,6 +330,59 @@ class WorkflowTemplateHistoryService
 		}
 
 		return $response;
+	}
+
+	/**
+	 * An event is a record of its own: it never joins a session of draft saves, and a save after it opens a new
+	 * one. The version it is about lives in the summary, because VERSION_NUMBER is unique per template and
+	 * belongs to publications. Like recordChange, it never throws at its caller.
+	 */
+	public function recordEvent(RecordEventRequest $request): RecordChangeResponse
+	{
+		$response = new RecordChangeResponse();
+
+		try
+		{
+			$isWritten = (!$request->isTemplateJournaled && !$this->isJournaledTemplate($request->templateId))
+				|| $this->addEvent($request)
+			;
+		}
+		catch (\Throwable $exception)
+		{
+			$this->exceptionHandler->writeToLog($exception);
+			$isWritten = false;
+		}
+
+		if (!$isWritten)
+		{
+			$response->addError(ErrorMessage::TEMPLATE_HISTORY_UNAVAILABLE->getCodedError());
+		}
+
+		return $response;
+	}
+
+	private function addEvent(RecordEventRequest $request): bool
+	{
+		$attribution = $request->attribution;
+		$now = new DateTime();
+		$fields = self::buildChangesFields($request->entries, $now->getTimestamp());
+
+		if ($request->versionNumber !== null)
+		{
+			$fields['CHANGES_SUMMARY']['versionNumber'] = $request->versionNumber;
+		}
+
+		return WorkflowTemplateChangeTable::add([
+			'TEMPLATE_ID' => $request->templateId,
+			'EVENT_TYPE' => $request->eventType->value,
+			'CREATED' => $now,
+			...$fields,
+			'USER_ID' => $attribution->userId,
+			'AUTHOR_TYPE' => $attribution->authorType->value,
+			'AI_TOOL' => $attribution->aiTool,
+			'INITIATOR_USER_ID' => $attribution->initiatorUserId,
+			'REQUEST_SOURCE' => $attribution->requestSource->value,
+		])->isSuccess();
 	}
 
 	/**
@@ -490,6 +632,10 @@ class WorkflowTemplateHistoryService
 				$entry->newValue,
 				$entry->settingTitle ?? $stored->settingTitle,
 				$entry->settingKey ?? $stored->settingKey,
+				elementKind: $entry->elementKind ?? $stored->elementKind,
+				path: $entry->path === [] ? $stored->path : $entry->path,
+				operation: $entry->operation ?? $stored->operation,
+				usedIn: $entry->usedIn ?? $stored->usedIn,
 			);
 
 			if ($combined === null)
@@ -578,16 +724,15 @@ class WorkflowTemplateHistoryService
 	}
 
 	/**
-	 * Two changes of one setting cancelling each other leave no line. Values of the journal are bounded, and
-	 * two different ones can be bounded to the same text, so a value written up to the bound tells nothing
-	 * about equality and the line stays.
+	 * Two changes of one setting cancelling each other leave no line. Two different values can be cut to the
+	 * same text, so a cut value tells nothing about equality and the line stays.
 	 */
 	private static function isVoidedChange(TemplateChangeEntry $entry): bool
 	{
 		return $entry->kind === TemplateChangeKind::Updated
 			&& $entry->oldValue !== null
 			&& $entry->oldValue === $entry->newValue
-			&& mb_strlen($entry->oldValue) < TemplateChangeEntry::TEXT_LENGTH_LIMIT
+			&& !str_ends_with($entry->oldValue, TemplateChangeEntry::TRUNCATION_MARKER)
 		;
 	}
 
@@ -663,7 +808,15 @@ class WorkflowTemplateHistoryService
 
 	private function findAvailableVersion(int $templateId, int $versionId): ?TemplateVersion
 	{
-		foreach ($this->getAvailableVersions($templateId) as $available)
+		return self::findVersion($this->getAvailableVersions($templateId), $versionId);
+	}
+
+	/**
+	 * @param TemplateVersion[] $versions
+	 */
+	private static function findVersion(array $versions, int $versionId): ?TemplateVersion
+	{
+		foreach ($versions as $available)
 		{
 			if ($available->id === $versionId)
 			{
@@ -675,9 +828,44 @@ class WorkflowTemplateHistoryService
 	}
 
 	/**
+	 * @param TemplateVersion[] $versions
+	 */
+	private static function findLiveVersion(array $versions): ?TemplateVersion
+	{
+		foreach ($versions as $version)
+		{
+			if ($version->isCurrent && $version->publicationType === TemplatePublicationType::Common->value)
+			{
+				return $version;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * A snapshot written without labels is told by the labels of the moment of the request.
+	 */
+	private static function readLabels(array $snapshot): array
+	{
+		$labels = ['users' => [], 'options' => []];
+		foreach (array_keys($labels) as $kind)
+		{
+			$kept = $snapshot[self::LABELS_FIELD][$kind] ?? null;
+			if (is_array($kept))
+			{
+				$labels[$kind] = $kept;
+			}
+		}
+
+		return $labels;
+	}
+
+	/**
 	 * What the viewed version has that the published template does not: the old value of a line is the
-	 * current one and the new value is the viewed one. Only lines of blocks the version itself carries are
-	 * kept, so a block the version never had and a difference of the template as a whole are left out.
+	 * current one and the new value is the viewed one, both whole. The lines of blocks the version itself
+	 * carries are its differences; the rest, the template as a whole and the elements the version lacks,
+	 * are the differences of the template.
 	 */
 	public function getVersionDifferences(GetVersionDifferencesRequest $request): GetVersionDifferencesResponse
 	{
@@ -704,7 +892,8 @@ class WorkflowTemplateHistoryService
 
 		try
 		{
-			$version = $this->findAvailableVersion($request->templateId, $request->versionId);
+			$versions = $this->getAvailableVersions($request->templateId);
+			$version = self::findVersion($versions, $request->versionId);
 			if ($version === null)
 			{
 				$response->addError(ErrorMessage::TEMPLATE_VERSION_NOT_FOUND->getCodedError());
@@ -713,6 +902,8 @@ class WorkflowTemplateHistoryService
 			}
 
 			$snapshot = $this->getSnapshot($version->id);
+			$liveVersion = self::findLiveVersion($versions);
+			$liveSnapshot = $liveVersion === null ? [] : $this->getSnapshot($liveVersion->id);
 		}
 		catch (SqlQueryException)
 		{
@@ -725,19 +916,37 @@ class WorkflowTemplateHistoryService
 			is_array($snapshot['TEMPLATE'] ?? null) ? $snapshot['TEMPLATE'] : [],
 		);
 
-		$differences = array_filter(
-			TemplateChangeDiffBuilder::buildDiff(
-				$template,
-				self::withDocumentType($snapshot, $template),
-				valueLengthLimit: null,
-			),
-			static fn(TemplateChangeEntry $entry): bool => $entry->elementType->isBlockLine()
+		$template[self::TRACK_ON_FIELD] = $this->readTrackOn($request->templateId);
+		$differences = [];
+		$templateDifferences = [];
+		$entries = TemplateChangeDiffBuilder::buildDiff(
+			$template,
+			self::withDocumentType($snapshot, $template),
+			valueLengthLimit: null,
+			labels: self::readLabels($snapshot),
+			previousLabels: self::readLabels($liveSnapshot),
+		);
+		foreach ($entries as $entry)
+		{
+			$isConnectionMissingInVersion = $entry->elementType === TemplateChangeElementType::Connection
+				&& $entry->kind === TemplateChangeKind::Removed
+			;
+			$isLineOfVersionBlock = $entry->elementType->isBlockLine()
+				&& !$isConnectionMissingInVersion
 				&& $entry->elementId !== null
 				&& isset($versionBlocks[$entry->elementId])
-			,
-		);
+			;
+			if ($isLineOfVersionBlock)
+			{
+				$differences[] = $entry;
+			}
+			else
+			{
+				$templateDifferences[] = $entry;
+			}
+		}
 
-		return $response->setDifferences(array_values($differences));
+		return $response->setDifferences($differences)->setTemplateDifferences($templateDifferences);
 	}
 
 	/**
@@ -892,6 +1101,8 @@ class WorkflowTemplateHistoryService
 		$authorId = (int)$row['USER_ID'];
 		$initiatorUserId = (int)$row['INITIATOR_USER_ID'];
 		$createdTimestamp = self::readCreatedTimestamp($row);
+		$countedChanges = array_sum($summary);
+		$storedCount = min($countedChanges, self::CHANGES_LIMIT);
 
 		return new TemplateChangeEvent(
 			id: (int)$row['ID'],
@@ -902,11 +1113,20 @@ class WorkflowTemplateHistoryService
 			aiTool: \CBPHelper::isEmptyValue($row['AI_TOOL']) ? null : (string)$row['AI_TOOL'],
 			requestSource: \CBPHelper::isEmptyValue($row['REQUEST_SOURCE']) ? null : (string)$row['REQUEST_SOURCE'],
 			createdTimestamp: $createdTimestamp,
-			versionNumber: $row['VERSION_NUMBER'] === null ? null : (int)$row['VERSION_NUMBER'],
+			versionNumber: self::readVersionNumber($row),
 			summary: $summary,
-			hasDetails: array_sum($summary) > 0,
+			hasDetails: $countedChanges > 0,
 			changesPreview: self::readSummaryPreview($row['CHANGES_SUMMARY'] ?? null, $createdTimestamp),
+			storedCount: $storedCount,
+			isTruncated: $countedChanges > $storedCount,
 		);
+	}
+
+	private static function readVersionNumber(array $row): ?int
+	{
+		$versionNumber = $row['VERSION_NUMBER'] ?? $row['CHANGES_SUMMARY']['versionNumber'] ?? null;
+
+		return $versionNumber === null ? null : (int)$versionNumber;
 	}
 
 	/**
@@ -1053,10 +1273,11 @@ class WorkflowTemplateHistoryService
 			return $response;
 		}
 
-		$backup = WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($request->templateId);
+		$backup = WorkflowTemplateDraftTable::getLatestDraftByTemplateId($request->templateId);
+		$canvasState = $this->capturePublicationBase($request->templateId);
 
 		$restoredState = $this->alignBlockMarks(
-			$versionResponse->getTemplateData(),
+			self::toDraftData($versionResponse->getTemplateData()),
 			$template['TEMPLATE'] ?? [],
 		);
 
@@ -1112,13 +1333,13 @@ class WorkflowTemplateHistoryService
 
 		$connection->commitTransaction();
 
-		$this->recordChange(
-			new RecordChangeRequest(
-				templateId: $request->templateId,
-				attribution: TemplateChangeAttribution::forUser($request->userId, TemplateChangeRequestSource::Editor),
-				prevState: is_array($backup['TEMPLATE_DATA'] ?? null) ? $backup['TEMPLATE_DATA'] : $template,
-				nextState: self::withDocumentType($restoredState, $template),
-			),
+		$this->recordRestoreEvent(
+			$request->templateId,
+			TemplateChangeEventType::VersionRestore,
+			$request->userId,
+			$versionResponse->getVersion()?->versionNumber,
+			$canvasState,
+			self::withDocumentType($restoredState, $template),
 		);
 
 		// The draft is written past the editor and starts without a revision: there is nothing for the first
@@ -1201,13 +1422,15 @@ class WorkflowTemplateHistoryService
 			return $response;
 		}
 
-		$restored = $this->getRestoredDraft($templateId, withData: true);
+		$restored = $this->getRestoredDraft($templateId);
 		if ($restored === null)
 		{
 			$response->addError(ErrorMessage::TEMPLATE_RESTORE_UNDO_UNAVAILABLE->getCodedError());
 
 			return $response;
 		}
+
+		$canvasState = $this->capturePublicationBase($templateId);
 
 		$connection = Application::getConnection();
 		$connection->startTransaction();
@@ -1246,21 +1469,17 @@ class WorkflowTemplateHistoryService
 
 		$connection->commitTransaction();
 
-		$remaining = WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId);
-		$nextState = is_array($remaining['TEMPLATE_DATA'] ?? null)
-			? $remaining['TEMPLATE_DATA']
-			: ($this->getPersistedTemplate($templateId, self::SNAPSHOT_FIELDS) ?? [])
-		;
+		$remaining = WorkflowTemplateDraftTable::getLatestDraftByTemplateId($templateId);
 
-		$this->recordChange(
-			new RecordChangeRequest(
-				templateId: $templateId,
-				attribution: TemplateChangeAttribution::forUser((int)$userId, TemplateChangeRequestSource::Editor),
-				prevState: is_array($restored['TEMPLATE_DATA'] ?? null) ? $restored['TEMPLATE_DATA'] : [],
-				nextState: self::withDocumentType(
-					$nextState,
-					$this->getPersistedTemplate($templateId, self::DOCUMENT_TYPE_FIELDS) ?? [],
-				),
+		$this->recordRestoreEvent(
+			$templateId,
+			TemplateChangeEventType::RestoreUndo,
+			(int)$userId,
+			$this->findRestoredVersionNumber($templateId),
+			$canvasState,
+			self::withDocumentType(
+				$this->capturePublicationBase($templateId),
+				$this->getPersistedTemplate($templateId, self::DOCUMENT_TYPE_FIELDS) ?? [],
 			),
 		);
 
@@ -1270,6 +1489,62 @@ class WorkflowTemplateHistoryService
 			->setDraftId($remaining === null ? null : (int)$remaining['ID'])
 			->setDraftRevision($remaining === null ? 0 : (int)$remaining['REVISION'])
 		;
+	}
+
+	/**
+	 * A restore and its undo are records of their own even when nothing came back: the lines of the event
+	 * go from what the canvas showed before it to what it shows after.
+	 */
+	private function recordRestoreEvent(
+		int $templateId,
+		TemplateChangeEventType $eventType,
+		int $userId,
+		?int $versionNumber,
+		array $prevState,
+		array $nextState,
+	): void
+	{
+		try
+		{
+			$entries = TemplateChangeDiffBuilder::buildDiff($prevState, $nextState);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->exceptionHandler->writeToLog($exception);
+
+			return;
+		}
+
+		$this->recordEvent(new RecordEventRequest(
+			$templateId,
+			$eventType,
+			TemplateChangeAttribution::forUser($userId, TemplateChangeRequestSource::Editor),
+			$entries,
+			$versionNumber,
+		));
+	}
+
+	private function findRestoredVersionNumber(int $templateId): ?int
+	{
+		try
+		{
+			$restore = WorkflowTemplateChangeTable::query()
+				->setSelect(['CHANGES_SUMMARY'])
+				->where('TEMPLATE_ID', $templateId)
+				->where('EVENT_TYPE', TemplateChangeEventType::VersionRestore->value)
+				->setOrder(['CREATED' => 'DESC', 'ID' => 'DESC'])
+				->setLimit(1)
+				->fetch()
+			;
+		}
+		catch (SqlQueryException)
+		{
+			return null;
+		}
+
+		$versionNumber = $restore['CHANGES_SUMMARY']['versionNumber'] ?? null;
+
+		return $versionNumber === null ? null : (int)$versionNumber;
 	}
 
 	/**
@@ -1336,12 +1611,9 @@ class WorkflowTemplateHistoryService
 		return $response;
 	}
 
-	private function getRestoredDraft(int $templateId, bool $withData = false): ?array
+	private function getRestoredDraft(int $templateId): ?array
 	{
-		$latest = $withData
-			? WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId)
-			: WorkflowTemplateDraftTable::getLatestDraftByTemplateId($templateId)
-		;
+		$latest = WorkflowTemplateDraftTable::getLatestDraftByTemplateId($templateId);
 
 		return WorkflowTemplateDraftTable::isRestoredDraft($latest) ? $latest : null;
 	}
@@ -1397,7 +1669,10 @@ class WorkflowTemplateHistoryService
 				continue;
 			}
 
-			$persisted = $this->getPersistedTemplate($templateId);
+			$persisted = $this->getPersistedTemplate(
+				$templateId,
+				[...self::SNAPSHOT_FIELDS, ...self::DOCUMENT_TYPE_FIELDS, 'MODIFIED', 'USER_ID'],
+			);
 			if ($persisted === null || \CBPHelper::isEmptyValue($persisted['TEMPLATE']))
 			{
 				continue;
@@ -1414,7 +1689,7 @@ class WorkflowTemplateHistoryService
 					'CREATED' => $persisted['MODIFIED'] ?? new DateTime(),
 					'VERSION_NUMBER' => $this->getNextVersionNumber($templateId),
 					'PUBLICATION_TYPE' => $type->value,
-					'SNAPSHOT' => $this->buildSnapshot($persisted),
+					'SNAPSHOT' => $this->buildSnapshot($templateId, $persisted),
 					'HAS_SNAPSHOT' => true,
 					'TEMPLATE_MODIFIED' => $persisted['MODIFIED'],
 				]);
@@ -1567,11 +1842,6 @@ class WorkflowTemplateHistoryService
 	 */
 	private function getAccessError(int $templateId, ?int $userId): ?Error
 	{
-		if (!TemplateHistory::isEnabled())
-		{
-			return ErrorMessage::FEATURE_DISABLED->getCodedError();
-		}
-
 		$template = $this->getPersistedTemplate($templateId, self::PARTICIPATION_FIELDS);
 
 		$isAllowed =
@@ -1595,14 +1865,44 @@ class WorkflowTemplateHistoryService
 
 	/**
 	 * The configuration of the template in the order the journal keeps it: what the caller has just written
-	 * is taken from it, the rest from the template row.
+	 * is taken from it, the rest from the template row. Labels that cannot be collected are left out rather
+	 * than cancel the publication: the differences then read them at the moment of the request.
 	 */
-	private function buildSnapshot(array $fields): array
+	private function buildSnapshot(int $templateId, array $fields, array $writtenFields = []): array
 	{
 		$snapshot = [];
 		foreach (self::SNAPSHOT_FIELDS as $field)
 		{
 			$snapshot[$field] = $fields[$field] ?? null;
+		}
+
+		$isTracked = isset($writtenFields[self::TRACK_ON_FIELD])
+			? $writtenFields[self::TRACK_ON_FIELD] === 'Y'
+			: $this->readTrackOn($templateId) === 'Y'
+		;
+		$snapshot[self::TRACK_ON_FIELD] = $isTracked ? 'Y' : 'N';
+
+		try
+		{
+			$snapshot[self::LABELS_FIELD] = TemplateChangeDiffBuilder::collectLabels($fields);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->exceptionHandler->writeToLog($exception);
+		}
+
+		return $snapshot;
+	}
+
+	private static function toDraftData(array $snapshot): array
+	{
+		unset($snapshot[self::LABELS_FIELD]);
+		foreach (self::OPTIONAL_DRAFT_FIELDS as $field)
+		{
+			if (!isset($snapshot[$field]))
+			{
+				unset($snapshot[$field]);
+			}
 		}
 
 		return $snapshot;

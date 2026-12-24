@@ -42,10 +42,6 @@ final class Configuration
 	 * above it neither of them means anything the cycle could act on.
 	 */
 	private const MAX_OPEN_BUDGET_SEC = 30;
-	private const MAX_OPEN_ATTEMPTS = 5;
-	private const MAX_OPEN_WORST_ANSWER_SEC = self::MAX_OPEN_BUDGET_SEC;
-	private const MAX_OPEN_LONG_ATTEMPT_SEC = self::MAX_OPEN_BUDGET_SEC;
-	private const MAX_OPEN_PAUSE_SEC = 10;
 
 	/** @var array|null override values from bitrix/php_interface/disk-vibeoffice.php */
 	private ?array $localValues = null;
@@ -452,14 +448,13 @@ final class Configuration
 	/**
 	 * Wall-clock budget of the whole open cycle, in seconds (ALG-RETRY `budgetSec`).
 	 *
-	 * Read once per open cycle by {@see OpenRetryPolicy::createFromConfiguration()}, never per attempt.
 	 */
 	public function getOpenBudgetSeconds(): int
 	{
 		return $this->getIntValue(
 			'open_budget_sec',
 			'disk_vibeoffice_open_budget_sec',
-			OpenRetryPolicy::DEFAULT_BUDGET_SEC,
+			15,
 			self::MAX_OPEN_BUDGET_SEC,
 		);
 	}
@@ -473,59 +468,6 @@ final class Configuration
 			: self::MAX_OPEN_BUDGET_SEC;
 
 		return $seconds * 1000;
-	}
-
-	/**
-	 * Cap on the number of `open` attempts of one cycle, the first one included (ALG-RETRY `maxAttempts`).
-	 */
-	public function getOpenMaxAttempts(): int
-	{
-		return $this->getIntValue(
-			'open_max_attempts',
-			'disk_vibeoffice_open_max_attempts',
-			OpenRetryPolicy::DEFAULT_MAX_ATTEMPTS,
-			self::MAX_OPEN_ATTEMPTS,
-		);
-	}
-
-	/**
-	 * Reserve for the worst platform answer, in seconds (ALG-RETRY `worstAnswerSec`): a new attempt
-	 * starts only while the budget still holds a pause plus this reserve.
-	 */
-	public function getOpenWorstAnswerSeconds(): int
-	{
-		return $this->getIntValue(
-			'open_worst_answer_sec',
-			'disk_vibeoffice_open_worst_answer_sec',
-			OpenRetryPolicy::DEFAULT_WORST_ANSWER_SEC,
-			self::MAX_OPEN_WORST_ANSWER_SEC,
-		);
-	}
-
-	/**
-	 * Threshold telling a long failed attempt from an instant one, in seconds (ALG-RETRY `longAttemptSec`).
-	 */
-	public function getOpenLongAttemptSeconds(): int
-	{
-		return $this->getIntValue(
-			'open_long_attempt_sec',
-			'disk_vibeoffice_open_long_attempt_sec',
-			OpenRetryPolicy::DEFAULT_LONG_ATTEMPT_SEC,
-			self::MAX_OPEN_LONG_ATTEMPT_SEC,
-		);
-	}
-
-	/**
-	 * Cap on the pause the platform asks for in `Retry-After`, in seconds (ALG-RETRY `maxPauseSec`).
-	 */
-	public function getOpenMaxPauseSeconds(): int
-	{
-		return $this->getIntValue(
-			'open_max_pause_sec',
-			'disk_vibeoffice_open_max_pause_sec',
-			OpenRetryPolicy::DEFAULT_MAX_PAUSE_SEC,
-			self::MAX_OPEN_PAUSE_SEC,
-		);
 	}
 
 	public function getMaxFileSize(): int

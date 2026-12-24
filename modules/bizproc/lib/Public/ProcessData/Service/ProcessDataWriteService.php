@@ -13,7 +13,6 @@ use Bitrix\Bizproc\Public\ProcessData\Dto\ProcessDataCatalog;
 use Bitrix\Bizproc\Public\ProcessData\Dto\ProcessDataElement;
 use Bitrix\Bizproc\Public\ProcessData\Enum\DataElementPurpose;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
-use Bitrix\Bizproc\Public\Service\Template\TemplateBlockMetadataPolicy;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main\Result;
 
@@ -32,14 +31,11 @@ final class ProcessDataWriteService
 		SourceType::Constant => 'CONSTANTS',
 	];
 
-	/** The historic name of a parameter reference: the engine reads it as {@see SourceType::Parameter}. */
-	private const PARAMETER_REFERENCE_SYNONYM = 'Template';
-
-	private const PRINTABLE_FIELD_SUFFIX = '_printable';
-
 	private readonly ProcessDataCatalogService $catalogService;
 
 	private readonly DataElementKeyValidator $keyValidator;
+
+	private readonly ProcessDataReferenceRewriter $referenceRewriter;
 
 	/**
 	 * @param array $fields TEMPLATE, PARAMETERS, VARIABLES, CONSTANTS, TYPE, TEMPLATE_SETTINGS
@@ -48,6 +44,7 @@ final class ProcessDataWriteService
 	{
 		$this->catalogService = new ProcessDataCatalogService();
 		$this->keyValidator = new DataElementKeyValidator();
+		$this->referenceRewriter = new ProcessDataReferenceRewriter();
 	}
 
 	public function create(string $key, DataElementPurpose $purpose, array $property): Result
@@ -162,7 +159,12 @@ final class ProcessDataWriteService
 			$fields[$block] = $this->replaceKey($this->blockOf($fields, $block), $element->key, $newKey);
 		}
 
-		$fields = $this->rewriteReferences($fields, $this->referenceObjectsOf($element), $element->key, $newKey);
+		$fields = $this->referenceRewriter->rewriteFields(
+			$fields,
+			$this->referenceObjectsOf($element),
+			$element->key,
+			$newKey,
+		);
 
 		$fields['TEMPLATE'] = $this->rewriteWriterTargets(
 			$this->templateActivities($fields),
@@ -230,7 +232,7 @@ final class ProcessDataWriteService
 			return $this->refuse(ErrorMessage::PROCESS_DATA_HAS_WRITERS, $element->key, $writers);
 		}
 
-		$fields = $this->rewriteReferences(
+		$fields = $this->referenceRewriter->rewriteFields(
 			$this->removeElement($this->fields, $element),
 			$this->referenceObjectsOf($element),
 			$element->key,
@@ -297,7 +299,7 @@ final class ProcessDataWriteService
 
 		$fields[$block][$key] = $normalized;
 
-		$fields = $this->rewriteReferences(
+		$fields = $this->referenceRewriter->rewriteFields(
 			$fields,
 			[mb_strtolower($sharedSourceType)],
 			$key,
@@ -429,7 +431,7 @@ final class ProcessDataWriteService
 
 		$fields[$targetBlock][$element->key] = $element->property;
 
-		$fields = $this->rewriteReferences(
+		$fields = $this->referenceRewriter->rewriteFields(
 			$fields,
 			$this->referenceObjectsOf($element),
 			$element->key,
@@ -610,138 +612,9 @@ final class ProcessDataWriteService
 		return $fields;
 	}
 
-	/**
-	 * Names a reference to the element may carry. A pair answers to both halves, and a parameter also to
-	 * the historic name of its source.
-	 *
-	 * @return string[] Lower cased names.
-	 */
 	private function referenceObjectsOf(ProcessDataElement $element): array
 	{
-		$objects = [$element->sourceType];
-
-		if ($element->acceptsStartValue || $element->sourceType === SourceType::Parameter)
-		{
-			$objects[] = SourceType::Parameter;
-			$objects[] = self::PARAMETER_REFERENCE_SYNONYM;
-		}
-
-		return array_values(array_unique(array_map('mb_strtolower', $objects)));
-	}
-
-	/**
-	 * @param string[] $objects Lower cased names of the source the reference is written with.
-	 * @param string|null $targetObject The source a moved element answers to now; null keeps the name as
-	 *     written, so both halves of a pair survive a rename.
-	 */
-	private function rewriteReferences(
-		array $fields,
-		array $objects,
-		string $key,
-		string $targetKey,
-		?string $targetObject = null,
-	): array
-	{
-		$rewrite = fn(mixed $value): mixed => $this->rewriteValue($value, $objects, $key, $targetKey, $targetObject);
-
-		$fields['TEMPLATE'] = TemplateBlockMetadataPolicy::mapExecutableValues(
-			$this->templateActivities($fields),
-			'template',
-			$rewrite,
-		);
-
-		foreach (self::BLOCKS as $block)
-		{
-			foreach ($this->blockOf($fields, $block) as $elementKey => $property)
-			{
-				if (is_array($property) && array_key_exists('Default', $property))
-				{
-					$fields[$block][$elementKey]['Default'] = $rewrite($property['Default']);
-				}
-			}
-		}
-
-		return $fields;
-	}
-
-	private function rewriteValue(
-		mixed $value,
-		array $objects,
-		string $key,
-		string $targetKey,
-		?string $targetObject,
-	): mixed
-	{
-		if (is_array($value))
-		{
-			foreach ($value as $index => $item)
-			{
-				$value[$index] = $this->rewriteValue($item, $objects, $key, $targetKey, $targetObject);
-			}
-
-			return $value;
-		}
-
-		if (!is_string($value))
-		{
-			return $value;
-		}
-
-		return preg_replace_callback(
-			\CBPActivity::ValueInlinePattern,
-			fn(array $matches): string => $this->rewriteReference($matches, $objects, $key, $targetKey, $targetObject),
-			$value,
-		);
-	}
-
-	/**
-	 * An inline reference stands both on its own and inside a calculated expression, so the same rewrite
-	 * covers `{=Source:Key}` and `{{=...}}`. Modifiers and the printable suffix are kept.
-	 */
-	private function rewriteReference(
-		array $matches,
-		array $objects,
-		string $key,
-		string $targetKey,
-		?string $targetObject,
-	): string
-	{
-		$object = (string)$matches['object'];
-		$field = (string)$matches['field'];
-		$suffix = '';
-
-		if ($this->isPrintableField($field))
-		{
-			$suffix = mb_substr($field, -mb_strlen(self::PRINTABLE_FIELD_SUFFIX));
-			$field = mb_substr($field, 0, -mb_strlen(self::PRINTABLE_FIELD_SUFFIX));
-		}
-
-		if (!in_array(mb_strtolower($object), $objects, true) || !$this->isSameKey($field, $key))
-		{
-			return (string)$matches[0];
-		}
-
-		$modifier = '';
-		if (($matches['mod1'] ?? '') !== '')
-		{
-			$modifier = ' > ' . $matches['mod1'];
-
-			if (($matches['mod2'] ?? '') !== '')
-			{
-				$modifier .= ', ' . $matches['mod2'];
-			}
-		}
-
-		return '{=' . ($targetObject ?? $object) . ':' . $targetKey . $suffix . $modifier . '}';
-	}
-
-	private function isPrintableField(string $field): bool
-	{
-		$suffixLength = mb_strlen(self::PRINTABLE_FIELD_SUFFIX);
-
-		return mb_strlen($field) > $suffixLength
-			&& mb_strtolower(mb_substr($field, -$suffixLength)) === self::PRINTABLE_FIELD_SUFFIX
-		;
+		return $this->referenceRewriter->referenceObjects($element->sourceType, $element->acceptsStartValue);
 	}
 
 	/**

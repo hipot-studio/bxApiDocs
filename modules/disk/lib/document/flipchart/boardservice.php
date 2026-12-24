@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Document\Flipchart;
 
 use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\AttachedObject;
+use Bitrix\Disk\Configuration as DiskConfiguration;
 use Bitrix\Disk\Document\Flipchart\DualMode\BoardApiServiceFactory;
 use Bitrix\Disk\Document\Flipchart\DualMode\ConfigurationException;
 use Bitrix\Disk\Document\Flipchart\DualMode\PilotLog;
@@ -14,6 +15,7 @@ use Bitrix\Disk\Document\Flipchart\DualMode\ServiceProfileResolver;
 use Bitrix\Disk\Document\Flipchart\Enum\BoardReadyStatus;
 use Bitrix\Disk\Document\Flipchart\Messenger\DownloadBoardMessage;
 use Bitrix\Disk\Document\Models\DocumentSession;
+use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
@@ -23,6 +25,7 @@ use Bitrix\Disk\User;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
+use Bitrix\Main\IO;
 use Bitrix\Main\Result;
 use Bitrix\Main\Localization\Loc;
 
@@ -68,7 +71,7 @@ class BoardService
 	{
 		$documentId = explode('-', $documentId);
 		$documentId = array_pop($documentId);
-		return [$documentId, $versionId] = explode('.', $documentId);
+		return explode('.', $documentId);
 	}
 
 	public static function getSiteIdFromExternal($documentId): string
@@ -78,7 +81,12 @@ class BoardService
 		return array_pop($documentId);
 	}
 
-	public function saveDocument($isNewBoard = false, int $attempt = 0, ?int $authorId = null): Error|bool
+	public function saveDocument(
+		$isNewBoard = false,
+		int $attempt = 0,
+		?int $authorId = null,
+		?string $externalDocumentId = null,
+	): Error|bool
 	{
 		if (!$this->session->getObject())
 		{
@@ -93,8 +101,7 @@ class BoardService
 			return new Error('Board service profile is not resolved.');
 		}
 
-		$boardId = $this->session->getObject()->getId();
-		$boardId = self::convertDocumentIdToExternal($boardId);
+		$boardId = $externalDocumentId ?? self::convertDocumentIdToExternal($this->session->getObject()->getId());
 
 		try
 		{
@@ -114,7 +121,19 @@ class BoardService
 				return new Error('Error preparing board to download');
 				break;
 			case BoardReadyStatus::IN_PROGRESS:
-				(new DownloadBoardMessage($boardId, $this->session->getUserId(), $isNewBoard, $attempt))->schedule();
+				if (!DiskConfiguration::isDeferredBoardSaveEnabled())
+				{
+					return false;
+				}
+				(new DownloadBoardMessage(
+					(int)$this->session->getId(),
+					$this->session->getUserId(),
+					(bool)$isNewBoard,
+					$attempt + 1,
+					(int)$this->session->getObjectId(),
+					$authorId,
+					$boardId,
+				))->schedule();
 				return false;
 				break;
 		}
@@ -129,23 +148,52 @@ class BoardService
 		}
 
 		$tmpFile = $downloadResult->getData()['file'];
-		$tmpFileArray = \CFile::makeFileArray($tmpFile);
-
-		// Dunno what is it
-		$options = [
-			'commentAttachedObjects' => false,
-			WriteOperationContext::OPTION_KEY => WriteOperationContext::EditingSession,
-			WriteOperationContext::OPTION_KEY_EDITING_SESSION_STARTED_AT => $this->session->getCreateTime()->getTimestamp(),
-			WriteOperationContext::OPTION_KEY_EDITING_SESSION_OWNER_ID => $this->session->getUserId(),
-		];
-		$authorId ??= $this->session->getUserId();
-		if (!$this->session->getObject()->uploadVersion($tmpFileArray, $authorId, $options))
+		try
 		{
-			return $this->refusalOfTheWriteNode($this->session->getObject());
+			$tmpFileArray = \CFile::makeFileArray($tmpFile);
+
+			// Dunno what is it
+			$options = [
+				'commentAttachedObjects' => false,
+				WriteOperationContext::OPTION_KEY => WriteOperationContext::EditingSession,
+				WriteOperationContext::OPTION_KEY_EDITING_SESSION_STARTED_AT =>
+					$this->session->getCreateTime()->getTimestamp(),
+				WriteOperationContext::OPTION_KEY_EDITING_SESSION_OWNER_ID => $this->session->getUserId(),
+			];
+			$authorId ??= $this->session->getUserId();
+			if (!$this->session->getObject()->uploadVersion($tmpFileArray, $authorId, $options))
+			{
+				return $this->refusalOfTheWriteNode($this->session->getObject());
+			}
+		}
+		finally
+		{
+			self::removeDownloadedExport((string)$tmpFile);
 		}
 
 		// $this->sendEventToParticipants('saved');
 		return true;
+	}
+
+	/**
+	 * CFile::saveFile() copies the export into the storage before uploadVersion() returns, so the
+	 * temporary copy is not needed afterwards. CTempFile removes it only at the end of the process,
+	 * which a long-running queue consumer reaches late; the export and its own directory go now.
+	 */
+	private static function removeDownloadedExport(string $path): void
+	{
+		if ($path === '')
+		{
+			return;
+		}
+
+		IO\File::deleteFile($path);
+
+		$directory = dirname($path);
+		if ($directory !== rtrim(\CTempFile::GetAbsoluteRoot(), '/') && is_dir($directory))
+		{
+			@rmdir($directory);
+		}
 	}
 
 	/**
@@ -321,11 +369,17 @@ class BoardService
 		return File::findFormatPolicyErrorForUpload([], $filename, $userId, $options);
 	}
 
-	public static function kickUsers(File $file, array $userIds): void
+	/**
+	 * Kicks the users off the board, or off the given version of it.
+	 *
+	 * @return bool false when the board service did not take the kick; a file which is not a board and a board
+	 *   whose service is not resolved or not configured have nothing to repeat the kick for, so they count as taken
+	 */
+	public static function kickUsers(File $file, array $userIds, ?int $versionId = null): bool
 	{
 		if ($file->getTypeFile() != TypeFile::FLIPCHART)
 		{
-			return;
+			return true;
 		}
 
 		$profile = ServiceProfileResolver::createFromOptions()->resolveForObject($file);
@@ -335,7 +389,7 @@ class BoardService
 			// instance: touching the old one would break the invariant for a clean board.
 			self::logUnresolvedProfile('kickUsers', (int)$file->getId());
 
-			return;
+			return true;
 		}
 
 		// An active pilot whose address is not configured yet must skip the object as well: an exception
@@ -343,24 +397,44 @@ class BoardService
 		try
 		{
 			$apiService = self::createApiService($profile);
-			$apiService->kickUsers(static::convertDocumentIdToExternal($file->getId()), $userIds);
+
+			$documentId = static::convertDocumentIdToExternal($file->getId(), $versionId);
+
+			return $apiService->kickUsers($documentId, $userIds) === true;
 		}
 		catch (ConfigurationException $exception)
 		{
 			self::logUnconfiguredProfile('kickUsers', (int)$file->getId(), $exception);
+
+			return true;
 		}
 	}
 
-	public static function kickUnallowedUsers(array $sessions, File|AttachedObject $object): void
+	/**
+	 * @param DocumentSession[] $sessions
+	 * @param int|null $versionId the version of the board the sessions are of, null for the board itself
+	 * @param \Closure|null $mayKickGuests `fn(): bool`, asked before every request after the first one whether there
+	 *   is still time for it, see self::kickGuestsUsers()
+	 * @return bool false when the board service did not take a kick, see self::kickUsers()
+	 */
+	public static function kickUnallowedUsers(
+		array $sessions,
+		File|AttachedObject $object,
+		?int $versionId = null,
+		?\Closure $mayKickGuests = null,
+	): bool
 	{
 		$userIds = [];
-		$needToKickGuests = false;
+		$guestSessionIds = [];
+		/** @var array<int, string[]|null> $keptGuestLists */
+		$keptGuestLists = [];
 		foreach ($sessions as $session)
 		{
 			$userId = $session->getUserId();
 			if ($userId < 0)
 			{
-				$needToKickGuests = true;
+				$guestSessionIds[] = (int)$session->getId();
+				$keptGuestLists[] = $session->getGuestsToKick();
 				continue;
 			}
 
@@ -370,52 +444,122 @@ class BoardService
 		{
 			$object = $object->getFile();
 		}
-		static::kickUsers($object, $userIds);
 
-		if ($needToKickGuests)
+		$isTaken = $userIds === [] || static::kickUsers($object, $userIds, $versionId);
+		if ($guestSessionIds === [])
 		{
-			static::kickGuestsUsers($object);
+			return $isTaken;
 		}
+
+		// two more requests to the service: without the time for them the guests wait for a repeated kick
+		if ($userIds !== [] && $mayKickGuests !== null && !$mayKickGuests())
+		{
+			return false;
+		}
+		// the guests are kicked whatever the answer for the users: a repeated kick asks for both again anyway
+		if (!static::kickGuestsUsers($object, $versionId, $mayKickGuests, $guestSessionIds, self::commonList($keptGuestLists)))
+		{
+			$isTaken = false;
+		}
+
+		return $isTaken;
 	}
 
-	public static function kickGuestsUsers(File|AttachedObject $object): void
+	/**
+	 * When the list of the guests leaves no time for their kick, the list is kept in the rows of the guest sessions
+	 * and the next call kicks them without reading it again: a list slower than the time of a pass would otherwise
+	 * keep the kick from ever going, and a kick after it would run past that time. A list kept is used only when all
+	 * the guest sessions of the kick have it: other sessions, as after the board was restored and deleted again, may
+	 * have guests the list has not. An old list does no harm: the id of a guest is random for each session, and the
+	 * board service takes a kick of an absent one.
+	 *
+	 * @param \Closure|null $mayKick `fn(): bool`, asked after the guests are read whether there is still time for
+	 *   their kick
+	 * @param int[] $guestSessionIds the guest sessions the kick is for
+	 * @param string[]|null $keptGuestIds the guests kept for these sessions by an earlier call, null when none
+	 * @return bool false when the guests on the board could not be read, there was no time for their kick or the board
+	 *   service did not take it
+	 */
+	public static function kickGuestsUsers(
+		File|AttachedObject $object,
+		?int $versionId = null,
+		?\Closure $mayKick = null,
+		array $guestSessionIds = [],
+		?array $keptGuestIds = null,
+	): bool
 	{
 		if ($object instanceof AttachedObject)
 		{
 			$object = $object->getFile();
+		}
+		if ($object->getTypeFile() != TypeFile::FLIPCHART)
+		{
+			return true;
 		}
 		$profile = ServiceProfileResolver::createFromOptions()->resolveForObject($object);
 		if ($profile === null)
 		{
 			self::logUnresolvedProfile('kickGuestsUsers', (int)$object->getId());
 
-			return;
+			return true;
 		}
 
-		$documentId = static::convertDocumentIdToExternal($object->getId());
-		try
+		$documentId = static::convertDocumentIdToExternal($object->getId(), $versionId);
+		$guestIds = $keptGuestIds;
+		if ($guestIds === null)
 		{
-			$userIds = self::createApiService($profile)->getActiveUsersByDocumentId($documentId);
+			try
+			{
+				$userIds = self::createApiService($profile)->getActiveUsersByDocumentId($documentId);
+			}
+			catch (ConfigurationException $exception)
+			{
+				self::logUnconfiguredProfile('kickGuestsUsers', (int)$object->getId(), $exception);
+
+				return true;
+			}
+
+			if ($userIds === null)
+			{
+				return false;
+			}
+
+			$guestIds = array_values(
+				array_filter($userIds, static function ($userId) {
+					return str_starts_with((string)$userId, '~');
+				}),
+			);
 		}
-		catch (ConfigurationException $exception)
+		if ($guestIds === [])
 		{
-			self::logUnconfiguredProfile('kickGuestsUsers', (int)$object->getId(), $exception);
-
-			return;
+			return true;
 		}
-
-		if (!$userIds)
+		if ($mayKick !== null && !$mayKick())
 		{
-			return;
+			DocumentSessionTable::keepGuestsToKick($guestSessionIds, $guestIds);
+
+			return false;
 		}
 
-		$userIds = array_values(
-			array_filter($userIds, static function ($userId) {
-				return str_starts_with($userId, '~');
-			}),
-		);
+		return static::kickUsers($object, $guestIds, $versionId);
+	}
 
-		static::kickUsers($object, $userIds);
+	/**
+	 * @param array<int, string[]|null> $lists
+	 * @return string[]|null the list all of them have, null when one has another one or none
+	 */
+	private static function commonList(array $lists): ?array
+	{
+		$common = $lists[0] ?? null;
+		foreach ($lists as $list)
+		{
+			if ($list === null || $list !== $common)
+			{
+				return null;
+			}
+		}
+
+		return $common;
 	}
 
 	/**

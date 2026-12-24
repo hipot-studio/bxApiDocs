@@ -4,7 +4,10 @@ namespace Bitrix\Mail\Helper;
 
 use Bitrix\Mail;
 use Bitrix\Mail\Helper\Mailbox\MailboxSyncManager;
+use Bitrix\Mail\Helper\Message\MessageInternalDateHandler;
 use Bitrix\Mail\Internal\Entity\SourceGeneration\Context;
+use Bitrix\Mail\Internal\Repository\MessageConversationListRepository;
+use Bitrix\Mail\Internal\Service\HistoryBackfill\BackfillLog;
 use Bitrix\Mail\Internal\Service\Mailbox\CrmImapGateReconciler;
 use Bitrix\Mail\Internal\Service\Mailbox\MailboxEmailOccupancyService;
 use Bitrix\Mail\Internal\Service\Message\Conversation\ConversationBackfill;
@@ -16,6 +19,7 @@ use Bitrix\Mail\Internals\MessageUploadQueueTable;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Mail\MailMessageUidTable;
 use Bitrix\Mail\MailServicesTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactTouchService;
 use Bitrix\Mail\Service\Message\SendFailure;
 use Bitrix\Main;
 use Bitrix\Main\Config\Option;
@@ -56,15 +60,18 @@ abstract class Mailbox
 	];
 
 	/*
-		Why a run of the synchronization refused to start. It answers with a count of
+		Why a run of the synchronization refused to start or stopped. It answers with a count of
 		letters, so all of these look alike from the outside - a caller that must not go
 		on without a completed pass reads the reason through getLastSyncRefusal().
+		DB_LOCK_LOST may also come in the middle of a pass: the lease was taken over by another
+		process, and the pass stopped before saving the next letter.
 	*/
 	public const SYNC_REFUSAL_LICENSE_DENIED = 'LICENSE_DENIED';
 	public const SYNC_REFUSAL_SYNC_LOCKED = 'SYNC_LOCKED';
 	public const SYNC_REFUSAL_TIME_QUOTA = 'TIME_QUOTA';
 	public const SYNC_REFUSAL_DB_LOCK_LOST = 'DB_LOCK_LOST';
 	public const SYNC_REFUSAL_GENERATION_DENIED = 'GENERATION_DENIED';
+	public const SYNC_REFUSAL_CREDENTIALS_CHANGED = 'CREDENTIALS_CHANGED';
 
 	/**
 	 * @var array uids of the last existence check whose request the mail server answered with an error, so
@@ -84,6 +91,10 @@ abstract class Mailbox
 	protected $errors, $warnings;
 	private ?string $lastSyncRefusal = null;
 	private bool $mailboxLockHeldByCaller = false;
+	private bool $syncLockTakenByPass = false;
+	private bool $syncLockLost = false;
+	private ?array $oauthAttemptToken = null;
+	private ?Mailbox\OAuthEpisodeService $oauthEpisodeService = null;
 	protected ?Context $generationContext = null;
 	protected ?MessageMatcher $messageMatcher = null;
 	protected ?MigrationMessageImporter $migrationImporter = null;
@@ -138,7 +149,6 @@ abstract class Mailbox
 				'server' => $service['SERVER'],
 				'port' => $service['PORT'],
 				'encryption' => $service['ENCRYPTION'],
-				'token' => $service['TOKEN'],
 				'flags' => $service['FLAGS'],
 				// Told apart from the raw flags on purpose: the client must not do the bit arithmetic.
 				'externalCredentials' => MailServicesTable::hasExternalCredentials($service),
@@ -670,8 +680,48 @@ abstract class Mailbox
 		}
 
 		$this->mailbox['SYNC_LOCK'] = $now;
+		if ($this->oauthAttemptToken !== null)
+		{
+			$this->oauthAttemptToken['heldSyncLock'] = $now;
+		}
 
 		return true;
+	}
+
+	/**
+	 * Keeps the lease of the mailbox sync lock taken by the running pass alive before it saves a letter.
+	 * False when the lease went to another process: the pass must not save anything any more.
+	 *
+	 * Asked before every save and not once in a while: the activation of the sync drops the lock to zero
+	 * without asking whose it is, and a pass that checked the lease only later would save letters next to
+	 * the one that started meanwhile - with an activity in CRM and a notification for each of them.
+	 */
+	protected function keepSyncLock(): bool
+	{
+		// Calls outside sync() or under a lock held by the caller do not own the lease
+		if (!$this->syncLockTakenByPass)
+		{
+			return true;
+		}
+
+		if ($this->syncLockLost)
+		{
+			return false;
+		}
+
+		if (!$this->renewSyncLock())
+		{
+			$this->syncLockLost = true;
+
+			return false;
+		}
+
+		return true;
+	}
+
+	protected function hasLostSyncLock(): bool
+	{
+		return $this->syncLockLost;
 	}
 
 	/**
@@ -769,6 +819,12 @@ abstract class Mailbox
 	*/
 	protected function isTimeQuotaExceeded()
 	{
+		// A pass that lost its lease stops all the walks the same way as on the time quota
+		if ($this->syncLockLost)
+		{
+			return true;
+		}
+
 		return time() - $this->startTime > ceil(static::getTimeout() * 0.9);
 	}
 
@@ -1165,6 +1221,7 @@ abstract class Mailbox
 
 	/**
 	 * Why the last {@see sync()} refused to start, null when it ran.
+	 * DB_LOCK_LOST is also reported by a pass that ran but stopped on losing its lease.
 	 *
 	 * The refusals are told apart by the SYNC_REFUSAL_* codes of this class: the returned
 	 * count of letters cannot tell them apart, and the signature of sync() is relied upon
@@ -1190,6 +1247,20 @@ abstract class Mailbox
 
 	public function sync($syncCounters = true)
 	{
+		$this->syncLockLost = false;
+
+		try
+		{
+			return $this->runSync($syncCounters);
+		}
+		finally
+		{
+			$this->syncLockTakenByPass = false;
+		}
+	}
+
+	private function runSync($syncCounters)
+	{
 		global $DB;
 
 		$this->lastSyncRefusal = null;
@@ -1207,16 +1278,17 @@ abstract class Mailbox
 		}
 
 		/*
-		Do not start synchronization if no more than static::getTimeout() have passed since the previous one
+		Do not start synchronization if no more than static::getSyncLockLease() have passed since the previous one
 		*/
-		if (!$this->mailboxLockHeldByCaller && time() - $this->mailbox['SYNC_LOCK'] < static::getTimeout())
+		if (!$this->mailboxLockHeldByCaller && time() - $this->mailbox['SYNC_LOCK'] < static::getSyncLockLease())
 		{
 			$this->lastSyncRefusal = static::SYNC_REFUSAL_SYNC_LOCKED;
 
 			return 0;
 		}
 
-		$this->mailbox['SYNC_LOCK'] = time();
+		$callerSyncLock = (int)$this->mailbox['SYNC_LOCK'];
+		$this->mailbox['SYNC_LOCK'] = $this->mailboxLockHeldByCaller ? $callerSyncLock : time();
 
 		/*
 		Additional check that the quota has not been exceeded
@@ -1257,7 +1329,7 @@ abstract class Mailbox
 		*/
 		$lockSql = sprintf(
 			'UPDATE b_mail_mailbox SET SYNC_LOCK = %u WHERE ID = %u AND (SYNC_LOCK IS NULL OR SYNC_LOCK < %u)',
-			$this->mailbox['SYNC_LOCK'], $this->mailbox['ID'], $this->mailbox['SYNC_LOCK'] - static::getTimeout()
+			$this->mailbox['SYNC_LOCK'], $this->mailbox['ID'], $this->mailbox['SYNC_LOCK'] - static::getSyncLockLease()
 		);
 
 		if (!$this->mailboxLockHeldByCaller && !$DB->query($lockSql)->affectedRowsCount())
@@ -1267,46 +1339,82 @@ abstract class Mailbox
 			return 0;
 		}
 
+		$this->syncLockTakenByPass = !$this->mailboxLockHeldByCaller;
 		$this->session = md5(uniqid(''));
 
 		try
 		{
+			if (OAuth::parseMeta($this->mailbox['PASSWORD']))
+			{
+				$this->oauthEpisodeService = $this->createOAuthEpisodeService();
+				$begin = $this->oauthEpisodeService->beginAttempt(
+					(int)$this->mailbox['ID'], (int)$this->mailbox['SYNC_LOCK'], time(),
+				);
+				if (!$begin->isSuccess())
+				{
+					$this->errors->add($begin->getErrors());
+					throw new Main\SystemException('OAuth synchronization attempt could not start.');
+				}
+				$this->oauthAttemptToken = $begin->getData()['token'];
+				if ($this->oauthAttemptToken !== null)
+				{
+					if (!$this->prepareOAuthSyncAttempt())
+					{
+						$this->lastSyncRefusal = static::SYNC_REFUSAL_CREDENTIALS_CHANGED;
+						$this->finishOAuthSyncAttempt(
+							['status' => 'refused'],
+							[],
+							$this->mailboxLockHeldByCaller ? null : 0,
+						);
+
+						return 0;
+					}
+					$this->resetOAuthSyncFailure();
+				}
+			}
+
 			$this->syncOutgoing();
 			$this->restoringConsistency();
 			$this->reSyncStartPage();
-		}
-		catch (\Throwable $exception)
-		{
-			// A lock taken by this pass is given back, or the mailbox stays refused until it expires
-			if (!$this->mailboxLockHeldByCaller)
-			{
-				$DB->query(sprintf(
-					'UPDATE b_mail_mailbox SET SYNC_LOCK = 0 WHERE ID = %u AND SYNC_LOCK = %u',
-					$this->mailbox['ID'],
-					$this->mailbox['SYNC_LOCK']
-				));
-				$this->mailbox['SYNC_LOCK'] = 0;
-			}
-
-			throw $exception;
-		}
 
 		// The first steps may outlive the lease: another pass that took the expired lock owns the mailbox now
 		if (!$this->mailboxLockHeldByCaller && !$this->renewSyncLock())
 		{
 			$this->lastSyncRefusal = static::SYNC_REFUSAL_DB_LOCK_LOST;
+			if ($this->oauthAttemptToken !== null)
+			{
+				$this->finishOAuthSyncAttempt(['status' => 'refused'], [], null);
+			}
 
 			return 0;
 		}
 
 		$mailboxSyncManager = new Mailbox\MailboxSyncManager($this->mailbox['USER_ID']);
+		$syncStartedAt = time();
 		if ($this->mailbox['USER_ID'] > 0)
 		{
-			$mailboxSyncManager->setSyncStartedData($this->mailbox['ID']);
+			$mailboxSyncManager->setSyncStartedData($this->mailbox['ID'], $syncStartedAt);
 		}
 
 		$syncReport = $this->syncInternal();
 		$count = $syncReport['syncCount'];
+
+		if ($this->syncLockLost)
+		{
+			$this->lastSyncRefusal = static::SYNC_REFUSAL_DB_LOCK_LOST;
+		}
+
+		/*
+			The outcome of a pass that lost its lease is not the state of the mailbox: the new holder records
+			that. The loss is looked for once more here, not only before the saves: the lease may have gone
+			after the last save, or the walk may have saved nothing at all.
+		*/
+		if ($this->syncLockTakenByPass && !$this->syncLockLost && !$this->renewSyncLock())
+		{
+			$this->syncLockLost = true;
+			$this->lastSyncRefusal = static::SYNC_REFUSAL_DB_LOCK_LOST;
+		}
+		$reportsStatus = !$this->syncLockLost;
 
 		if($syncReport['reSyncStatus'])
 		{
@@ -1355,7 +1463,47 @@ abstract class Mailbox
 
 		$optionsValue = $this->mailbox['OPTIONS'];
 
-		if ($this->mailboxLockHeldByCaller)
+		if ($reportsStatus)
+		{
+			$this->recordSyncOutcome($mailboxSyncManager, $success, $syncStartedAt);
+		}
+
+		if ($this->oauthAttemptToken !== null)
+		{
+			if (!$reportsStatus)
+			{
+				$this->finishOAuthSyncAttempt(['status' => 'refused'], [], null);
+			}
+			else
+			{
+				$interrupted = $this->isOAuthSyncInterrupted();
+				$outcome = [
+					'status' => $success && !$interrupted && !$this->hasOAuthSyncErrors()
+						&& $this->lastSyncRefusal === null
+						? 'completeSuccess'
+						: ($interrupted ? 'incomplete' : 'failure'),
+					'failure' => $this->getOAuthSyncFailure(),
+				];
+				$finish = $this->finishOAuthSyncAttempt(
+					$outcome,
+					[
+						'sync_errors' => $syncErrors,
+						'next_sync' => $this->mailbox['OPTIONS']['next_sync'],
+					],
+					$this->mailboxLockHeldByCaller ? null : $syncUnlock,
+				);
+				if ($finish->isSuccess() && ($finish->getData()['applied'] ?? false))
+				{
+					$this->mailbox['SYNC_LOCK'] = $syncUnlock;
+				}
+				else
+				{
+					$success = false;
+					$this->errors->add($finish->getErrors());
+				}
+			}
+		}
+		elseif ($this->mailboxLockHeldByCaller)
 		{
 			// The lock belongs to the caller until it gives it back: only the options are stored
 			$DB->query(sprintf(
@@ -1383,21 +1531,24 @@ abstract class Mailbox
 
 		$lastSyncResult = $this->getLastSyncResult();
 
-		$this->pushSyncStatus(
-			array(
-				'new' => $count,
-				'updated' => $lastSyncResult['updatedMessages'],
-				'deleted' => $lastSyncResult['deletedMessages'],
-				'complete' => $this->mailbox['SYNC_LOCK'] < 0,
-			),
-			true
-		);
+		if ($reportsStatus)
+		{
+			$this->pushSyncStatus(
+				array(
+					'new' => $count,
+					'updated' => $lastSyncResult['updatedMessages'],
+					'deleted' => $lastSyncResult['deletedMessages'],
+					'complete' => $this->mailbox['SYNC_LOCK'] < 0,
+				),
+				true
+			);
+		}
 
 		$this->notifyNewMessages();
 
-		if ($this->mailbox['USER_ID'] > 0)
+		if ($count !== false && $syncUnlock < 0)
 		{
-			$mailboxSyncManager->setSyncStatus($this->mailbox['ID'], $success, time());
+			$this->bindHistoryPassWithoutReadiness();
 		}
 
 		if($syncCounters)
@@ -1405,7 +1556,147 @@ abstract class Mailbox
 			$this->syncCounters();
 		}
 
-		return $count;
+			return $count;
+		}
+		catch (\Throwable $exception)
+		{
+			if ($this->oauthAttemptToken !== null)
+			{
+				$failure = $this->getOAuthSyncFailure();
+				$this->finishOAuthSyncAttempt(
+					[
+						'status' => $failure === null ? 'incomplete' : 'failure',
+						'failure' => $failure,
+					],
+					[],
+					$this->mailboxLockHeldByCaller ? null : 0,
+				);
+			}
+			elseif (!$this->mailboxLockHeldByCaller)
+			{
+				$DB->query(sprintf(
+					'UPDATE b_mail_mailbox SET SYNC_LOCK = 0 WHERE ID = %u AND SYNC_LOCK = %u',
+					$this->mailbox['ID'],
+					$this->mailbox['SYNC_LOCK'],
+				));
+			}
+
+			throw $exception;
+		}
+		finally
+		{
+			$this->oauthAttemptToken = null;
+			$this->oauthEpisodeService = null;
+		}
+	}
+
+	protected function createOAuthEpisodeService(): Mailbox\OAuthEpisodeService
+	{
+		return new Mailbox\OAuthEpisodeService();
+	}
+
+	protected function prepareOAuthSyncAttempt(): bool
+	{
+		return true;
+	}
+
+	protected function resetOAuthSyncFailure(): void
+	{
+	}
+
+	protected function getOAuthSyncFailure(): ?Mailbox\OAuthFailureContext
+	{
+		return null;
+	}
+
+	protected function isOAuthSyncInterrupted(): bool
+	{
+		return $this->isTimeQuotaExceeded();
+	}
+
+	protected function hasOAuthSyncErrors(): bool
+	{
+		return !$this->errors->isEmpty();
+	}
+
+	private function finishOAuthSyncAttempt(array $outcome, array $patch, ?int $releaseLock): Main\Result
+	{
+		return $this->oauthEpisodeService->finishAttempt(
+			(int)$this->mailbox['ID'],
+			$this->oauthAttemptToken,
+			$outcome,
+			$patch,
+			$releaseLock,
+			time(),
+		);
+	}
+
+	/**
+	 * A mailbox whose readiness of the conversation projection was never decided waits for the background pass
+	 * over its history: the end of a whole synchronization arms the pass. The pass itself waits for the start
+	 * of the portal, so a bind before it writes nothing. A mailbox of a type the pass does not walk never gets
+	 * readiness and arms nothing. A failure here is logged and never ends the synchronization.
+	 */
+	private function bindHistoryPassWithoutReadiness(): void
+	{
+		if (!MailboxTable::hasConversationProjection((string)($this->mailbox['SERVER_TYPE'] ?? '')))
+		{
+			return;
+		}
+
+		try
+		{
+			$readiness = Mail\Internals\MailEntityOptionsTable::getList([
+				'select' => ['VALUE'],
+				'filter' => [
+					'=MAILBOX_ID' => (int)$this->mailbox['ID'],
+					'=ENTITY_TYPE' => Mail\Internals\MailEntityOptionsTable::MAILBOX_TYPE_NAME,
+					'=ENTITY_ID' => (string)(int)$this->mailbox['ID'],
+					'=PROPERTY_NAME' => MessageConversationListRepository::PROJECTION_READY_PROPERTY,
+				],
+				'limit' => 1,
+			])->fetch();
+
+			if (!$readiness)
+			{
+				MessageConversationStepper::bind();
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logHistoryPassBindFailure($exception);
+		}
+	}
+
+	private function logHistoryPassBindFailure(\Throwable $exception): void
+	{
+		try
+		{
+			(new Main\Diag\LoggerFactory())->createById(BackfillLog::CHANNEL)?->warning(
+				'History backfill: the pass was not armed after the sync of mailbox {mailboxId}: {error}',
+				[
+					'mailboxId' => (int)$this->mailbox['ID'],
+					'error' => $exception::class . ': ' . $exception->getMessage(),
+				],
+			);
+		}
+		catch (\Throwable)
+		{
+			// The journal must not end the synchronization either.
+		}
+	}
+
+	/**
+	 * The outcome of the pass as the state of the mailbox. Recorded while the lease is still held, and only
+	 * over a state older than the start of the pass: the lease may be reset under the pass (the activation
+	 * of the sync does that), and the holder that comes in records the state of the mailbox from then on.
+	 */
+	protected function recordSyncOutcome(Mailbox\MailboxSyncManager $mailboxSyncManager, bool $success, int $startedAt): void
+	{
+		if ($this->mailbox['USER_ID'] > 0)
+		{
+			$mailboxSyncManager->setSyncStatusOfPass((int)$this->mailbox['ID'], $success, $startedAt, time());
+		}
 	}
 
 	protected function ensureCrmImapGateReady(): Main\Result
@@ -1471,7 +1762,7 @@ abstract class Mailbox
 
 		$startTime = time();
 
-		if (time() - $this->mailbox['SYNC_LOCK'] < static::getTimeout())
+		if (time() - $this->mailbox['SYNC_LOCK'] < static::getSyncLockLease())
 		{
 			return false;
 		}
@@ -1485,7 +1776,7 @@ abstract class Mailbox
 
 		$lockSql = sprintf(
 			'UPDATE b_mail_mailbox SET SYNC_LOCK = %u WHERE ID = %u AND (SYNC_LOCK IS NULL OR SYNC_LOCK < %u)',
-			$startTime, $this->mailbox['ID'], $startTime - static::getTimeout()
+			$startTime, $this->mailbox['ID'], $startTime - static::getSyncLockLease()
 		);
 		if ($DB->query($lockSql)->affectedRowsCount())
 		{
@@ -1515,6 +1806,7 @@ abstract class Mailbox
 
 		$sqlHelper = $connection->getSqlHelper();
 		$tableName = $sqlHelper->quote($entity->getDbTableName());
+		$hasChangedRows = false;
 
 		while (true)
 		{
@@ -1568,6 +1860,7 @@ abstract class Mailbox
 				break;
 			}
 
+			$hasChangedRows = true;
 			\Bitrix\Mail\MailMessageUidTable::updateList(
 				$scope->apply([
 					'!=MESSAGE_ID' => 0,
@@ -1618,6 +1911,7 @@ abstract class Mailbox
 					break;
 				}
 
+				$hasChangedRows = true;
 				$connection->query(sprintf(
 					"UPDATE %s SET IS_OLD = 'Y', IS_SEEN = 'Y' WHERE (%s) AND (%s)",
 					$tableName,
@@ -1634,6 +1928,12 @@ abstract class Mailbox
 
 			}
 			while ($selectedCount >= static::MESSAGE_SET_OLD_STATUS_LIMIT_AT_A_TIME);
+		}
+
+		// Both stages take letters out of the countable set without the per-row invalidation events
+		if ($hasChangedRows)
+		{
+			MessageInternalDateHandler::clearStartInternalDate((int)$this->mailbox['ID']);
 		}
 
 		$unlockSql = sprintf(
@@ -1706,7 +2006,7 @@ abstract class Mailbox
 
 		$startTime = time();
 
-		if (time() - $this->mailbox['SYNC_LOCK'] < static::getTimeout())
+		if (time() - $this->mailbox['SYNC_LOCK'] < static::getSyncLockLease())
 		{
 			return false;
 		}
@@ -1720,7 +2020,7 @@ abstract class Mailbox
 
 		$lockSql = sprintf(
 			'UPDATE b_mail_mailbox SET SYNC_LOCK = %u WHERE ID = %u AND (SYNC_LOCK IS NULL OR SYNC_LOCK < %u)',
-			$startTime, $this->mailbox['ID'], $startTime - static::getTimeout()
+			$startTime, $this->mailbox['ID'], $startTime - static::getSyncLockLease()
 		);
 		if ($DB->query($lockSql)->affectedRowsCount())
 		{
@@ -2202,17 +2502,109 @@ abstract class Mailbox
 
 	protected function linkMessage($uid, $id)
 	{
-		$result = MailMessageUidTable::update(
-			array(
-				'ID' => $uid,
-				'MAILBOX_ID' => $this->mailbox['ID'],
-			),
-			array(
-				'MESSAGE_ID' => $id,
-			)
-		);
+		return MailMessageUidTable::linkMessage((string)$uid, (int)$this->mailbox['ID'], (int)$id);
+	}
 
-		return $result->isSuccess();
+	/**
+	 * The placement was not linked to the saved letter. When another pass has linked it to its own copy of
+	 * the same letter meanwhile, the copy of this pass is an orphan nobody can reach, so it is deleted.
+	 * No deletion event goes out: CRM finds its activity by the header hash both copies share, and would
+	 * close the activity of the copy that stays. The activity the save of this copy has created is removed
+	 * by its own id instead: the access rows of the copy name it.
+	 *
+	 * @return int The letter the placement is linked to: this one when it is linked already, 0 when it is not
+	 *     linked at all.
+	 */
+	protected function resolveLostLink(string $uid, int $messageId): int
+	{
+		$mailboxId = (int)$this->mailbox['ID'];
+
+		$row = MailMessageUidTable::getRow([
+			'select' => ['MESSAGE_ID'],
+			'filter' => [
+				'=ID' => $uid,
+				'=MAILBOX_ID' => $mailboxId,
+			],
+		]);
+
+		$linkedId = (int)($row['MESSAGE_ID'] ?? 0);
+		if ($linkedId <= 0 || $linkedId === $messageId)
+		{
+			return max($linkedId, 0);
+		}
+
+		// Before the deletion of the letter: it takes the access rows that name the activities away
+		$originActivityId = $this->readCrmOriginActivityId($messageId);
+		foreach ($this->listCrmActivityIds($messageId) as $activityId)
+		{
+			if ($activityId === $originActivityId)
+			{
+				// The activity the letter was sent from exists since before the save: it goes to the winner
+				$this->rebindCrmActivity($activityId, $linkedId);
+			}
+			else
+			{
+				$this->deleteCrmActivity($activityId);
+			}
+		}
+
+		\CMailMessage::delete($messageId, $mailboxId);
+		(new ConversationBackfill())->removeMessages($mailboxId, [$messageId]);
+
+		return $linkedId;
+	}
+
+	/** @return int[] The CRM activities bound to this copy of the letter, as its access rows name them */
+	private function listCrmActivityIds(int $messageId): array
+	{
+		$rows = Mail\Internals\MessageAccessTable::getList([
+			'select' => ['ENTITY_ID'],
+			'filter' => [
+				'=MAILBOX_ID' => (int)$this->mailbox['ID'],
+				'=MESSAGE_ID' => $messageId,
+				'=ENTITY_TYPE' => Mail\Internals\MessageAccessTable::ENTITY_TYPE_CRM_ACTIVITY,
+				'>ENTITY_ID' => 0,
+			],
+		])->fetchAll();
+
+		return array_values(array_unique(array_map('intval', array_column($rows, 'ENTITY_ID'))));
+	}
+
+	/**
+	 * The activity a letter sent from CRM was sent from, 0 for any other letter. The save of such a letter
+	 * binds this activity instead of creating one (the Message-ID names it the way CRM does), so of all
+	 * the activities bound to a copy only this one is older than the copy.
+	 */
+	private function readCrmOriginActivityId(int $messageId): int
+	{
+		$row = MailMessageTable::getRow([
+			'select' => ['MSG_ID'],
+			'filter' => ['=ID' => $messageId],
+		]);
+
+		if (preg_match('/<crm\.activity\.(\d+)-[0-9a-z]+@[^>]+>/i', sprintf('<%s>', $row['MSG_ID'] ?? ''), $matches))
+		{
+			return (int)$matches[1];
+		}
+
+		return 0;
+	}
+
+	protected function deleteCrmActivity(int $activityId): void
+	{
+		if (Loader::includeModule('crm'))
+		{
+			\CCrmActivity::delete($activityId, false);
+		}
+	}
+
+	/** Points the activity at the copy of the letter that stays, the way its save would have done it */
+	protected function rebindCrmActivity(int $activityId, int $messageId): void
+	{
+		if (Loader::includeModule('crm'))
+		{
+			\CCrmActivity::update($activityId, ['UF_MAIL_MESSAGE' => $messageId], false, false);
+		}
 	}
 
 	protected function cacheMessage(&$body, $params = array())
@@ -2541,6 +2933,7 @@ abstract class Mailbox
 		$context = new Main\Mail\Context();
 		$context->setCategory(Main\Mail\Context::CAT_EXTERNAL);
 		$context->setPriority(Main\Mail\Context::PRIORITY_NORMAL);
+		SmtpEndpointCapability::markMailUserSmtpEndpoint($context);
 		$this->applySenderIdentity($context, (int) $excerpt['MAILBOX_ID']);
 
 		$eventManager = \Bitrix\Main\EventManager::getInstance();
@@ -2571,16 +2964,7 @@ abstract class Mailbox
 				'CONTEXT' => $context,
 			)
 		);
-		$sendResult = null;
-		if (method_exists(Main\Mail\Mail::class, 'sendResult'))
-		{
-			$sendResult = Main\Mail\Mail::sendResult($mailParams);
-			$success = $sendResult->isSuccess();
-		}
-		else
-		{
-			$success = Main\Mail\Mail::send($mailParams);
-		}
+		[$success, $sendResult] = $this->sendOutgoingMail($mailParams);
 
 		$eventManager->removeEventHandler('main', 'OnBeforeMailSend', $eventKey);
 
@@ -2593,6 +2977,11 @@ abstract class Mailbox
 			}
 
 			return false;
+		}
+
+		if ($excerpt['UPLOAD_STAGE'] < 2)
+		{
+			$this->touchSentRecipients($excerpt, $outgoingParams);
 		}
 
 		$needUpload = true;
@@ -2655,6 +3044,62 @@ abstract class Mailbox
 		}
 
 		return;
+	}
+
+	/**
+	 * @return array{0: bool, 1: Main\Result|null} Whether the transport took the letter, and its result where
+	 *                                           the kernel reports one.
+	 */
+	protected function sendOutgoingMail(array $mailParams): array
+	{
+		if (method_exists(Main\Mail\Mail::class, 'sendResult'))
+		{
+			$sendResult = Main\Mail\Mail::sendResult($mailParams);
+
+			return [$sendResult->isSuccess(), $sendResult];
+		}
+
+		return [Main\Mail\Mail::send($mailParams), null];
+	}
+
+	/**
+	 * The author of a letter that has just left sees its addressees in the address book, linked with this mailbox.
+	 * A failure here is only logged: the letter is already sent, and a retry would send it twice.
+	 */
+	private function touchSentRecipients(array $excerpt, array $outgoingParams): void
+	{
+		$options = is_array($excerpt['__OPTIONS'] ?? null) ? $excerpt['__OPTIONS'] : [];
+		$authorId = (int)($options[self::OUTGOING_AUTHOR_OPTION] ?? 0);
+		if ($authorId <= 0)
+		{
+			return;
+		}
+
+		try
+		{
+			$result = (new ContactTouchService())->touchSent(
+				$authorId,
+				[
+					Mail\Internals\MailContactTable::ADDED_TYPE_TO => (string)($outgoingParams['TO'] ?? ''),
+					Mail\Internals\MailContactTable::ADDED_TYPE_CC => (string)($outgoingParams['HEADER']['Cc'] ?? ''),
+					Mail\Internals\MailContactTable::ADDED_TYPE_BCC => (string)($outgoingParams['HEADER']['Bcc'] ?? ''),
+				],
+				(int)$this->mailbox['ID'],
+			);
+			$error = $result->isSuccess() ? null : $result->getErrors()[0]->getMessage();
+		}
+		catch (\Throwable $exception)
+		{
+			$error = $exception->getMessage();
+		}
+
+		if ($error !== null)
+		{
+			(new Main\Diag\LoggerFactory())->createById('mail.AddressBook')?->error(
+				'Could not touch the recipients of the sent message {messageId}: {error}',
+				['messageId' => (int)($excerpt['__ID'] ?? 0), 'error' => $error],
+			);
+		}
 	}
 
 	/**
@@ -3210,6 +3655,16 @@ abstract class Mailbox
 	final public static function getTimeout()
 	{
 		return min(max(0, ini_get('max_execution_time')) ?: static::SYNC_TIMEOUT, static::SYNC_TIMEOUT);
+	}
+
+	/**
+	 * The lease of the mailbox sync lock (b_mail_mailbox.SYNC_LOCK). It does not depend on the
+	 * max_execution_time of the request that checks the lock: a short request must not count a
+	 * lease taken by a long one as expired.
+	 */
+	final public static function getSyncLockLease(): int
+	{
+		return static::SYNC_TIMEOUT;
 	}
 
 	final public static function getForUserByEmail($email)

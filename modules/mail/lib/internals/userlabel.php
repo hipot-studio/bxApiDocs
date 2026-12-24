@@ -2,6 +2,7 @@
 
 namespace Bitrix\Mail\Internals;
 
+use Bitrix\Mail\Internal\Service\Label\LabelNameStorage;
 use Bitrix\Mail\Internals\Entity\UserLabel;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
@@ -51,9 +52,13 @@ class UserLabelTable extends DataManager
 			new Entity\IntegerField('MAILBOX_ID', [
 				'default_value' => 0,
 			]),
-			new Entity\StringField('NAME', [
+			(new Entity\StringField('NAME', [
 				'required' => true,
-			]),
+			]))
+				->addSaveDataModifier(static fn (string $name): string => LabelNameStorage::encode($name))
+				->addFetchDataModifier(
+					static fn (?string $name): ?string => $name === null ? null : LabelNameStorage::decode($name),
+				),
 			new Entity\IntegerField('SORT', [
 				'default_value' => 100,
 			]),

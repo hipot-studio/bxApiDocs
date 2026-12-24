@@ -602,11 +602,13 @@ final class Catalog extends Controller
 	public function openAppLayoutAction(
 		CurrentUser $currentUser,
 		int $catalogItemId,
+		string $targetUrl = '',
 	): array
 	{
 		return $this->openAppLayoutService->renderLayout(
 			$catalogItemId,
 			(int)$currentUser->getId(),
+			$targetUrl,
 		)->toArray();
 	}
 

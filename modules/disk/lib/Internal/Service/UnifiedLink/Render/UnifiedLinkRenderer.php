@@ -16,7 +16,6 @@ use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\HtmlViewer\PublicDomainAccessContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\BaseObjectResolver;
 use Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler\AutomaticEditModeCapable;
-use Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler\EditTransitionAware;
 use Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler\ExternalLinkHandler;
 use Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler\FolderListHandler;
 use Bitrix\Disk\Internal\Service\UnifiedLink\FileHandler\HandlerOperationResult;
@@ -86,7 +85,10 @@ class UnifiedLinkRenderer
 				version: $version,
 			);
 
-			if ($this->opensHistoricalRevision() && $this->accessLevel === UnifiedLinkAccessLevel::Edit)
+			if (
+				$this->accessLevel === UnifiedLinkAccessLevel::Edit
+				&& ($this->opensHistoricalRevision() || $this->opensTrashedFile())
+			)
 			{
 				$this->accessLevel = UnifiedLinkAccessLevel::Read;
 			}
@@ -102,6 +104,16 @@ class UnifiedLinkRenderer
 	private function opensHistoricalRevision(): bool
 	{
 		return $this->resolveVersion() !== null || (bool)$this->resolveAttachedObject()?->isSpecificVersion();
+	}
+
+	/**
+	 * The trash can keeps the rights of the owner and of the editors, so a file in it is opened to be viewed only:
+	 * an editing session of a document nobody sees any more would take edits nobody keeps. A link is answered for
+	 * by its original, which a link sent to the trash leaves alive.
+	 */
+	private function opensTrashedFile(): bool
+	{
+		return (bool)$this->resolveBaseObject()->getRealObject()?->isDeleted();
 	}
 
 	public function shouldRenderExternal(): bool
@@ -182,9 +194,14 @@ class UnifiedLinkRenderer
 			shortLinkOpening: $this->shortLinkOpening,
 			client: $this->client,
 		);
+		if ($handler instanceof ExternalLinkHandler && $this->shortLinkOpening !== null)
+		{
+			$handler->setShortLinkRequestedAccessLevel($accessLevel);
+		}
 		if ($handler instanceof VibeofficeHtmlRenderableHandler && $this->shortLinkOpening === null)
 		{
 			$handler->setClassicLinkSource($this->externalLink);
+			$handler->setAddressedAttachment($this->resolveAttachedObject());
 		}
 		if ($handler instanceof OpeningNoticeCodeAware)
 		{
@@ -225,7 +242,22 @@ class UnifiedLinkRenderer
 			return new RenderResult($content, 200);
 		}
 
-		$this->applyEditTransition($handler, $renderAccessLevel);
+		if (
+			$handler instanceof FolderListHandler
+			&& $renderAccessLevel === UnifiedLinkAccessLevel::Read
+			&& $this->client === ClientContext::Web
+			&& $this->baseObject instanceof File
+			&& $this->attachedObject === null
+			&& $this->version === null
+			&& $this->shortLinkOpening === null
+			&& $this->publicDomainAccessContext === null
+			&& User::loadById((int)$this->currentUser?->getId())?->getExternalAuthId() === 'im_guest'
+			&& $this->getAccessLevel() !== UnifiedLinkAccessLevel::Denied
+			&& ($externalLink = $this->resolveExternalLink())?->isSpecificVersion() === false
+		)
+		{
+			$handler = new ExternalLinkHandler($this->baseObject, $externalLink);
+		}
 
 		$result = $this->runHandler($handler, $renderAccessLevel);
 
@@ -284,7 +316,7 @@ class UnifiedLinkRenderer
 	 * and does not move an employee off the internal factory route. Vibeoffice shared admission retains the
 	 * explicit source separately from that route.
 	 */
-	protected function resolveExternalLinkForHandler(): ?ExternalLink
+	public function resolveExternalLinkForHandler(): ?ExternalLink
 	{
 		if ($this->shouldUseInternalPortalFlow() && !$this->shouldRenderExternal())
 		{
@@ -414,6 +446,12 @@ class UnifiedLinkRenderer
 		$baseObject = $this->resolveBaseObject();
 		$fileAccessLevel = $this->getAccessLevel();
 
+		// The level of the file is lowered for a file in the trash can already, and so is the mode a route asks for.
+		if ($accessLevel === UnifiedLinkAccessLevel::Edit && $this->opensTrashedFile())
+		{
+			$accessLevel = UnifiedLinkAccessLevel::Read;
+		}
+
 		// The entry of a short opening has already chosen the mode, and the access only caps it. Editing above
 		// the right of the link is asked for only by the move of an employee, which his effective right caps.
 		if ($this->shortLinkOpening !== null && $accessLevel !== null)
@@ -496,58 +534,13 @@ class UnifiedLinkRenderer
 	}
 
 	/**
-	 * A handler able to take the move is told its address, or told there is none, from the mode of this render.
-	 */
-	protected function applyEditTransition(
-		HtmlRenderableHandler $handler,
-		UnifiedLinkAccessLevel $renderAccessLevel,
-	): void
-	{
-		if (!$handler instanceof EditTransitionAware)
-		{
-			return;
-		}
-
-		$handler->setEditTransitionUrl(
-			$handler instanceof AutomaticEditModeCapable && $handler->supportsAutomaticEditMode()
-				? $this->editTransitionUrl($renderAccessLevel)
-				: null,
-		);
-	}
-
-	/**
-	 * Offered by the right of the person and not by the access this opening started at, and a lock does not
-	 * take it away: the reopened page answers a refusal itself.
-	 */
-	private function editTransitionUrl(UnifiedLinkAccessLevel $renderAccessLevel): ?string
-	{
-		if ($renderAccessLevel === UnifiedLinkAccessLevel::Edit || !$this->mayEditWhatIsOpen())
-		{
-			return null;
-		}
-
-		// A short opening moves to editing on its own address: the mode is posted there, never put in it.
-		if ($this->shortLinkOpening !== null)
-		{
-			return $this->shortLinkOpening->getCanonicalUrl();
-		}
-
-		return Driver::getInstance()->getUrlManager()->getUnifiedEditLink(
-			$this->resolveBaseObject(),
-			[
-				'attachedId' => $this->resolveAttachedObject()?->getId(),
-				'versionId' => $this->resolveVersion()?->getId(),
-			],
-		);
-	}
-
-	/**
-	 * A historical revision is read-only whatever the person may do with the live file, and the chain is
-	 * walked again only for a marked opening: otherwise the access of the opening already is their own.
+	 * A historical revision is read-only whatever the person may do with the live file, and so is a file in the
+	 * trash can. The chain is walked again only for a marked opening: otherwise the access of the opening already
+	 * is their own.
 	 */
 	private function mayEditWhatIsOpen(): bool
 	{
-		if ($this->currentUser === null || $this->opensHistoricalRevision())
+		if ($this->currentUser === null || $this->opensHistoricalRevision() || $this->opensTrashedFile())
 		{
 			return false;
 		}

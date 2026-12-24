@@ -132,7 +132,9 @@ class OptionService
 		$connection->queryExecute(
 			$helper->getInsertIgnore(
 				$helper->quote(OptionTable::getTableName()),
+				// @phpstan-ignore argument.type (the PHPDoc of SqlHelper::getInsertIgnore() types the SQL parts as integer)
 				$fields->compile(),
+				// @phpstan-ignore argument.type (the PHPDoc of SqlHelper::getInsertIgnore() types the SQL parts as integer)
 				$values->compile(),
 			)
 		);

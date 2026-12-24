@@ -14,6 +14,9 @@ use Bitrix\Timeman\Integration;
 
 class CTimeMan
 {
+	/** @var array<int, list<int>> */
+	private static array $legacyReadSubordinates = [];
+
 	private static $SECTIONS_SETTINGS_CACHE = null;
 	private static $arWasElapedCache = [];
 	public static function CanUse($bAdminAction = false)
@@ -295,6 +298,12 @@ class CTimeMan
 		}
 	}
 
+	/** @return list<int>|null */
+	public static function getCachedLegacyReadSubordinateIds(int $userId): ?array
+	{
+		return self::$legacyReadSubordinates[$userId] ?? null;
+	}
+
 	public static function GetAccessSettings()
 	{
 		$r = COption::GetOptionString('timeman', 'SUBORDINATE_ACCESS', '');
@@ -392,6 +401,8 @@ class CTimeMan
 							true
 						);
 
+						self::$legacyReadSubordinates[(int)$USER->GetID()] = array_keys($realSubordinates);
+
 						foreach ($subordinates as $arRes)
 						{
 							if (!isset($subordinateList[intval($arAccessSettings['READ']['HEAD'])]))
@@ -475,6 +486,17 @@ class CTimeMan
 		}
 
 		return $access;
+	}
+
+	/**
+	 * @param array{READ: list<int|string>, WRITE: list<int|string>} $access
+	 */
+	public static function canEditUserSettings(int $userId, array $access): bool
+	{
+		return $userId > 0
+			&& (in_array('*', $access['READ'], true) || in_array($userId, $access['READ']))
+			&& (in_array('*', $access['WRITE'], true) || in_array($userId, $access['WRITE']))
+		;
 	}
 
 	public static function GetDirectAccess($USER_ID = false)

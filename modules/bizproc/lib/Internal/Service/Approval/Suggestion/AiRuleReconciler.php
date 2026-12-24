@@ -24,19 +24,36 @@ use Bitrix\Bizproc\Internal\Service\Approval\Suggestion\Dto\Candidate;
  * outcome or the other outcome takes more than {@see CandidateBuilder::MAX_OPPOSITE_SHARE} of what it
  * matches. A decision any condition of the rule has no answer for is left out of the check, as the engine
  * leaves such a task to the employee.
+ *
+ * A threshold on a field that identifies a record ({@see CandidateBuilder::isIdentifierField()}) drops the rule,
+ * and so does any threshold of a package of an older selection, which may hold thresholds the current
+ * selection no longer makes ({@see CandidatePackage::VERSION}).
  */
 class AiRuleReconciler
 {
 	public const MAX_RULES = 50;
 
+	private const THRESHOLD_OPERATORS = [
+		Condition::OPERATOR_LESS,
+		Condition::OPERATOR_LESS_OR_EQUAL,
+		Condition::OPERATOR_GREATER,
+		Condition::OPERATOR_GREATER_OR_EQUAL,
+	];
+
 	/**
 	 * @param array $rawRules the rules as the model wrote them ({@see RuleDraftService::readRawRules()})
 	 * @param Candidate[] $candidates the candidates in the order of their labels
 	 * @param string $signedType the signed document type the rules are limited to
+	 * @param bool $legacyPackage whether the candidates come from a package of an older selection
 	 * @return list<array{rule: array, basis: int}> rules in the format of save, from the largest basis down;
 	 *         basis is the number of distinct decisions in the bases of the candidates of the rule
 	 */
-	public function reconcile(array $rawRules, array $candidates, string $signedType): array
+	public function reconcile(
+		array $rawRules,
+		array $candidates,
+		string $signedType,
+		bool $legacyPackage = false,
+	): array
 	{
 		$candidates = array_values(array_filter(
 			$candidates,
@@ -51,7 +68,7 @@ class AiRuleReconciler
 		$reconciled = [];
 		foreach ($rawRules as $rawRule)
 		{
-			$read = is_array($rawRule) ? $this->readRule($rawRule, $candidates, $signedType) : null;
+			$read = is_array($rawRule) ? $this->readRule($rawRule, $candidates, $signedType, $legacyPackage) : null;
 			if ($read !== null)
 			{
 				$reconciled[] = $read;
@@ -76,7 +93,7 @@ class AiRuleReconciler
 	 * @param Candidate[] $candidates a list
 	 * @return array{rule: array, basis: int}|null
 	 */
-	private function readRule(array $rule, array $candidates, string $signedType): ?array
+	private function readRule(array $rule, array $candidates, string $signedType, bool $legacyPackage): ?array
 	{
 		$logic = $this->readLogic($rule['logic'] ?? null);
 		$outcome = strtoupper(trim($this->asString($rule['outcome'] ?? null)));
@@ -105,7 +122,10 @@ class AiRuleReconciler
 		$basis = [];
 		foreach (array_values($rawGroups) as $index => $rawGroup)
 		{
-			$group = is_array($rawGroup) ? $this->readGroup($rawGroup, $index + 1, $outcome, $candidates) : null;
+			$group = is_array($rawGroup)
+				? $this->readGroup($rawGroup, $index + 1, $outcome, $candidates, $legacyPackage)
+				: null
+			;
 			if ($group === null)
 			{
 				return null;
@@ -137,7 +157,13 @@ class AiRuleReconciler
 	 * @param Candidate[] $candidates a list
 	 * @return array{group: array, candidates: Candidate[], basis: int[]}|null
 	 */
-	private function readGroup(array $group, int $sort, string $outcome, array $candidates): ?array
+	private function readGroup(
+		array $group,
+		int $sort,
+		string $outcome,
+		array $candidates,
+		bool $legacyPackage,
+	): ?array
 	{
 		$logic = $this->readLogic($group['logic'] ?? null);
 		$rawConditions = is_array($group['conditions'] ?? null) ? $group['conditions'] : [];
@@ -152,7 +178,10 @@ class AiRuleReconciler
 		$basis = [];
 		foreach ($rawConditions as $rawCondition)
 		{
-			$candidate = is_array($rawCondition) ? $this->candidateOf($rawCondition, $outcome, $candidates) : null;
+			$candidate = is_array($rawCondition)
+				? $this->candidateOf($rawCondition, $outcome, $candidates, $legacyPackage)
+				: null
+			;
 			if ($candidate === null)
 			{
 				return null;
@@ -265,11 +294,17 @@ class AiRuleReconciler
 	}
 
 	/**
-	 * The candidate a condition of the model is the label of, when it is written exactly as that candidate.
+	 * The candidate a condition of the model is the label of, when it is written exactly as that candidate and
+	 * is not a threshold the selection does not make: on an identifier, or of a package of an older selection.
 	 *
 	 * @param Candidate[] $candidates a list
 	 */
-	private function candidateOf(array $condition, string $outcome, array $candidates): ?Candidate
+	private function candidateOf(
+		array $condition,
+		string $outcome,
+		array $candidates,
+		bool $legacyPackage,
+	): ?Candidate
 	{
 		$kind = strtoupper(trim($this->asString($condition['kind'] ?? null)));
 		if ($kind === '' && !isset($condition['question']))
@@ -292,14 +327,37 @@ class AiRuleReconciler
 		if (
 			$candidate === null
 			|| $candidate->outcome !== $outcome
-			|| trim($this->asString($condition['field'] ?? null)) !== $candidate->field
+			|| !$this->isFieldOf($this->asString($condition['field'] ?? null), $candidate)
 			|| strtolower(trim($this->asString($condition['operator'] ?? null))) !== $candidate->operator
 		)
 		{
 			return null;
 		}
 
+		if (
+			in_array($candidate->operator, self::THRESHOLD_OPERATORS, true)
+			&& ($legacyPackage || CandidateBuilder::isIdentifierField($candidate->field))
+		)
+		{
+			return null;
+		}
+
 		return $candidate;
+	}
+
+	/**
+	 * Whether the model wrote the field of the candidate: its id alone, or the id with the name of the field in
+	 * brackets after it, which a model copying the list of candidates ({@see RuleDraftService::draftFromCandidates()})
+	 * may write although the prompt asks for the id only.
+	 */
+	private function isFieldOf(string $field, Candidate $candidate): bool
+	{
+		$field = trim($field);
+
+		return
+			$field === $candidate->field
+			|| preg_match('/^' . preg_quote($candidate->field, '/') . '\s*\(.*\)$/su', $field) === 1
+		;
 	}
 
 	private function readLogic(mixed $logic): ?string

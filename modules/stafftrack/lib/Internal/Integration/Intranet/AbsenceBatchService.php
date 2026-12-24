@@ -20,7 +20,10 @@ use Bitrix\Main\Type\DateTime;
  * day of the portal: an absence is kept in dates of the portal and has no zone of its own.
  *
  * A portal without an absence schedule answers that nobody is absent; only a schedule that failed to answer
- * leaves employees untrusted. The absences switched off among the tools of the portal are no schedule either.
+ * leaves employees untrusted, and so does a portal that failed to say whether it keeps one. The absences switched
+ * off among the tools of the portal are no schedule either.
+ *
+ * @phpstan-type AbsenceKind 'vacation'|'sick_leave'|'time_off'
  */
 class AbsenceBatchService
 {
@@ -68,13 +71,13 @@ class AbsenceBatchService
 			return [];
 		}
 
-		if (!$this->hasAbsenceSchedule())
-		{
-			return array_fill_keys($userIds, self::NO_BADGE);
-		}
-
 		try
 		{
+			if (!$this->hasAbsenceSchedule())
+			{
+				return array_fill_keys($userIds, self::NO_BADGE);
+			}
+
 			[$dateFrom, $dateTo] = self::getBoundsOfTheDay($localDate);
 			$day = new Date($localDate, self::DATE_FORMAT);
 			$blockingAbsences = self::withoutTimeZones(
@@ -167,6 +170,7 @@ class AbsenceBatchService
 	 */
 	protected function isTeamDayReadAvailable(): bool
 	{
+		// @phpstan-ignore function.alreadyNarrowedType (the intranet of the portal may predate the method)
 		return method_exists(AbsenceProvider::class, 'getUsersAbsencesByDay');
 	}
 
@@ -185,7 +189,7 @@ class AbsenceBatchService
 	}
 
 	/**
-	 * @return array<string, string>|null the badge of every type the portal counts as an absence, the types
+	 * @return array<string, AbsenceKind>|null the badge of every type the portal counts as an absence, the types
 	 *     without one left out; null when the types could not be read
 	 */
 	private function readKindByActiveType(): ?array
@@ -221,8 +225,8 @@ class AbsenceBatchService
 	 * of a team, and one by one where it is older.
 	 *
 	 * @param int[] $userIds
-	 * @param array<string, string> $kindByType
-	 * @return array<int, array{trusted: bool, absence: ?array{kind: string, dateTo: string}}>
+	 * @param array<string, AbsenceKind> $kindByType
+	 * @return array<int, array{trusted: bool, absence: ?array{kind: AbsenceKind, dateTo: string}}>
 	 */
 	private function readKindsOfTheDay(array $userIds, Date $day, array $kindByType): array
 	{
@@ -262,8 +266,8 @@ class AbsenceBatchService
 	}
 
 	/**
-	 * @param array<string, string> $kindByType
-	 * @return array{trusted: bool, absence: ?array{kind: string, dateTo: string}}
+	 * @param array<string, AbsenceKind> $kindByType
+	 * @return array{trusted: bool, absence: ?array{kind: AbsenceKind, dateTo: string}}
 	 */
 	private function readKindOfTheDay(int $userId, Date $day, array $kindByType): array
 	{
@@ -281,8 +285,8 @@ class AbsenceBatchService
 
 	/**
 	 * @param EntityCollection $absences the absences of the day, those taking up the most of it first
-	 * @param array<string, string> $kindByType
-	 * @return array{trusted: true, absence: ?array{kind: string, dateTo: string}}
+	 * @param array<string, AbsenceKind> $kindByType
+	 * @return array{trusted: true, absence: ?array{kind: AbsenceKind, dateTo: string}}
 	 */
 	private static function getKindOf(EntityCollection $absences, array $kindByType): array
 	{

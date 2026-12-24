@@ -114,7 +114,7 @@ enum StructureAction: string
 				actionId: StructureActionDictionary::ACTION_TEAM_DELETE,
 				permissionId: PermissionDictionary::HUMAN_RESOURCES_TEAM_DELETE,
 			),
-			self::AddMemberAction => new AccessInfo(
+			self::AddMemberAction, self::InviteUserAction => new AccessInfo(
 				actionId: StructureActionDictionary::ACTION_TEAM_MEMBER_ADD,
 				permissionId: PermissionDictionary::HUMAN_RESOURCES_TEAM_MEMBER_ADD,
 			),

@@ -9,12 +9,14 @@ use Bitrix\Bizproc\Api\Request\TaskService\GetUserTaskRequest;
 use Bitrix\Bizproc\Api\Service\TaskAccessService;
 use Bitrix\Bizproc\Api\Service\TaskService;
 use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
+use Bitrix\Bizproc\Internal\Repository\Approval\RunRepository;
 use Bitrix\Bizproc\Internal\Repository\Approval\TaskStateRepository;
 use Bitrix\Bizproc\Internal\Service\Approval\Ai\CallBudget;
 use Bitrix\Bizproc\Internal\Service\Approval\Dto\AiScope;
 use Bitrix\Bizproc\Internal\Service\Approval\Dto\Context;
 use Bitrix\Bizproc\Internal\Service\Approval\Dto\Outcome;
 use Bitrix\Bizproc\Internal\Service\Approval\Dto\Resolution;
+use Bitrix\Bizproc\Internal\Service\Approval\Dto\RuleSet;
 use Bitrix\Bizproc\Internal\Service\Approval\Dto\TaskState;
 use Bitrix\Bizproc\Internal\Service\Approval\Messenger\Entity\ApprovalResumeMessage;
 use Bitrix\Bizproc\Internal\Service\Approval\Messenger\Entity\ApprovalTaskMessage;
@@ -81,6 +83,14 @@ class StageRunner
 	private array $documentReaders = [];
 
 	/**
+	 * The performer whose outcome of the review the stage has already written: a failure after that write
+	 * (the message about a taken decision) must not turn it into LEFT.
+	 */
+	private ?int $settledUserId = null;
+
+	private ?HandedSetAccess $rulesOfAnyHead = null;
+
+	/**
 	 * The chain of sets is built by the same availability service the stage asks itself: both read the
 	 * personal switch of every performer of the task, and two services would read the slice of the
 	 * switches twice for one stage.
@@ -91,6 +101,7 @@ class StageRunner
 		private readonly RuleEngine $engine = new RuleEngine(),
 		private readonly TaskStateRepository $states = new TaskStateRepository(),
 		private readonly AutoApprovalNotification $notifications = new AutoApprovalNotification(),
+		private readonly RunRepository $runs = new RunRepository(),
 	)
 	{
 		$this->chainProvider = $chainProvider ?? new RuleChainProvider(availability: $this->availability);
@@ -380,10 +391,15 @@ class StageRunner
 	 */
 	private function watch(ApprovalWatchdogMessage $message): void
 	{
+		// the message does not carry the process, and the row may go away with the retreat
+		$workflowId = $this->states->getByTask($message->taskId)?->workflowId ?? '';
+
 		if (!$this->states->retreatFrom($message->taskId, $message->userId, $message->hash))
 		{
 			return;
 		}
+
+		$this->settle($message->taskId, $workflowId, $message->userId, RunRepository::LEFT);
 
 		$state = $this->states->getByTask($message->taskId);
 		if ($state === null)
@@ -415,6 +431,7 @@ class StageRunner
 			// the run is over and nothing will bring it back: the message that carried it is spent, the
 			// answer it waited for is claimed, and a row nobody waits for would stay in the table for good
 			$this->drop($taskId, $state);
+			$this->leave($taskId, $workflowId, $performers);
 
 			return;
 		}
@@ -426,7 +443,10 @@ class StageRunner
 			// reads instead of a chain of sets read for each of them. A run that already has a row keeps
 			// its performers as they are - the row hands the run from one to the next, and a performer
 			// dropped out of the middle would leave it standing where nobody is going to move it
-			$performers = $this->chainProvider->usersWithChain($performers);
+			$selected = $this->chainProvider->usersWithChain($performers);
+			$this->leave($taskId, $workflowId, array_diff($performers, $selected));
+
+			$performers = array_values($selected);
 			if (!$performers)
 			{
 				return;
@@ -450,6 +470,7 @@ class StageRunner
 			// the process is gone or its document cannot be read: nothing is left to decide by, and the
 			// row of a run that will not come back is dropped for the same reason as above
 			$this->drop($taskId, $state);
+			$this->leave($taskId, $workflowId, $performers);
 
 			return;
 		}
@@ -470,6 +491,7 @@ class StageRunner
 					// the document went away in the middle of the stage: nothing is left to decide by for
 					// the performers after this point either
 					$this->drop($taskId, $state);
+					$this->leave($taskId, $workflowId, array_slice($performers, $position));
 
 					return;
 				}
@@ -477,6 +499,7 @@ class StageRunner
 
 			// one employee at a time: a set of rules that breaks belongs to its owner and must not take
 			// the decision of the other performers of the same task with it
+			$this->settledUserId = null;
 			try
 			{
 				$context = new Context($document['type'], $userId, $taskId, $state, $budget);
@@ -506,6 +529,11 @@ class StageRunner
 					$workflowId,
 					$error,
 				);
+
+				if ($this->settledUserId !== $userId)
+				{
+					$this->settle($taskId, $workflowId, $userId, RunRepository::LEFT);
+				}
 			}
 
 			// the analysis is over for this performer, whatever came of it: the row hands the run to the
@@ -555,18 +583,26 @@ class StageRunner
 	{
 		if (!$this->availability->isEnabledForUser($userId))
 		{
-			return Resolution::none();
+			return $this->left($taskId, $workflowId, $userId);
 		}
 
 		$chain = $this->chainProvider->getChain($userId);
 		if (!$chain)
 		{
-			return Resolution::none();
+			return $this->left($taskId, $workflowId, $userId);
 		}
 
 		if (!$this->isWaitingFor($taskId, $userId))
 		{
-			return Resolution::none();
+			return $this->left($taskId, $workflowId, $userId);
+		}
+
+		// a chain without a rule for the type has nothing to say about the task at all: that is not
+		// "no rule matched", which the list of processes tells the employee about. The right of a head to
+		// the type stays with the engine, which asks it of its own access service
+		if (!(new RuleChainCoverage($chain, $this->rulesOfAnyHead()))->covers($context->documentType))
+		{
+			return $this->left($taskId, $workflowId, $userId);
 		}
 
 		$resolution = $this->engine->resolve($chain, $document, $context);
@@ -576,7 +612,25 @@ class StageRunner
 			$this->reportHalt($taskId, $workflowId, $userId, $resolution->outcome, $resolution->failure);
 		}
 
-		if ($resolution->pending === null && $resolution->outcome !== null && !$resolution->outcome->isManual())
+		if ($resolution->pending !== null)
+		{
+			// the task goes on waiting for the automation until the answer brings the run back
+			return $resolution;
+		}
+
+		if ($resolution->failure !== null)
+		{
+			$this->settle($taskId, $workflowId, $userId, RunRepository::LEFT);
+		}
+		elseif ($resolution->outcome === null)
+		{
+			$this->settle($taskId, $workflowId, $userId, RunRepository::NO_MATCH);
+		}
+		elseif ($resolution->outcome->isManual())
+		{
+			$this->settle($taskId, $workflowId, $userId, RunRepository::MANUAL);
+		}
+		else
 		{
 			$this->decide($taskId, $workflowId, $userId, $resolution->outcome);
 		}
@@ -597,8 +651,13 @@ class StageRunner
 	{
 		if (!$this->apply($taskId, $workflowId, $userId, $outcome))
 		{
+			$this->settle($taskId, $workflowId, $userId, RunRepository::LEFT);
+
 			return;
 		}
+
+		// the mark of the decision is kept by the table of automatic decisions
+		$this->forgetRun($taskId, $userId);
 
 		if ($this->availability->isNotifyEnabled($userId))
 		{
@@ -634,7 +693,10 @@ class StageRunner
 		$question = $resolution->pending;
 		if ($question === null || $question->hash === '')
 		{
-			// a question with no job of the queue behind it is nothing to wait for
+			// a question with no job of the queue behind it is nothing to wait for, and nothing will bring
+			// the run back to the performer
+			$this->settle($taskId, $workflowId, $context->userId, RunRepository::LEFT);
+
 			return;
 		}
 
@@ -670,6 +732,118 @@ class StageRunner
 		{
 			$this->states->close($taskId);
 		}
+	}
+
+	/**
+	 * The access of the coverage check: it asks the types of the rules alone, a set handed by a head is
+	 * taken by the types of its rules, and the engine answers for the right of the head.
+	 */
+	private function rulesOfAnyHead(): HandedSetAccess
+	{
+		return $this->rulesOfAnyHead ??= new class extends HandedSetAccess {
+			public function allowsDocumentType(RuleSet $set, DocumentComplexType $documentType): bool
+			{
+				return true;
+			}
+		};
+	}
+
+	/**
+	 * The review is over for the performer without an outcome the list of processes tells about.
+	 */
+	private function left(int $taskId, string $workflowId, int $userId): Resolution
+	{
+		$this->settle($taskId, $workflowId, $userId, RunRepository::LEFT);
+
+		return Resolution::none();
+	}
+
+	/**
+	 * The review is over for many performers at once: their number is bounded by nothing, so the outcome is
+	 * written by portions instead of a query per performer. A failure costs the outcome alone and is logged.
+	 *
+	 * @param int[] $userIds
+	 */
+	private function leave(int $taskId, string $workflowId, array $userIds): void
+	{
+		if (!$userIds)
+		{
+			return;
+		}
+
+		try
+		{
+			$this->runs->settleAll($taskId, $workflowId, $userIds, RunRepository::LEFT);
+		}
+		catch (\Throwable $error)
+		{
+			$this->warnAboutRun(
+				$taskId,
+				$workflowId,
+				(int)reset($userIds),
+				RunRepository::LEFT,
+				$error,
+				count($userIds),
+			);
+		}
+	}
+
+	/**
+	 * The outcome of the review for the list of processes. It never stops the stage: a failure costs the
+	 * outcome alone and is logged.
+	 */
+	private function settle(int $taskId, string $workflowId, int $userId, string $status): void
+	{
+		$this->settledUserId = $userId;
+
+		try
+		{
+			$this->runs->settle($taskId, $workflowId, $userId, $status);
+		}
+		catch (\Throwable $error)
+		{
+			$this->warnAboutRun($taskId, $workflowId, $userId, $status, $error);
+		}
+	}
+
+	private function forgetRun(int $taskId, int $userId): void
+	{
+		$this->settledUserId = $userId;
+
+		try
+		{
+			$this->runs->forget($taskId, $userId);
+		}
+		catch (\Throwable $error)
+		{
+			$this->warnAboutRun($taskId, '', $userId, 'FORGET', $error);
+		}
+	}
+
+	/**
+	 * @param int $userCount the performers the write was for: the first of them is named by $userId
+	 */
+	private function warnAboutRun(
+		int $taskId,
+		string $workflowId,
+		int $userId,
+		string $status,
+		\Throwable $error,
+		int $userCount = 1,
+	): void
+	{
+		$this->getLogger()?->warning(
+			'Bizproc: the outcome of the review of an approval task was not written: {message}',
+			[
+				'taskId' => $taskId,
+				'workflowId' => $workflowId,
+				'userId' => $userId,
+				'userCount' => $userCount,
+				'status' => $status,
+				'message' => $error->getMessage(),
+				'errorClass' => get_class($error),
+			],
+		);
 	}
 
 	/**

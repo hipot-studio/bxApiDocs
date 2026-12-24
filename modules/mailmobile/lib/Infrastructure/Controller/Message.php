@@ -2,7 +2,6 @@
 
 namespace Bitrix\MailMobile\Infrastructure\Controller;
 
-use Bitrix\Bitrix24;
 use Bitrix\Mail\Helper;
 use Bitrix\Bitrix24\MailCounter;
 use Bitrix\Mail\Helper\Dto\MailMessage;
@@ -23,21 +22,32 @@ use Bitrix\Mail\Integration\AI\SubjectGenerator;
 use Bitrix\Mail\Internals\MailMessageAttachmentTable;
 use Bitrix\Mail\Internals\MailboxDirectoryTable;
 use Bitrix\Mail\MailboxTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactShareCopy;
+use Bitrix\Mail\Public\Service\AddressBook\ContactTouchService;
 use Bitrix\Mail\Public\Service\Draft\Dto\DraftOwnedAttachment;
+use Bitrix\Mail\Public\Service\Draft\DraftSchedulingSnapshotService;
 use Bitrix\Mail\Public\Service\Draft\Dto\DraftSendClaim;
 use Bitrix\Mail\Public\Service\Draft\DraftSendService;
 use Bitrix\Mail\Public\Service\Message\Conversation\ConversationFilter;
+use Bitrix\Mail\Public\Service\Message\Conversation\ConversationItemsService;
 use Bitrix\Mail\Public\Service\Message\Conversation\ConversationListService;
+use Bitrix\Mail\Public\Service\Message\Conversation\Dto\ConversationItemsRequest;
 use Bitrix\Mail\Public\Service\Message\Conversation\Dto\ConversationListRequest;
-use Bitrix\Mail\Public\Service\LargeAttachment\GuideState as LargeAttachmentGuideState;
+use Bitrix\Mail\Public\Service\Mailbox\Avatar\MailboxAvatarService;
+use Bitrix\Mail\Public\Service\Message\Avatar\MessageAvatarEnricher;
 use Bitrix\Mail\Public\Service\Message\BodyDarkThemeService;
-use Bitrix\Mail\Public\Service\RecipientLimitService;
+use Bitrix\Mail\Public\Service\Message\FavoriteFolderScopeService;
+use Bitrix\Mail\Service\ScheduledMessage\ScheduledMessageService;
+use Bitrix\Mail\Service\UndoSend\UndoSendService;
 use Bitrix\Mail\MailMessageTable;
 use Bitrix\MailMobile\FileUploader\MailUploaderController;
 use Bitrix\MailMobile\Internal\Integration\Disk\AttachmentPlacement;
 use Bitrix\MailMobile\Internal\Integration\Disk\AttachmentPlacementFactory;
 use Bitrix\MailMobile\Internal\Integration\Mail\AttachmentLimit;
+use Bitrix\MailMobile\Internal\Integration\Mail\ComposeCapabilities;
 use Bitrix\MailMobile\Internal\Integration\Mail\Label\LabelCatalog;
+use Bitrix\MailMobile\Internal\Integration\Mail\Label\LabelCapabilities;
+use Bitrix\MailMobile\Internal\Integration\Mail\Label\MessageLabels;
 use Bitrix\MailMobile\Internal\Integration\Mail\LargeAttachment\ScenarioAvailability;
 use Bitrix\MailMobile\Internal\Integration\Mail\LargeAttachment\SendPreparation;
 use Bitrix\MailMobile\Internal\Integration\Mail\MigrationNoticeProvider;
@@ -47,13 +57,10 @@ use Bitrix\MailMobile\Internal\Services\FavoriteMessageReadService;
 use Bitrix\MailMobile\Internal\Services\LabelListMode;
 use Bitrix\MailMobile\Internal\Services\MessageLoader;
 use Bitrix\MailMobile\Internal\Services\MessageListContext;
-use Bitrix\MailMobile\Public\Features\DeviceContactsFeature;
 use Bitrix\MailMobile\Public\Features\FavoritesFeature;
-use Bitrix\MailMobile\Public\Features\LargeAttachmentFeature;
-use Bitrix\MailMobile\Public\Features\MailTemplatesFeature;
-use Bitrix\MailMobile\Public\Features\SignaturesFeature;
 use Bitrix\MailMobile\Public\Features\UserLabelsFeature;
-use Bitrix\MailMobile\Public\Service\MailSenderService;
+use Bitrix\MailMobile\Public\Service\ComposeBootstrapService;
+use Bitrix\MailMobile\Public\Service\ComposeContactsService;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\Config\Feature as CoreFeature;
@@ -77,7 +84,6 @@ use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Main\Web\Json;
-use Bitrix\Mobile\Config\Feature as MobileFeature;
 use Bitrix\UI\FileUploader\Uploader;
 use CFile;
 use COption;
@@ -95,6 +101,7 @@ class Message extends Controller
 	private const CONVERSATION_PAGE_LIMIT = 50;
 	private const CONVERSATION_INVALID_FILTER_ERROR = 'INVALID_FILTER';
 	private const CONVERSATION_MAILBOX_UNAVAILABLE_ERROR = 'MAILBOX_UNAVAILABLE';
+	private const CONVERSATION_ITEMS_UNAVAILABLE_ERROR = 'CONVERSATION_ITEMS_UNAVAILABLE';
 	private const CONVERSATION_COMPATIBLE_UNSUPPORTED_FILTERS = ['SENDER', 'RECIPIENT'];
 	private const PROJECTION_NOT_READY_ERROR = 'PROJECTION_NOT_READY';
 
@@ -105,45 +112,7 @@ class Message extends Controller
 
 	private function getRecipientLimits(): array
 	{
-		if (class_exists(RecipientLimitService::class))
-		{
-			return RecipientLimitService::getRecipientLimits();
-		}
-
-		return $this->getCompatibleRecipientLimits();
-	}
-
-	/**
-	 * Keeps mobile mail compatible with a mail module released before RecipientLimitService.
-	 *
-	 * @return array{total: int, perField: int}
-	 */
-	private function getCompatibleRecipientLimits(): array
-	{
-		$perFieldLimit = -1;
-
-		if (
-			Loader::includeModule('bitrix24')
-			&& (!Bitrix24\Feature::isFeatureEnabled('mail_mailbox_sync') || \CBitrix24::IsDemoLicense())
-		)
-		{
-			$perFieldLimit = 1;
-		}
-
-		return [
-			'total' => 10,
-			'perField' => $perFieldLimit,
-		];
-	}
-
-	/**
-	 * The device address book stays hidden until the portal turns the feature flag on.
-	 */
-	private function isDeviceContactsAvailable(): bool
-	{
-		return Loader::includeModule('mobile')
-			&& class_exists(MobileFeature::class)
-			&& MobileFeature::isEnabled(DeviceContactsFeature::class);
+		return $this->createComposeContactsService()->getRecipientLimits();
 	}
 
 	/**
@@ -151,11 +120,7 @@ class Message extends Controller
 	 */
 	private function isSignaturesAvailable(): bool
 	{
-		return Loader::includeModule('mobile')
-			&& class_exists(MobileFeature::class)
-			&& MobileFeature::isEnabled(SignaturesFeature::class)
-			&& method_exists(Helper\Config\Feature::class, 'isMobileSignaturesAvailable')
-			&& Helper\Config\Feature::isMobileSignaturesAvailable();
+		return $this->createComposeContactsService()->isSignaturesAvailable();
 	}
 
 	/**
@@ -163,66 +128,12 @@ class Message extends Controller
 	 */
 	protected function isMailTemplatesEnabled(): bool
 	{
-		return CoreFeature::isEnabled(MailTemplatesFeature::class);
+		return $this->createComposeContactsService()->isMailTemplatesEnabled();
 	}
 
-	/**
-	 * Whether the large attachment scenario is rolled out for mobile mail.
-	 */
 	private function isLargeAttachmentEnabled(): bool
 	{
-		return Loader::includeModule('mobile')
-			&& class_exists(MobileFeature::class)
-			&& MobileFeature::isEnabled(LargeAttachmentFeature::class)
-		;
-	}
-
-	/**
-	 * Everything the compose form needs to know about the large attachment scenario. Every meaning here
-	 * belongs to the mail module: the threshold, the tariff and the one-time guides. Mobile mail adds only
-	 * its own rollout flag and passes the rest on unchanged, so the two platforms cannot drift apart.
-	 *
-	 * A mail module released before the scenario reports it as switched off instead of failing the preload.
-	 *
-	 * @return array{
-	 *     largeAttachmentEnabled: bool,
-	 *     largeAttachmentTariffAvailable: bool,
-	 *     largeAttachmentMaxSize: int,
-	 *     largeAttachmentShowAha: bool,
-	 *     largeAttachmentAhaOptionName: string,
-	 *     largeAttachmentShowStorageNotice: bool,
-	 *     largeAttachmentStorageNoticeOptionName: string,
-	 *     largeAttachmentPostSendPromptSuppressed: bool,
-	 *     largeAttachmentPostSendPromptOptionName: string
-	 * }
-	 */
-	private function getLargeAttachmentInfo(): array
-	{
-		$enabled = $this->isLargeAttachmentAvailable();
-		$tariffAvailable = $enabled && $this->isLargeAttachmentTariffAvailable();
-		$guideAvailable = class_exists(LargeAttachmentGuideState::class)
-			&& method_exists(LargeAttachmentGuideState::class, 'getAhaOptionName')
-		;
-
-		return [
-			'largeAttachmentEnabled' => $enabled,
-			'largeAttachmentTariffAvailable' => $tariffAvailable,
-			'largeAttachmentMaxSize' => $this->getMaxAttachedFilesSize(),
-			'largeAttachmentShowAha' => $tariffAvailable
-				&& $guideAvailable
-				&& !LargeAttachmentGuideState::wasAhaShown(),
-			'largeAttachmentAhaOptionName' => $guideAvailable
-				? LargeAttachmentGuideState::getAhaOptionName()
-				: '',
-			'largeAttachmentShowStorageNotice' => $tariffAvailable
-				&& !$this->wasLargeAttachmentStorageNoticeShown(),
-			'largeAttachmentStorageNoticeOptionName' => LargeAttachmentFeature::USER_OPTION_STORAGE_NOTICE_NAME,
-			'largeAttachmentPostSendPromptSuppressed' => $guideAvailable
-				&& LargeAttachmentGuideState::wasPostSendPromptSuppressed(),
-			'largeAttachmentPostSendPromptOptionName' => $guideAvailable
-				? LargeAttachmentGuideState::getPostSendPromptOptionName()
-				: '',
-		];
+		return $this->createComposeContactsService()->isLargeAttachmentEnabled();
 	}
 
 	/**
@@ -279,24 +190,6 @@ class Message extends Controller
 		return AttachmentLimit::getMaxTotalSize();
 	}
 
-	/**
-	 * The explanation about the space the Disk spends is a guide of mobile mail alone, but it is kept next to
-	 * the guides the mail module owns, so that the two platforms do not explain the same thing twice.
-	 */
-	private function wasLargeAttachmentStorageNoticeShown(): bool
-	{
-		if (!class_exists(LargeAttachmentGuideState::class))
-		{
-			return false;
-		}
-
-		return \CUserOptions::GetOption(
-			LargeAttachmentGuideState::getUserOptionCategory(),
-			LargeAttachmentFeature::USER_OPTION_STORAGE_NOTICE_NAME,
-			null,
-		) === 'Y';
-	}
-
 	protected function getDefaultPreFilters(): array
 	{
 		return
@@ -327,6 +220,11 @@ class Message extends Controller
 		return [
 			'sendMessage' => $post,
 			'generateSubject' => $post,
+			'cancelUndoSend' => $post,
+			'getComposeBootstrap' => $post,
+			'prepareScheduledSnapshot' => $post,
+			'scheduleDraft' => $post,
+			'updateScheduledDraft' => $post,
 		];
 	}
 
@@ -365,6 +263,9 @@ class Message extends Controller
 	 * @param string|null $cursor opaque cursor of the next conversation page
 	 * @param array $sort sorting of the list: `field` and `direction`
 	 * @param bool $supportsGroupedRows whether this client can draw conversation rows
+	 * @param int|null $labelId label of the label virtual folder
+	 * @param string|null $labelScope `all` opens the label over every mailbox of the reader, otherwise
+	 *     over the requested one
 	 * @return array
 	 * @throws Main\LoaderException
 	 * @throws Main\ArgumentException
@@ -382,16 +283,22 @@ class Message extends Controller
 		array $sort = [],
 		bool $supportsGroupedRows = true,
 		?int $labelId = null,
+		?string $labelScope = null,
 	): array
 	{
+		$labelScope = LabelListMode::normalizeScope($labelScope);
 		$favoritesAvailable = $this->isFavoritesAvailable();
 		$labelsAvailable = $this->isLabelsAvailable();
+		$labelCapabilities = $this->getLabelCapabilities($labelsAvailable);
 		if (!$this->includeRequiredModules())
 		{
 			return [
 				'mailboxIsNotAvailable' => true,
 				'favoritesAvailable' => $favoritesAvailable,
 				'labelsAvailable' => $labelsAvailable,
+				'scheduledMessagesAvailable' => $this->isScheduledMessagesAvailable(),
+				'scheduledComposeAvailable' => $this->isScheduledComposeAvailable(),
+				'labelCapabilities' => $labelCapabilities,
 			];
 		}
 
@@ -418,6 +325,9 @@ class Message extends Controller
 				...$context,
 				'favoritesAvailable' => $favoritesAvailable,
 				'labelsAvailable' => $labelsAvailable,
+				'scheduledMessagesAvailable' => $this->isScheduledMessagesAvailable(),
+				'scheduledComposeAvailable' => $this->isScheduledComposeAvailable(),
+				'labelCapabilities' => $labelCapabilities,
 				'messageDeleteAvailable' => $messageDeleteAvailable,
 			];
 		}
@@ -430,12 +340,25 @@ class Message extends Controller
 		$userId = $context->userId;
 		$favoritesEnabled = $context->favoritesEnabled;
 		$providerRestriction = $context->providerRestriction;
+		$mailboxOwnerId = $mailboxHelper->getMailbox()['USER_ID'] ?? null;
+		$this->scheduleContactShareCopyOnOpen(
+			$userId,
+			$mailboxId,
+			$mailboxOwnerId !== null ? (int)$mailboxOwnerId : null,
+		);
 		$mailboxIdsForFilter = [$mailboxId];
 		$isFavoritesMode = $favoritesEnabled && $virtualFolderKey === self::VIRTUAL_FOLDER_FAVORITES;
 		// Favorites win: two virtual keys at once are impossible, so the label is asked about second.
 		$currentLabel = $isFavoritesMode
 			? null
-			: $this->resolveCurrentLabel($userId, $mailboxId, $virtualFolderKey, $labelId, $labelsAvailable)
+			: $this->resolveCurrentLabel(
+				$userId,
+				$mailboxId,
+				$virtualFolderKey,
+				$labelId,
+				$labelsAvailable,
+				$labelScope,
+			)
 		;
 		$isLabelMode = $currentLabel !== null;
 		$presetFields = null;
@@ -459,11 +382,17 @@ class Message extends Controller
 			fn (): array => $context->accessibleMailboxIds,
 			fn (): array => $context->excludedDirectoryHashes,
 			fn (): array => $context->outcomeDirectoryHashes,
+			fn (): array => $context->allMailDirectoryHashes,
 		);
 		$mailboxIdsForFilter = $favoritesFilterState['mailboxIds'];
 		$filterParams = $favoritesFilterState['filterParams'];
 		$filter = $favoritesFilterState['filter'];
 
+		if ($isLabelMode && $labelScope === LabelListMode::SCOPE_ALL)
+		{
+			// As the web list in the all mail mode: the label filter alone, over every mailbox of the reader.
+			$mailboxIdsForFilter = $this->getUserMailboxIdsForFilter($userId);
+		}
 		if (!$isFavoritesMode && !$isLabelMode)
 		{
 			$mailboxIdsForFilter = $this->applyVirtualFolderFilter(
@@ -540,15 +469,45 @@ class Message extends Controller
 			$currentDir->isOutcome(),
 		);
 
-		$legacyEnvelope = [
-			'items' => $isGrouped
-				? []
-				: $this->loadMessageListForAction(
+		$legacyItems = $isGrouped
+			? []
+			: $this->loadMessageListForAction(
 					$filter,
 					$navigation,
 					$hideReadStatuses,
 					$favoritesAvailable,
+				)
+		;
+		if ($labelCapabilities['messageLabels'])
+		{
+			$legacyItems = MessageLoader::addLabels($legacyItems, $userId);
+			if ($isGrouped && is_array($conversationPage['items'] ?? null))
+			{
+				$conversationPage['items'] = (new MessageLabels())->enrichConversationRows(
+					$conversationPage['items'],
+					$userId,
+					$mailboxId,
+				);
+			}
+		}
+
+		$legacyItems = $this->applyMessageAvatars(
+			static fn (MessageAvatarEnricher $avatars): array => $avatars->enrichMessages($legacyItems, $userId),
+			$legacyItems,
+		);
+		if ($isGrouped && is_array($conversationPage['items'] ?? null))
+		{
+			$conversationPage['items'] = $this->applyMessageAvatars(
+				static fn (MessageAvatarEnricher $avatars): array => $avatars->enrichConversationRows(
+					$conversationPage['items'],
+					$userId,
 				),
+				$conversationPage['items'],
+			);
+		}
+
+		$legacyEnvelope = [
+			'items' => $legacyItems,
 			'dirs' => $mailboxDirsHelper->buildDirectoryTreeForContextMenu($mailboxId, $mailboxHelper),
 			'currentMailboxId' => $mailboxId,
 			'currentFolderPath' => $currentFolderPathForResponse,
@@ -559,11 +518,48 @@ class Message extends Controller
 			'messageCounterInAllMailboxes' => $context->unseenCounter,
 			'favoritesAvailable' => $favoritesAvailable,
 			'labelsAvailable' => $labelsAvailable,
+			'scheduledMessagesAvailable' => $this->isScheduledMessagesAvailable(),
+			'scheduledComposeAvailable' => $this->isScheduledComposeAvailable(),
+			'labelCapabilities' => $labelCapabilities,
 			'currentLabel' => $currentLabel,
+			'currentLabelScope' => $isLabelMode ? $labelScope : null,
 			'messageDeleteAvailable' => $messageDeleteAvailable,
 		];
 
 		return $this->applyConversationListPage($legacyEnvelope, $conversationPage, $hadPreviousMailbox);
+	}
+
+	/**
+	 * Opening a shared mailbox copies the contacts of its owner to a user who has no copy yet. Which openings
+	 * queue the copy is decided by the mail module; an older one without the copy is not asked at all.
+	 * The copy is a side effect: its failure is logged and the list of letters is returned as usual.
+	 * The owner of the loaded mailbox spares the mail module a query when the owner opens his own mailbox.
+	 */
+	protected function scheduleContactShareCopyOnOpen(int $userId, int $mailboxId, ?int $ownerId = null): void
+	{
+		if (!$this->isContactShareCopyAvailable())
+		{
+			return;
+		}
+
+		try
+		{
+			$this->requestContactShareCopy($userId, $mailboxId, $ownerId);
+		}
+		catch (\Throwable $copyError)
+		{
+			$this->writeToLogException($copyError);
+		}
+	}
+
+	protected function requestContactShareCopy(int $userId, int $mailboxId, ?int $ownerId = null): void
+	{
+		ContactShareCopy::scheduleOnOpen($userId, $mailboxId, $ownerId);
+	}
+
+	protected function isContactShareCopyAvailable(): bool
+	{
+		return method_exists(ContactShareCopy::class, 'scheduleOnOpen');
 	}
 
 	protected function supportsConversationListForView(bool $isFavoritesMode, ?string $virtualFolderKey): bool
@@ -598,6 +594,14 @@ class Message extends Controller
 		return CoreFeature::isEnabled(UserLabelsFeature::class);
 	}
 
+	/**
+	 * @return array{colors: bool, rules: bool, messageLabels: bool}
+	 */
+	protected function getLabelCapabilities(bool $labelsAvailable): array
+	{
+		return (new LabelCapabilities())->get($labelsAvailable);
+	}
+
 	protected function isMessageDeleteAvailable(): bool
 	{
 		return MailAccess::hasUserAccessToMessageDeletion();
@@ -612,6 +616,7 @@ class Message extends Controller
 		?string $virtualFolderKey,
 		?int $labelId,
 		bool $labelsAvailable,
+		string $labelScope = LabelListMode::SCOPE_MAILBOX,
 	): ?array
 	{
 		return LabelListMode::resolve(
@@ -620,8 +625,17 @@ class Message extends Controller
 			$virtualFolderKey,
 			$labelId,
 			$labelsAvailable,
-			static fn (int $userId, int $mailboxId): array => LabelCatalog::getForMailbox($userId, $mailboxId),
+			static fn (int $userId, ?int $mailboxId): array => LabelCatalog::getForMailbox($userId, $mailboxId),
+			$labelScope,
 		);
+	}
+
+	/**
+	 * @return int[]
+	 */
+	protected function getUserMailboxIdsForFilter(int $userId): array
+	{
+		return array_map('intval', array_keys(MailboxTable::getUserMailboxes($userId)));
 	}
 
 	private static function resolveMessageListHideReadStatuses(
@@ -696,9 +710,9 @@ class Message extends Controller
 			? array_map('intval', array_keys(MailboxTable::getUserMailboxes($userId, true)))
 			: []
 		;
-		[$excludedDirectoryHashes, $outcomeDirectoryHashes] = $isFavoritesMode
+		[$excludedDirectoryHashes, $outcomeDirectoryHashes, $allMailDirectoryHashes] = $isFavoritesMode
 			? self::loadFavoriteDirectoryScopes($accessibleMailboxIds, $tabId)
-			: [[], []]
+			: [[], [], []]
 		;
 		global $USER;
 
@@ -715,10 +729,42 @@ class Message extends Controller
 			$outcomeDirectoryHashes,
 			$providerRestriction,
 			(int)\CUserCounter::GetValue($USER->GetID(), 'mail_unseen'),
+			$allMailDirectoryHashes,
 		);
 	}
 
-	private static function loadFavoriteDirectoryScopes(array $mailboxIds, ?string $tabId): array
+	/**
+	 * The sent tab keeps its own folders, read here; every other tab takes the all mail set of the mail module,
+	 * the one the web list scopes its favorites by.
+	 *
+	 * @param int[] $mailboxIds
+	 * @param callable(int[]): array{0: array<int, string[]>, 1: array<int, string[]>}|null $sentScopesLoader
+	 * @param callable(int[]): array<int, string[]>|null $allMailScopesLoader
+	 * @return array{0: array<int, string[]>, 1: array<int, string[]>, 2: array<int, string[]>}
+	 *     Excluded, outcome and all mail folders by mailbox.
+	 */
+	private static function loadFavoriteDirectoryScopes(
+		array $mailboxIds,
+		?string $tabId,
+		?callable $sentScopesLoader = null,
+		?callable $allMailScopesLoader = null,
+	): array
+	{
+		if ($tabId === self::TAB_SENT)
+		{
+			$sentScopesLoader ??= static fn (array $mailboxIds): array =>
+				self::loadSentFavoriteDirectoryScopes($mailboxIds);
+
+			return [...$sentScopesLoader($mailboxIds), []];
+		}
+
+		$allMailScopesLoader ??= static fn (array $mailboxIds): array =>
+			(new FavoriteFolderScopeService())->getAllMailScopes($mailboxIds)->allMailByMailbox;
+
+		return [[], [], $allMailScopesLoader($mailboxIds)];
+	}
+
+	private static function loadSentFavoriteDirectoryScopes(array $mailboxIds): array
 	{
 		if ($mailboxIds === [])
 		{
@@ -726,25 +772,14 @@ class Message extends Controller
 		}
 
 		$rows = MailboxDirectoryTable::getList([
-			'select' => self::getFavoriteDirectorySelect($tabId),
+			'select' => ['MAILBOX_ID', 'DIR_MD5', 'IS_SPAM', 'IS_TRASH', 'IS_OUTCOME'],
 			'filter' => ['@MAILBOX_ID' => $mailboxIds],
 		])->fetchAll();
 
-		return self::partitionFavoriteDirectoryScopes($rows, $tabId === self::TAB_SENT);
+		return self::partitionFavoriteDirectoryScopes($rows);
 	}
 
-	private static function getFavoriteDirectorySelect(?string $tabId): array
-	{
-		$select = ['MAILBOX_ID', 'DIR_MD5', 'IS_SPAM', 'IS_TRASH'];
-		if ($tabId === self::TAB_SENT)
-		{
-			$select[] = 'IS_OUTCOME';
-		}
-
-		return $select;
-	}
-
-	private static function partitionFavoriteDirectoryScopes(array $rows, bool $includeOutcome): array
+	private static function partitionFavoriteDirectoryScopes(array $rows): array
 	{
 		$excludedDirectoryHashes = [];
 		$outcomeDirectoryHashes = [];
@@ -764,10 +799,7 @@ class Message extends Controller
 			{
 				$excludedDirectoryHashes[$mailboxId][$directoryHash] = true;
 			}
-			if (
-				$includeOutcome
-				&& (int)($row['IS_OUTCOME'] ?? 0) === MailboxDirectoryTable::ACTIVE
-			)
+			if ((int)($row['IS_OUTCOME'] ?? 0) === MailboxDirectoryTable::ACTIVE)
 			{
 				$outcomeDirectoryHashes[$mailboxId][$directoryHash] = true;
 			}
@@ -852,15 +884,27 @@ class Message extends Controller
 			return null;
 		}
 
-		$request = new ConversationListRequest(
-			$mailboxId,
-			$folder,
-			$virtualFolder,
-			$filter,
-			$sort,
-			$limit,
-			$cursor,
-		);
+		$request = $this->supportsDraftlessConversations()
+			? new ConversationListRequest(
+				$mailboxId,
+				$folder,
+				$virtualFolder,
+				$filter,
+				$sort,
+				$limit,
+				$cursor,
+				withDrafts: false,
+			)
+			: new ConversationListRequest(
+				$mailboxId,
+				$folder,
+				$virtualFolder,
+				$filter,
+				$sort,
+				$limit,
+				$cursor,
+			)
+		;
 		$result = $service->getPage((int)($this->getCurrentUser()?->getId()), $request);
 
 		if (!$result->isSuccess())
@@ -893,6 +937,109 @@ class Message extends Controller
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Drafts are not elements of a conversation on the mobile client. The list, the expansion and the group
+	 * action of the client have to agree on that, or the version of a row would differ between them, so the
+	 * option is used only when both requests of the installed mail module know it; an older module keeps its
+	 * default, the drafts stay in the conversation and the versions still agree.
+	 */
+	protected function supportsDraftlessConversations(): bool
+	{
+		return class_exists(ConversationListRequest::class)
+			&& class_exists(ConversationItemsRequest::class)
+			&& property_exists(ConversationListRequest::class, 'withDrafts')
+			&& property_exists(ConversationItemsRequest::class, 'withDrafts')
+		;
+	}
+
+	/**
+	 * One portion of an expanded conversation of the grid. The read action of the mail module keeps the drafts
+	 * in the conversation, so the client expands a row here, with the same composition its list was read with.
+	 *
+	 * @param string $conversationId identifier of the row of the grid, `c:{id}`
+	 * @param array $filterParams raw filter params of the grid the row was received with
+	 * @param int|null $limit elements of the portion; the default of the mail module when omitted
+	 * @param string|null $cursor opaque cursor of the previous portion
+	 * @return array|null the portion as the mail module built it, or null with the errors of the service
+	 */
+	public function getConversationItemsAction(
+		int $mailboxId,
+		string $conversationId,
+		array $filterParams = [],
+		?int $limit = null,
+		?string $cursor = null,
+	): ?array
+	{
+		$service = Loader::includeModule('mail')
+			&& class_exists(ConversationItemsService::class)
+			&& class_exists(ConversationItemsRequest::class)
+				? $this->resolveConversationService(ConversationItemsService::class)
+				: null
+		;
+		if ($service === null)
+		{
+			$this->addError(new Error(
+				'Conversation items are not available.',
+				self::CONVERSATION_ITEMS_UNAVAILABLE_ERROR,
+			));
+
+			return null;
+		}
+
+		$limit ??= ConversationItemsRequest::DEFAULT_LIMIT;
+		$request = $this->supportsDraftlessConversations()
+			? new ConversationItemsRequest(
+				$mailboxId,
+				$conversationId,
+				$filterParams,
+				$limit,
+				$cursor,
+				withDrafts: false,
+			)
+			: new ConversationItemsRequest($mailboxId, $conversationId, $filterParams, $limit, $cursor)
+		;
+		$userId = (int)($this->getCurrentUser()?->getId());
+		$result = $service->getPage($userId, $request);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		$page = $result->getData();
+
+		return $this->applyMessageAvatars(
+			static fn (MessageAvatarEnricher $avatars): array => $avatars->enrichConversationItemsPage($page, $userId),
+			$page,
+		);
+	}
+
+	/**
+	 * Photos are decoration: a mail module without the photo service, or a failure inside it, leaves the answer
+	 * as it was, with initials on the client, instead of costing the reader the list or the message.
+	 *
+	 * @param \Closure(MessageAvatarEnricher): mixed $enrich
+	 */
+	private function applyMessageAvatars(\Closure $enrich, mixed $unchanged): mixed
+	{
+		if (!Loader::includeModule('mail') || !class_exists(MessageAvatarEnricher::class))
+		{
+			return $unchanged;
+		}
+
+		try
+		{
+			return $enrich(new MessageAvatarEnricher());
+		}
+		catch (\Throwable $exception)
+		{
+			Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return $unchanged;
+		}
 	}
 
 	private function shouldFallbackToPlainList(Main\Result $result, ?string $cursor, array $filter): bool
@@ -1151,6 +1298,7 @@ class Message extends Controller
 		$to = [];
 		$cc = [];
 		$bcc = [];
+		$recipientAddresses = [];
 		$toEncoded = [];
 		$ccEncoded = [];
 		$bccEncoded = [];
@@ -1194,6 +1342,7 @@ class Message extends Controller
 							}
 
 							$addressList[] = $address;
+							$recipientAddresses[$field][] = $address;
 						}
 					}
 					catch (Exception)
@@ -1203,7 +1352,7 @@ class Message extends Controller
 
 				if (count($addressList) > 0)
 				{
-					$this->appendMailContacts($addressList, $field);
+					$this->rememberRecipientsBeforeSend($addressList, $field);
 				}
 			}
 		}
@@ -1342,6 +1491,7 @@ class Message extends Controller
 			$draftAttachmentIds,
 			$confirmedObjectIds,
 			$draftSetSourceObjectIds,
+			$this->getDraftLargeAttachmentSourceMap($userId, $data),
 		);
 		if ($draftCopyObjectIds === null)
 		{
@@ -1704,6 +1854,8 @@ class Message extends Controller
 			return [];
 		}
 
+		$bodyWithoutQuote = $outgoingBody;
+
 		if ($repliedId > 0)
 		{
 			$repliedMessage = MailMessageTable::getRow([
@@ -1797,6 +1949,51 @@ class Message extends Controller
 			$outgoingParams['HEADER']['In-Reply-To'] = sprintf('<%s>', $repliedMessage['MSG_ID']);
 		}
 
+		$undoDiskObjectIds = $this->collectTemplateDiskObjectIds(
+			$templateAttachmentFileIds,
+			$templateObjectIdsByFileId,
+		);
+		$hasLargeAttachments = $externalLinkIds !== []
+			|| SendPreparation::normalizeContracts($data['largeAttachments'] ?? []) !== []
+		;
+		$hasServerQuote = $outgoingBody !== $bodyWithoutQuote;
+		if ($this->canSendWithUndo(
+			$data,
+			$mailboxHelper,
+			$undoDiskObjectIds,
+			$hasLargeAttachments,
+			$bodyWithoutQuote,
+			$hasServerQuote,
+		))
+		{
+			$undoSent = $this->queueWithUndo(
+				$userId,
+				$data,
+				$this->buildUndoSnapshot(
+					(int)$mailboxHelper->getMailboxId(),
+					$fromAddress,
+					$recipientAddresses,
+					$outgoingSubject,
+					$outgoingBody,
+					$undoDiskObjectIds,
+					$this->resolveUndoInReplyTo($data, is_array($repliedMessage ?? null) ? $repliedMessage : null),
+					$this->isTemplateSaveRequested($data),
+				),
+				$hasServerQuote,
+			);
+
+			if ($undoSent === [])
+			{
+				return [];
+			}
+
+			if ($undoSent !== null)
+			{
+				// The mail module sends the snapshot later and completes the draft and the template itself.
+				return $this->buildSendResponse(null, $undoSent['templateSaveWarning'], $undoSent['undo']);
+			}
+		}
+
 		$messageId = $this->generateMessageId($hostname);
 		$outgoingParams['HEADER']['Message-Id'] = $messageId;
 
@@ -1826,6 +2023,7 @@ class Message extends Controller
 
 				try
 				{
+					// The author is passed positionally: a mail module without this parameter ignores it.
 					$mailboxHelper->mail(array_merge(
 						$outgoingParams,
 						[
@@ -1837,7 +2035,7 @@ class Message extends Controller
 								]
 							),
 						]
-					));
+					), null, $userId);
 				}
 				finally
 				{
@@ -1868,6 +2066,12 @@ class Message extends Controller
 			return [];
 		}
 
+		// A letter queued in a mailbox is touched by the outgoing agent of the mail module after SMTP.
+		if ($mailboxHelper === null)
+		{
+			$this->touchRecipientsAfterDirectSend($userId, $outgoingParams);
+		}
+
 		$templateSaveWarning = $this->saveMessageAsTemplateAfterSend(
 			transportResult: $sendResult,
 			saveRequested: $this->isTemplateSaveRequested($data),
@@ -1881,15 +2085,7 @@ class Message extends Controller
 			),
 		);
 
-		if (self::isDraftApiAvailable())
-		{
-			DraftSendService::completeAfterSuccessfulSend(DraftSendClaim::forMail(
-				$userId,
-				$data['draftId'] ?? null,
-				$data['draftRevision'] ?? null,
-				$data['draftClientId'] ?? null,
-			));
-		}
+		$this->completeDraftAfterSend($userId, $data);
 
 		addEventToStatFile(
 			'mail',
@@ -1898,10 +2094,240 @@ class Message extends Controller
 			trim(trim($messageId), '<>')
 		);
 
+		return $this->buildSendResponse($messageId, $templateSaveWarning, null);
+	}
+
+	/**
+	 * @param array{operationId: int, revision: int, cancelUntil: string, serverNow: string}|null $undo
+	 */
+	protected function buildSendResponse(?string $messageId, bool $templateSaveWarning, ?array $undo): array
+	{
+		if ($undo !== null)
+		{
+			return [
+				'undo' => $undo,
+				'templateSaveWarning' => $templateSaveWarning,
+			];
+		}
+
 		return [
 			'MESSAGE_ID' => $messageId,
 			'templateSaveWarning' => $templateSaveWarning,
+			'undo' => null,
 		];
+	}
+
+	/**
+	 * The mail module with the touch operation adds the addressees to the book of the author only after the
+	 * letter is actually sent. An older one is given the addressees before the send, as it always was.
+	 *
+	 * @param Address[] $addressList
+	 */
+	protected function rememberRecipientsBeforeSend(array $addressList, string $field): void
+	{
+		if ($this->isContactTouchAvailable())
+		{
+			return;
+		}
+
+		$this->appendMailContacts($addressList, $field);
+	}
+
+	protected function isContactTouchAvailable(): bool
+	{
+		return class_exists(ContactTouchService::class);
+	}
+
+	/**
+	 * The letter is already sent: a failed touch is logged and does not turn the send into an error.
+	 */
+	protected function touchRecipientsAfterDirectSend(int $authorId, array $outgoingParams): void
+	{
+		if ($authorId <= 0 || !$this->isContactTouchAvailable())
+		{
+			return;
+		}
+
+		try
+		{
+			$this->touchSentRecipients($authorId, [
+				'TO' => (string)($outgoingParams['TO'] ?? ''),
+				'CC' => (string)($outgoingParams['HEADER']['Cc'] ?? ''),
+				'BCC' => (string)($outgoingParams['HEADER']['Bcc'] ?? ''),
+			]);
+		}
+		catch (\Throwable $touchError)
+		{
+			$this->writeToLogException($touchError);
+		}
+	}
+
+	protected function touchSentRecipients(int $authorId, array $recipientFields): Main\Result
+	{
+		return (new ContactTouchService())->touchSent($authorId, $recipientFields);
+	}
+
+	protected function createUndoSendService(): UndoSendService
+	{
+		return new UndoSendService();
+	}
+
+	/**
+	 * Returns a message sent with undo back to a draft. The facade of the undo service is not used: the client
+	 * reopens the form by the identifier of the draft, which only the scheduled message service reports.
+	 */
+	public function cancelUndoSendAction(int $id, int $revision): array
+	{
+		if (!$this->includeRequiredModules())
+		{
+			return [];
+		}
+
+		if (!$this->isUndoSendAvailable())
+		{
+			$this->addError(new Error('Feature is not available.', 'feature_unavailable'));
+
+			return [];
+		}
+
+		$userId = (int)($this->getCurrentUser()?->getId());
+		$result = $this->createScheduledMessageService()->cancelUndo($userId, $id, $revision);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		$draftId = (int)($result->getData()['draftId'] ?? 0);
+		if ($draftId <= 0)
+		{
+			$this->addError(new Error(
+				'Undo send operation is invalid.',
+				ScheduledMessageService::ERROR_INVALID_OPERATION,
+			));
+
+			return [];
+		}
+
+		return ['draftId' => $draftId];
+	}
+
+	protected function createScheduledMessageService(): ScheduledMessageService
+	{
+		return new ScheduledMessageService();
+	}
+
+	/**
+	 * @param array<string, mixed> $snapshot
+	 * @return array{undo: array, templateSaveWarning: bool}|array{}|null null when the user turned undo off
+	 * and the message has to be sent right away, an empty array when the request failed
+	 */
+	protected function sendWithUndo(
+		int $userId,
+		array $snapshot,
+		string $idempotencyKey,
+		?int $draftId,
+		?int $draftRevision,
+	): ?array
+	{
+		try
+		{
+			$result = $this->createUndoSendService()->create(
+				$userId,
+				$snapshot,
+				$idempotencyKey,
+				$draftId,
+				$draftRevision,
+			);
+		}
+		catch (\Throwable $undoError)
+		{
+			$this->writeToLogException($undoError);
+			$this->addError(new Error(
+				(string)Loc::getMessage('MAILMOBILE_MESSAGE_SENDING_FAILED'),
+				'MAILMOBILE_MESSAGE_SEND_FAILED',
+			));
+
+			return [];
+		}
+
+		if (!$result->isSuccess())
+		{
+			foreach ($result->getErrors() as $error)
+			{
+				if ($error->getCode() === UndoSendService::ERROR_PREFERENCE_DISABLED)
+				{
+					return null;
+				}
+			}
+
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		$data = $result->getData();
+
+		return [
+			'undo' => [
+				'operationId' => (int)($data['operationId'] ?? 0),
+				'revision' => (int)($data['revision'] ?? 0),
+				'cancelUntil' => (string)($data['cancelUntil'] ?? ''),
+				'serverNow' => (string)($data['serverNow'] ?? ''),
+			],
+			'templateSaveWarning' => (bool)($data['templateSaveWarning'] ?? false),
+		];
+	}
+
+	/**
+	 * The snapshot keeps one body: the letter leaves with it, and a cancel restores the draft from it. Handed
+	 * the draft the letter was written in, the mail module restores a reply with its parent message, and the
+	 * next send would append the quote that body already carries. A letter with the quote of the server is
+	 * therefore queued without its draft: it comes back as a new letter holding its quote, and its draft is
+	 * closed here, the way the immediate send closes it.
+	 *
+	 * @param array<string, mixed> $snapshot
+	 * @return array{undo: array, templateSaveWarning: bool}|array{}|null as sendWithUndo
+	 */
+	protected function queueWithUndo(int $userId, array $data, array $snapshot, bool $hasServerQuote): ?array
+	{
+		$undoSent = $this->sendWithUndo(
+			$userId,
+			$snapshot,
+			(string)$this->resolveUndoIdempotencyKey($data),
+			$hasServerQuote ? null : $this->resolvePositiveId($data['draftId'] ?? null),
+			$hasServerQuote ? null : $this->resolvePositiveId($data['draftRevision'] ?? null),
+		);
+
+		if ($hasServerQuote && $undoSent !== null && $undoSent !== [])
+		{
+			$this->completeDraftAfterSend($userId, $data);
+		}
+
+		return $undoSent;
+	}
+
+	protected function completeDraftAfterSend(int $userId, array $data): void
+	{
+		if (!self::isDraftApiAvailable())
+		{
+			return;
+		}
+
+		DraftSendService::completeAfterSuccessfulSend(DraftSendClaim::forMail(
+			$userId,
+			$data['draftId'] ?? null,
+			$data['draftRevision'] ?? null,
+			$data['draftClientId'] ?? null,
+		));
+	}
+
+	protected function resolvePositiveId(mixed $value): ?int
+	{
+		$id = is_numeric($value) ? (int)$value : 0;
+
+		return $id > 0 ? $id : null;
 	}
 
 	protected function buildPlainMessageHtml(string $messageBody): string
@@ -1912,10 +2338,193 @@ class Message extends Controller
 		);
 	}
 
+	/**
+	 * A form request turns a boolean into the string 'true', so it is accepted next to the usual flag values.
+	 */
+	protected function isUndoSendRequested(array $data): bool
+	{
+		return in_array($data['undoSend'] ?? null, [true, 1, '1', 'true', 'Y'], true);
+	}
+
+	protected function resolveUndoIdempotencyKey(array $data): ?string
+	{
+		$key = $data['idempotencyKey'] ?? null;
+		if (!is_scalar($key))
+		{
+			return null;
+		}
+
+		$key = trim((string)$key);
+		$length = mb_strlen($key);
+
+		return ($length >= 1 && $length <= 64) ? $key : null;
+	}
+
+	protected function isUndoSendAvailable(): bool
+	{
+		return $this->hasUndoSendApi() && $this->isUndoSendFeatureEnabled();
+	}
+
+	/**
+	 * The mail module is released on its own, so an installed build may lack the undo send service.
+	 */
+	protected function hasUndoSendApi(): bool
+	{
+		return class_exists(UndoSendService::class)
+			&& method_exists(Helper\Config\Feature::class, 'isUndoSendAvailable')
+		;
+	}
+
+	protected function isUndoSendFeatureEnabled(): bool
+	{
+		return Helper\Config\Feature::isUndoSendAvailable();
+	}
+
+	protected function isInternalDraftsAvailable(): bool
+	{
+		return method_exists(Helper\Config\Feature::class, 'isInternalDraftsAvailable')
+			&& Helper\Config\Feature::isInternalDraftsAvailable()
+		;
+	}
+
+	/**
+	 * Undo send keeps a snapshot the mail module sends later, so only what the snapshot can carry qualifies:
+	 * a mailbox, attachments that are Disk objects, no converted sets and no inline references. The template
+	 * the mail module keeps is built from the body of the snapshot, so a letter with the quote of the server
+	 * that asks for a template goes the immediate way, which keeps the template without the quote.
+	 *
+	 * @param list<int>|null $diskObjectIds
+	 */
+	protected function canSendWithUndo(
+		array $data,
+		?Mailbox $mailboxHelper,
+		?array $diskObjectIds,
+		bool $hasLargeAttachments,
+		string $bodyWithoutQuote,
+		bool $hasServerQuote = false,
+	): bool
+	{
+		return $this->isUndoSendRequested($data)
+			&& $this->resolveUndoIdempotencyKey($data) !== null
+			&& $mailboxHelper !== null
+			&& $diskObjectIds !== null
+			&& !$hasLargeAttachments
+			&& preg_match('/\b(?:cid|bxacid):/i', $bodyWithoutQuote) !== 1
+			&& !($hasServerQuote && $this->isTemplateSaveRequested($data))
+			&& $this->isUndoSendAvailable()
+			// The queue refuses more files than the form allows; such a letter is sent right away instead.
+			&& count($diskObjectIds) <= ScheduledMessageService::MAX_ATTACHMENTS
+			&& $this->isInternalDraftsAvailable()
+		;
+	}
+
+	/**
+	 * @param array{to?: Address[], cc?: Address[], bcc?: Address[]} $recipients
+	 * @param list<int> $diskObjectIds
+	 * @return array<string, mixed>
+	 */
+	protected function buildUndoSnapshot(
+		int $mailboxId,
+		Address $from,
+		array $recipients,
+		string $subject,
+		string $body,
+		array $diskObjectIds,
+		?string $inReplyTo,
+		bool $saveAsTemplate,
+	): array
+	{
+		$snapshotRecipients = [];
+		foreach (['to', 'cc', 'bcc'] as $field)
+		{
+			$snapshotRecipients[$field] = [];
+			$seenEmails = [];
+			foreach ($recipients[$field] ?? [] as $address)
+			{
+				$email = (string)$address->getEmail();
+				$emailKey = mb_strtolower($email);
+				if ($email === '' || isset($seenEmails[$emailKey]))
+				{
+					continue;
+				}
+
+				$seenEmails[$emailKey] = true;
+				$snapshotRecipients[$field][] = [
+					'email' => $email,
+					'name' => (string)$address->getName(),
+				];
+			}
+		}
+
+		$snapshot = [
+			'MAILBOX_ID' => $mailboxId,
+			'SENDER' => [
+				'email' => (string)$from->getEmail(),
+				'name' => (string)$from->getName(),
+			],
+			'RECIPIENTS' => $snapshotRecipients,
+			'SUBJECT' => $subject,
+			'BODY' => $body,
+			'ATTACHMENTS' => array_map(
+				static fn(int $objectId): array => [
+					'OBJECT_ID' => $objectId,
+					'IS_INLINE' => false,
+				],
+				array_values($diskObjectIds),
+			),
+			'LARGE_ATTACHMENTS' => [],
+			'IN_REPLY_TO' => $inReplyTo,
+			'AUTHOR_TIMEZONE_ID' => $this->resolveUndoAuthorTimezoneId(),
+		];
+
+		if ($saveAsTemplate)
+		{
+			$snapshot[ScheduledMessageService::SAVE_AS_TEMPLATE_KEY] = true;
+		}
+
+		return $snapshot;
+	}
+
+	/**
+	 * The mail module requires the zone of the author for every queued letter. The zone of the profile is taken,
+	 * as the web form does; a profile on the automatic zone keeps none, and the zone of the portal is used then.
+	 */
+	protected function resolveUndoAuthorTimezoneId(): string
+	{
+		$timezoneId = $this->getProfileTimezoneId();
+		$knownIds = \DateTimeZone::listIdentifiers(\DateTimeZone::ALL_WITH_BC);
+
+		return in_array($timezoneId, $knownIds, true) ? $timezoneId : date_default_timezone_get();
+	}
+
+	protected function getProfileTimezoneId(): string
+	{
+		global $USER;
+
+		return is_object($USER) ? trim((string)$USER->GetParam('TIME_ZONE')) : '';
+	}
+
+	/**
+	 * A forward starts a thread of its own, so only a reply refers to the message it answers.
+	 */
+	protected function resolveUndoInReplyTo(array $data, ?array $repliedMessage): ?string
+	{
+		$messageId = $repliedMessage['MSG_ID'] ?? null;
+		if ($messageId === null || (int)($data['IS_FORWARD'] ?? 0) === 1)
+		{
+			return null;
+		}
+
+		return (string)$messageId;
+	}
+
+	/**
+	 * A form request turns a boolean into the string 'true', so it is accepted next to the usual flag values.
+	 */
 	protected function isTemplateSaveRequested(array $data): bool
 	{
 		return $this->isMailTemplatesEnabled()
-			&& in_array($data['saveAsTemplate'] ?? null, [true, 1, '1'], true)
+			&& in_array($data['saveAsTemplate'] ?? null, [true, 1, '1', 'true', 'Y'], true)
 		;
 	}
 
@@ -2106,29 +2715,323 @@ class Message extends Controller
 			return [];
 		}
 
-		$mailSenderService = new MailSenderService();
-		$senders = $mailSenderService->getSenderList();
-		$mailTemplatesEnabled = $this->isMailTemplatesEnabled();
+		$userId = (int)($this->getCurrentUser()?->getId());
+		$service = $this->createComposeContactsService();
+		$scheduledAvailability = $this->getScheduledAvailability();
+		if (static::class !== self::class || $userId <= 0 || get_class($service) !== ComposeContactsService::class)
+		{
+			return $this->withSenderAvatars($service->get($userId)) + $scheduledAvailability;
+		}
+		$prepared = $service->prepareSnapshot($userId);
+		if ($prepared['mode'] === 'ready')
+		{
+			return $this->withSenderAvatars($prepared['ready']) + $scheduledAvailability;
+		}
+		$snapshot = $prepared['snapshot'];
+		$this->tryReleaseComposeReadSession($snapshot);
 
-		return [
-			'senders' => $senders,
-			'mailTemplatesEnabled' => $mailTemplatesEnabled,
-			'mailTemplateSaveAvailable' => $mailTemplatesEnabled && $this->isMailTemplateSaveAvailable(),
-			'mailTemplateManagePath' => $mailTemplatesEnabled ? $this->resolveMailTemplateManagePath() : '',
-			'subjectGenerationAvailable' => $this->createSubjectAvailability()->isAvailable(),
-			'recipientLimits' => $this->getRecipientLimits(),
-			'deviceContactsAvailable' => $this->isDeviceContactsAvailable(),
-			'signaturesAvailable' => $this->isSignaturesAvailable(),
-		] + $this->getLargeAttachmentInfo();
+		return $this->withSenderAvatars(ComposeContactsService::materializeSnapshot($userId, $snapshot))
+			+ $scheduledAvailability;
 	}
 
-	protected function isMailTemplateSaveAvailable(): bool
+	/**
+	 * Photos of the mailboxes behind the senders, by sender address, beside the senders themselves: the sender
+	 * records stay as the compose snapshot fixed them. A photo is decoration, so its failure leaves the contacts.
+	 */
+	private function withSenderAvatars(array $contacts): array
 	{
+		if (
+			!Loader::includeModule('mail')
+			|| !class_exists(MailboxAvatarService::class)
+			|| !method_exists(MailboxAvatarService::class, 'getUrlsByEmail')
+		)
+		{
+			return $contacts;
+		}
+
 		try
 		{
-			return $this->createCrmTemplateProvider()->canCreatePersonal(
-				(int)($this->getCurrentUser()?->getId()),
-			);
+			$contacts['senderAvatars'] = (new MailboxAvatarService())->getUrlsByEmail();
+		}
+		catch (\Throwable $exception)
+		{
+			Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+		}
+
+		return $contacts;
+	}
+
+	public function prepareScheduledSnapshotAction(
+		int $draftId,
+		int $draftRevision,
+		string $draftClientId,
+		int $mailboxId = 0,
+	): array
+	{
+		if (!$this->includeRequiredModules())
+		{
+			return [];
+		}
+		if (!$this->isScheduledMessagesAvailable() || !class_exists(DraftSchedulingSnapshotService::class))
+		{
+			$this->addError(new Error('Feature is not available.', 'feature_unavailable'));
+
+			return [];
+		}
+
+		$result = $this->createDraftSchedulingSnapshotService()->prepare(
+			DraftSendClaim::forMail((int)$this->getCurrentUser()?->getId(), $draftId, $draftRevision, $draftClientId),
+			$mailboxId,
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		return $result->getData();
+	}
+
+	public function scheduleDraftAction(
+		int $draftId,
+		int $draftRevision,
+		string $draftClientId,
+		string $scheduledAt,
+		string $timezoneId,
+		int $mailboxId = 0,
+	): array
+	{
+		if (!$this->includeRequiredModules())
+		{
+			return [];
+		}
+		if (!$this->isScheduledComposeAvailable())
+		{
+			$this->addError(new Error('Feature is not available.', 'feature_unavailable'));
+
+			return [];
+		}
+		$result = $this->createDraftSchedulingSnapshotService()->schedule(
+			DraftSendClaim::forMail((int)$this->getCurrentUser()?->getId(), $draftId, $draftRevision, $draftClientId),
+			$mailboxId, $scheduledAt, $timezoneId,
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		return $result->getData();
+	}
+
+	public function updateScheduledDraftAction(
+		int $id,
+		int $revision,
+		int $draftId,
+		int $draftRevision,
+		string $draftClientId,
+		string $body,
+		string $scheduledAt,
+		string $timezoneId,
+		array $existingAttachmentIds = [],
+		int $mailboxId = 0,
+	): array
+	{
+		if (!$this->includeRequiredModules())
+		{
+			return [];
+		}
+		if (!$this->isScheduledComposeAvailable())
+		{
+			$this->addError(new Error('Feature is not available.', 'feature_unavailable'));
+
+			return [];
+		}
+		$result = $this->createDraftSchedulingSnapshotService()->update(
+			DraftSendClaim::forMail((int)$this->getCurrentUser()?->getId(), $draftId, $draftRevision, $draftClientId),
+			$id, $revision, $mailboxId, $body, $scheduledAt, $timezoneId, $existingAttachmentIds,
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		return $result->getData();
+	}
+
+	protected function createDraftSchedulingSnapshotService(): DraftSchedulingSnapshotService
+	{
+		return new DraftSchedulingSnapshotService();
+	}
+
+	protected function isScheduledComposeAvailable(): bool
+	{
+		return $this->isScheduledMessagesAvailable()
+			&& method_exists(DraftSchedulingSnapshotService::class, 'schedule')
+			&& method_exists(DraftSchedulingSnapshotService::class, 'update');
+	}
+
+	protected function isScheduledMessagesAvailable(): bool
+	{
+		if (!CoreFeature::isEnabled(\Bitrix\MailMobile\Public\Features\ScheduledMessageFeature::class))
+		{
+			return false;
+		}
+
+		if (!method_exists(Helper\Config\Feature::class, 'isScheduledMessageAvailable'))
+		{
+			return false;
+		}
+
+		foreach (['list', 'get', 'schedule', 'update', 'cancel', 'retry', 'sendNow'] as $action)
+		{
+			if (!method_exists(\Bitrix\Mail\Controller\ScheduledMessage::class, $action . 'Action'))
+			{
+				return false;
+			}
+		}
+
+		return Helper\Config\Feature::isScheduledMessageAvailable();
+	}
+
+	private function getScheduledAvailability(): array
+	{
+		return [
+			'scheduledMessagesAvailable' => $this->isScheduledMessagesAvailable(),
+			'scheduledComposeAvailable' => $this->isScheduledComposeAvailable(),
+		];
+	}
+
+	/**
+	 * Returns the prepared ordinary mail form for the current actor.
+	 */
+	public function getComposeBootstrapAction(int $version = 1, ?int $draftId = null): ?array
+	{
+		$userId = (int)($this->getCurrentUser()?->getId());
+		$service = $this->createComposeBootstrapService();
+		if (get_class($service) !== ComposeBootstrapService::class)
+		{
+			$result = $service->load($userId, $version, $draftId, static function (): void {});
+			if (!$result->isSuccess())
+			{
+				$this->addErrors($result->getErrors());
+
+				return null;
+			}
+
+			return $this->withBootstrapSenderAvatars($result->getData());
+		}
+		$result = $service->prepareSnapshot($userId, $version, $draftId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		$prepared = $result->getData();
+		$scheduledAvailability = $this->getScheduledAvailability();
+		if ($prepared['mode'] === 'ready')
+		{
+			$data = $this->withBootstrapSenderAvatars($prepared['ready']);
+			$data['contacts'] += $scheduledAvailability;
+
+			return $data;
+		}
+		$snapshot = $prepared['snapshot'];
+		$this->tryReleaseComposeReadSession($snapshot);
+
+		$data = $this->withBootstrapSenderAvatars(
+			ComposeBootstrapService::materializeSnapshot($userId, $snapshot)->getData(),
+		);
+		$data['contacts'] += $scheduledAvailability;
+
+		return $data;
+	}
+
+	private function withBootstrapSenderAvatars(?array $bootstrap): ?array
+	{
+		if (is_array($bootstrap['contacts'] ?? null))
+		{
+			$bootstrap['contacts'] = $this->withSenderAvatars($bootstrap['contacts']);
+		}
+
+		return $bootstrap;
+	}
+
+	protected function tryReleaseComposeReadSession(array $snapshot): bool
+	{
+		if (static::class !== self::class || PHP_SAPI === 'cli')
+		{
+			return false;
+		}
+		try
+		{
+			foreach ([
+				Main\HttpApplication::class, Main\HttpContext::class, Main\HttpRequest::class, Main\HttpResponse::class,
+				Main\EventManager::class, Main\Engine\InlineAction::class, Main\Diag\ExceptionHandler::class,
+				Main\Engine\Response\AjaxJson::class, Json::class,
+			] as $class)
+			{
+				if (!class_exists($class))
+				{
+					return false;
+				}
+			}
+			if (!method_exists($this, 'getCurrentAction')
+				|| !method_exists(Main\EventManager::class, 'findEventHandlers')
+				|| !defined(Main\HttpApplication::class . '::EVENT_ON_RESPONSE_FINALIZED'))
+			{
+				return false;
+			}
+			$application = Main\Application::getInstance();
+			$manager = Main\EventManager::getInstance();
+			$action = $this->getCurrentAction();
+			if (get_class($application) !== Main\HttpApplication::class
+				|| get_class($manager) !== Main\EventManager::class
+				|| get_class($action) !== Main\Engine\InlineAction::class
+				|| $action->getController() !== $this
+				|| !in_array($action->getName(), ['getUserContacts', 'getComposeBootstrap'], true)
+				|| $this->getScope() !== Controller::SCOPE_AJAX
+				|| $this->getErrors() !== [] || $action->getErrors() !== [])
+			{
+				return false;
+			}
+			$context = $application->getContext();
+			if (get_class($context) !== Main\HttpContext::class
+				|| get_class($context->getRequest()) !== Main\HttpRequest::class
+				|| get_class($context->getResponse()) !== Main\HttpResponse::class
+				|| $this->getRequest() !== $context->getRequest()
+				|| $context->getRequest()->getRequestMethod() !== 'POST'
+				|| ($snapshot['version'] ?? null) !== 1
+				|| ($snapshot['ownerId'] ?? null) !== (int)$this->getCurrentUser()->getId()
+				|| !self::isScalarComposeReadSnapshot($snapshot) || session_status() !== PHP_SESSION_ACTIVE)
+			{
+				return false;
+			}
+			$exceptionHandler = $application->getExceptionHandler();
+			if (get_class($exceptionHandler) !== Main\Diag\ExceptionHandler::class)
+			{
+				return false;
+			}
+			$errorHandler = set_error_handler(static fn(): bool => false);
+			restore_error_handler();
+			if ($errorHandler !== [$exceptionHandler, 'handleError'])
+			{
+				return false;
+			}
+			if ($manager->findEventHandlers('main', self::getFullEventName(Controller::EVENT_ON_AFTER_ACTION)) !== []
+				|| $manager->findEventHandlers('main', Main\HttpApplication::EVENT_ON_RESPONSE_FINALIZED) !== []
+				|| $manager->findEventHandlers('main', 'OnAfterEpilog') !== [])
+			{
+				return false;
+			}
+
+			return session_write_close();
 		}
 		catch (\Throwable)
 		{
@@ -2136,21 +3039,58 @@ class Message extends Controller
 		}
 	}
 
-	protected function resolveMailTemplateManagePath(): string
+	private static function isScalarComposeReadSnapshot(array $snapshot, int $depth = 0): bool
 	{
-		try
+		if ($depth > 64)
 		{
-			return $this->createCrmTemplateProvider()->isAvailable(
-				(int)($this->getCurrentUser()?->getId()),
-			)
-				? '/crm/configs/mailtemplate/'
-				: ''
-			;
+			return false;
 		}
-		catch (\Throwable)
+		foreach ($snapshot as $key => $value)
 		{
-			return '';
+			if (\ReflectionReference::fromArrayElement($snapshot, $key) !== null)
+			{
+				return false;
+			}
+			if (is_array($value))
+			{
+				if (!self::isScalarComposeReadSnapshot($value, $depth + 1))
+				{
+					return false;
+				}
+			}
+			elseif (!is_scalar($value) && $value !== null)
+			{
+				return false;
+			}
 		}
+
+		return true;
+	}
+
+	protected function createComposeBootstrapService(): ComposeBootstrapService
+	{
+		return new ComposeBootstrapService(contactsService: $this->createComposeContactsService());
+	}
+
+	protected function createComposeContactsService(): ComposeContactsService
+	{
+		return new ComposeContactsService(capabilities: new ComposeCapabilities(
+			recipientLimitsFallback: static function (): array {
+				$perFieldLimit = -1;
+				if (
+					Loader::includeModule('bitrix24')
+					&& (!\Bitrix\Bitrix24\Feature::isFeatureEnabled('mail_mailbox_sync') || \CBitrix24::IsDemoLicense())
+				)
+				{
+					$perFieldLimit = 1;
+				}
+
+				return ['total' => 10, 'perField' => $perFieldLimit];
+			},
+			signatureAvailability: static fn(): bool =>
+				method_exists(Helper\Config\Feature::class, 'isMobileSignaturesAvailable')
+				&& Helper\Config\Feature::isMobileSignaturesAvailable(),
+		));
 	}
 
 	/**
@@ -2176,6 +3116,23 @@ class Message extends Controller
 			->getChain($id, $messageType, $act, $mailUfMessageToken)
 		;
 		$this->applyBodyColorScheme($mailMessageChain->list, $colorScheme, $themeColors);
+		$userId = (int)$this->getCurrentUser()->getId();
+		$mailMessageChain->list = $this->applyMessageAvatars(
+			static fn (MessageAvatarEnricher $avatars): array => $avatars->enrichMessages(
+				$mailMessageChain->list,
+				$userId,
+				withMailboxPhoto: true,
+				messageAccessToken: $mailUfMessageToken,
+			),
+			$mailMessageChain->list,
+		);
+		if ($this->getLabelCapabilities($this->isLabelsAvailable())['messageLabels'])
+		{
+			$mailMessageChain->list = MessageLoader::addLabels(
+				$mailMessageChain->list,
+				(int)$this->getCurrentUser()->getId(),
+			);
+		}
 
 		return $mailMessageChain;
 	}
@@ -2210,6 +3167,20 @@ class Message extends Controller
 			$mailUfMessageToken,
 		);
 		$this->applyBodyColorScheme([$mailMessage], $colorScheme, $themeColors);
+		$userId = (int)$this->getCurrentUser()->getId();
+		$this->applyMessageAvatars(
+			static fn (MessageAvatarEnricher $avatars): array => $avatars->enrichMessages(
+				[$mailMessage],
+				$userId,
+				withMailboxPhoto: true,
+				messageAccessToken: $mailUfMessageToken,
+			),
+			[$mailMessage],
+		);
+		if ($this->getLabelCapabilities($this->isLabelsAvailable())['messageLabels'])
+		{
+			MessageLoader::addLabels([$mailMessage], (int)$this->getCurrentUser()->getId());
+		}
 
 		return $mailMessage;
 	}
@@ -2329,7 +3300,7 @@ class Message extends Controller
 	 * @throws SystemException
 	 * @throws ReflectionException
 	 */
-	private function appendMailContacts(array $addressList, string $fromField = ''): void
+	protected function appendMailContacts(array $addressList, string $fromField = ''): void
 	{
 		$currentUser = $this->getCurrentUser();
 		if (!$currentUser)
@@ -2562,6 +3533,12 @@ class Message extends Controller
 	 */
 	protected function getDraftLargeAttachmentSourceIds(int $userId, array $data): array
 	{
+		return array_keys($this->getDraftLargeAttachmentSourceMap($userId, $data));
+	}
+
+	/** @return array<int, int> binding source object by signed token source object */
+	protected function getDraftLargeAttachmentSourceMap(int $userId, array $data): array
+	{
 		if (!self::hasDraftLargeAttachmentApi())
 		{
 			return [];
@@ -2576,11 +3553,17 @@ class Message extends Controller
 		));
 		foreach ($draftSets as $draftSet)
 		{
-			foreach ((array)($draftSet['sourceFileIds'] ?? []) as $id)
+			$bindingIds = array_values((array)($draftSet['sourceFileIds'] ?? []));
+			$tokenIds = array_values((array)($draftSet['tokenFileIds'] ?? $bindingIds));
+			if (count($bindingIds) !== count($tokenIds))
 			{
-				if ((int)$id > 0)
+				continue;
+			}
+			foreach ($tokenIds as $index => $id)
+			{
+				if ((int)$id > 0 && (int)$bindingIds[$index] > 0)
 				{
-					$sourceIds[] = (int)$id;
+					$sourceIds[(int)$id] = (int)$bindingIds[$index];
 				}
 			}
 		}
@@ -2891,6 +3874,7 @@ class Message extends Controller
 		array $draftAttachmentIds,
 		array $confirmedObjectIds,
 		array $draftSetSourceObjectIds,
+		array $bindingSourceByToken = [],
 	): ?array
 	{
 		if ($draftSetSourceObjectIds === [] || $confirmedObjectIds === [])
@@ -2919,12 +3903,13 @@ class Message extends Controller
 				continue;
 			}
 
-			if (!isset($copyObjectIdsBySource[$sourceObjectId]))
+			$bindingSourceId = (int)($bindingSourceByToken[$sourceObjectId] ?? $sourceObjectId);
+			if (!isset($copyObjectIdsBySource[$bindingSourceId]))
 			{
 				return null;
 			}
 
-			$copyObjectIds[$copyObjectIdsBySource[$sourceObjectId]] = $copyObjectIdsBySource[$sourceObjectId];
+			$copyObjectIds[$copyObjectIdsBySource[$bindingSourceId]] = $copyObjectIdsBySource[$bindingSourceId];
 		}
 
 		return array_values($copyObjectIds);
@@ -3049,7 +4034,7 @@ class Message extends Controller
 		switch ($virtualFolderKey)
 		{
 			case MessageFolder::VIRTUAL_ALL_MESSAGES:
-				$mailboxIdsForFilter = array_map('intval', array_keys(MailboxTable::getUserMailboxes($userId)));
+				$mailboxIdsForFilter = $this->getUserMailboxIdsForFilter($userId);
 				$filterParams['MD5_DIRS'] = $tabId === self::TAB_SENT
 					? MailboxDirectoryHelper::getOutcomeDirsMd5ForMailboxes($mailboxIdsForFilter)
 					: MailboxDirectoryHelper::getSyncDirsMd5ForMailboxes($mailboxIdsForFilter);
@@ -3065,6 +4050,7 @@ class Message extends Controller
 	 * @param callable(int): int[]|null $accessibleMailboxIdsLoader
 	 * @param callable(int[]): array<int, string[]>|null $excludedDirsLoader
 	 * @param callable(int[]): array<int, string[]>|null $outcomeDirsLoader
+	 * @param callable(int[]): array<int, string[]>|null $allMailDirsLoader
 	 * @return array{isFavoritesMode: bool, mailboxIds: int[], filterParams: array, filter: ?MessageFilter}
 	 */
 	private static function buildFavoritesFilterState(
@@ -3078,6 +4064,7 @@ class Message extends Controller
 		?callable $accessibleMailboxIdsLoader = null,
 		?callable $excludedDirsLoader = null,
 		?callable $outcomeDirsLoader = null,
+		?callable $allMailDirsLoader = null,
 	): array
 	{
 		$isFavoritesMode = $featureEnabled && $virtualFolderKey === self::VIRTUAL_FOLDER_FAVORITES;
@@ -3095,6 +4082,7 @@ class Message extends Controller
 			array_map('intval', array_keys(MailboxTable::getUserMailboxes($userId, true)));
 		$excludedDirsLoader ??= static fn (array $mailboxIds): array => [];
 		$outcomeDirsLoader ??= static fn (array $mailboxIds): array => [];
+		$allMailDirsLoader ??= static fn (array $mailboxIds): array => [];
 
 		$mailboxIds = array_values(array_unique(array_filter(
 			array_map('intval', $accessibleMailboxIdsLoader($userId)),
@@ -3105,10 +4093,15 @@ class Message extends Controller
 			$tabId === self::TAB_UNREAD,
 		);
 		$filter = new MessageFilter($mailboxIds === [] ? [0] : $mailboxIds, $filterParams, userId: $userId);
-		$filter->addDirectoryScopes(
-			$excludedDirsLoader($mailboxIds),
-			$tabId === self::TAB_SENT ? $outcomeDirsLoader($mailboxIds) : null,
-		);
+		if ($tabId === self::TAB_SENT)
+		{
+			$filter->addDirectoryScopes($excludedDirsLoader($mailboxIds), $outcomeDirsLoader($mailboxIds));
+		}
+		else
+		{
+			// As on the web: the all mail set leaves the spam and trash out, and an empty set matches nothing.
+			$filter->addDirectoryScopes([], $allMailDirsLoader($mailboxIds));
+		}
 
 		return [
 			'isFavoritesMode' => true,

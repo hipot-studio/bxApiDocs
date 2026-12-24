@@ -1,0 +1,9 @@
+<?php
+declare(strict_types=1);
+
+namespace Bitrix\AiAssistant\Exceptions;
+
+class McpException extends DefinitionException
+{
+
+}

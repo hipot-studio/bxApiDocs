@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Agent;
 
+use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Infrastructure\Agent\BaseDiskAgent;
 use Bitrix\Disk\Infrastructure\Agent\RunResult;
@@ -294,7 +295,7 @@ final class UploadCleanupMarkerAgent extends BaseDiskAgent
 				{
 					break;
 				}
-				if ($file->delete($userId))
+				if (AuditOperationContextStack::runWithoutAudit(fn() => $file->delete($userId)))
 				{
 					$this->markerService->consumeClaim($objectId, $claim['claimToken']);
 				}

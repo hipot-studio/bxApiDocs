@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Bitrix\BizprocDesigner\Infrastructure\Rest\Controller;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
+use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordChangeRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateService\SaveTemplateRequest;
+use Bitrix\Bizproc\Api\Service\WorkflowTemplateHistoryService;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublicationIntent;
 use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentAnalyticsReporter;
@@ -19,6 +23,7 @@ use Bitrix\BizprocDesigner\Infrastructure\Rest\Exception\PublishRefusedException
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\AgentEntryVerdict;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\ContourCaller;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AgentEntryAuthorizationService;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\DraftFingerprint;
 use Bitrix\BizprocDesigner\Internal\Service\Container;
@@ -147,6 +152,7 @@ final class Template extends AbstractAgentRestController
 			name: $name,
 			startTrigger: $startTrigger,
 			userId: $userId,
+			attribution: self::externalAgentAttribution($userId),
 		);
 
 		if (!$result->isSuccess())
@@ -290,7 +296,7 @@ final class Template extends AbstractAgentRestController
 		}
 
 		$graph = $this->submittedGraph($request->fields);
-		$result = $this->validateSubmission($request->fields, $graph, $identifier);
+		$result = $this->validateSubmission($request->fields, $graph, $identifier, true);
 
 		return new ValidateResponse(
 			GraphValidationErrorMapper::toReport($result, is_array($graph['blocks']) ? $graph['blocks'] : []),
@@ -316,6 +322,9 @@ final class Template extends AbstractAgentRestController
 	 * Not idempotent, and it is not made to look like it is: the write deletes every draft of the template,
 	 * so a retry after a timeout is refused as "no draft" rather than repeating a success. A caller that lost
 	 * the answer re-reads template.get and looks at hasDraft before calling again.
+	 *
+	 * A template taken off publication is put back to work by it. A copy of an AI agent whose activity belongs
+	 * to its own flow stays off, and the answer names why in activationBlock; the draft is published all the same.
 	 *
 	 * @restMethod bizprocdesigner.template.publish
 	 * @throws AccessDeniedException
@@ -368,6 +377,8 @@ final class Template extends AbstractAgentRestController
 		{
 			$fields['TEMPLATE'] = PublicationMark::stamp($fields['TEMPLATE'], PublicationMark::now());
 		}
+		$liveAutoExecute = $resolver->getPublishedTemplateFields($templateId)['AUTO_EXECUTE'] ?? null;
+		$attribution = self::externalAgentAttribution($userId);
 
 		$result = (new WorkflowTemplateService())->saveTemplate(
 			new SaveTemplateRequest(
@@ -382,12 +393,28 @@ final class Template extends AbstractAgentRestController
 				$fields,
 				new \CBPWorkflowTemplateUser($userId),
 				publicationIntent: TemplatePublicationIntent::rest(),
+				attribution: $attribution,
+				// A template taken off publication goes back to work with it, as with the publication of the
+				// editor. No lease of the editor is taken: the row lock of the write orders it against a take-off.
+				activate: true,
 			),
 		);
 
 		if (!$result->isSuccess())
 		{
 			throw PublishRefusedException::writeRefused(implode('; ', $result->getErrorMessages()));
+		}
+
+		if ($liveAutoExecute !== null && array_key_exists('AUTO_EXECUTE', $fields))
+		{
+			// The publication diffs against the draft, which already holds the new mode, so the switch of the
+			// live mode is journaled on its own.
+			(new WorkflowTemplateHistoryService())->recordChange(new RecordChangeRequest(
+				templateId: $templateId,
+				attribution: $attribution,
+				prevState: ['AUTO_EXECUTE' => $liveAutoExecute],
+				nextState: ['AUTO_EXECUTE' => $fields['AUTO_EXECUTE']],
+			));
 		}
 
 		// The identifier of the first step carries the id of a draft the write has just deleted and the date
@@ -400,7 +427,10 @@ final class Template extends AbstractAgentRestController
 			throw new EntityNotFoundException($templateId);
 		}
 
-		return new GetResponse($this->getDtoMapper()->mapOne($this->resourceHeader($published)));
+		return new GetResponse($this->getDtoMapper()->mapOne([
+			...$this->resourceHeader($published),
+			'activationBlock' => $result->getActivationBlock()?->value,
+		]));
 	}
 
 	/**
@@ -457,6 +487,15 @@ final class Template extends AbstractAgentRestController
 		}
 
 		return $fields;
+	}
+
+	private static function externalAgentAttribution(int $initiatorUserId): TemplateChangeAttribution
+	{
+		return TemplateChangeAttribution::forAi(
+			RequestSource::Rest->value,
+			$initiatorUserId,
+			TemplateChangeRequestSource::ExternalAgent,
+		);
 	}
 
 	/**

@@ -32,6 +32,15 @@ class ConditionGroup extends Base
 	}
 
 	/**
+	 * Conditions refer to fields of a document, so a value has no meaning outside of it.
+	 * @return bool
+	 */
+	public static function isContextFree(): bool
+	{
+		return false;
+	}
+
+	/**
 	 * Server render + self-bootstrap script that mounts the JS control from data-config.
 	 * Emitted independently of the render mode (by the EntitySelector example); selection
 	 * ("выбор выражения вместо значения") is meaningless for a condition tree and is suppressed.

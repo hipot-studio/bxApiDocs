@@ -172,7 +172,9 @@ class EditWorktimeManager extends WorktimeManager
 				$record->getId(),
 				$record->getRecordedBreakLength(),
 				$this->worktimeRecordForm->getFirstEventForm()->reason,
-				$this->worktimeRecordForm->device
+				$this->worktimeRecordForm->recordedBreakLength === null
+					? WorktimeEventTable::SYSTEM_EVENT_SOURCE
+					: $this->worktimeRecordForm->device
 			);
 			if ($this->needToSaveCompatibleReports())
 			{

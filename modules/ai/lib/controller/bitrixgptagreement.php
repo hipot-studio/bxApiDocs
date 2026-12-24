@@ -6,8 +6,9 @@ namespace Bitrix\AI\Controller;
 
 use Bitrix\AI\Controller\ActionFilter\CheckBitrixGptAgreementAccess;
 use Bitrix\AI\Services\BitrixGptAgreementService;
-use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\ActionFilter;
+use Bitrix\Main\Engine\ActionFilter\Attribute\Rule;
+use Bitrix\Main\Engine\Controller;
 
 /**
  * BitrixGPT agreement popup actions. Available to portal administrators only.
@@ -30,6 +31,8 @@ class BitrixGptAgreement extends Controller
 	 * @param BitrixGptAgreementService $agreementService
 	 * @return void
 	 */
+	#[Rule\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[Rule\Csrf]
 	public function acceptAction(BitrixGptAgreementService $agreementService): void
 	{
 		$agreementService->acceptAgreement();
@@ -41,6 +44,8 @@ class BitrixGptAgreement extends Controller
 	 * @param BitrixGptAgreementService $agreementService
 	 * @return void
 	 */
+	#[Rule\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[Rule\Csrf]
 	public function declineAction(BitrixGptAgreementService $agreementService): void
 	{
 		$agreementService->declineAgreement();
@@ -52,6 +57,8 @@ class BitrixGptAgreement extends Controller
 	 * @param BitrixGptAgreementService $agreementService
 	 * @return void
 	 */
+	#[Rule\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[Rule\Csrf]
 	public function skipAction(BitrixGptAgreementService $agreementService): void
 	{
 		$agreementService->skipAgreementPopup();

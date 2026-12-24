@@ -26,6 +26,7 @@ final class Refusal
 		. 'Try again in a moment.'
 	;
 	public const REQUEST_REJECTED_MESSAGE = 'The BI request was rejected. Check the request arguments and try again.';
+	private const REASON_RIGHTS_TARIFF = 'rightsTariff';
 	// Longest refusal the API composes is a couple of sentences plus a value list.
 	private const MAX_REFUSAL_LENGTH = 500;
 	// Integrator\Sender::parseJsonResponse() wraps a body it could not decode into an error of its own.
@@ -132,6 +133,27 @@ final class Refusal
 			ActAsFailure::isOutdatedInstance($errors) ? FailureCode::FeatureDisabled : FailureCode::AccessDenied,
 			$message,
 		);
+	}
+
+	/**
+	 * The plan has BI Builder but not the BI rights. The code is FeatureDisabled as for BI Builder switched off;
+	 * the marker in the data tells the two apart (see isRightsTariff()), the client text is chosen by the caller.
+	 */
+	public static function rightsTariff(): Result
+	{
+		return self::error(FailureCode::FeatureDisabled, 'The plan has no BI rights.')
+			->setData(['reason' => self::REASON_RIGHTS_TARIFF])
+		;
+	}
+
+	public static function isRightsTariff(Result $refused): bool
+	{
+		$error = $refused->getErrors()[0] ?? null;
+
+		return $error !== null
+			&& $error->getCode() === FailureCode::FeatureDisabled->value
+			&& ($refused->getData()['reason'] ?? null) === self::REASON_RIGHTS_TARIFF
+		;
 	}
 
 	public static function isOutdatedProxy(Result $refused): bool

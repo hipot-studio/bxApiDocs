@@ -7,6 +7,7 @@ use Bitrix\Intranet\Internals\Trait\Singleton;
 use Bitrix\Intranet\Site\FirstPage\FirstPageProvider;
 use Bitrix\Intranet\Site\FirstPage\MainFirstPage;
 use Bitrix\Intranet\UI\LeftMenu\Preset\Manager;
+use Bitrix\Main\Context;
 use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
@@ -14,7 +15,7 @@ use Bitrix\Main\Web\Uri;
 class FirstPage
 {
 	use Singleton;
-	private const FIRST_PAGE_LINK_CACHE = 'FIRST_PAGE_LINK_V3';
+	private const FIRST_PAGE_LINK_CACHE = 'FIRST_PAGE_LINK_V4';
 	private const FIRST_PAGE_LINK_CACHE_DIR = 'intranet/first_page';
 	private Cache $cache;
 
@@ -30,7 +31,18 @@ class FirstPage
 
 	public function getLink(): string
 	{
-		return $this->getUriFromCache()->getUri();
+		$uri = $this->getUriFromCache();
+		$request = Context::getCurrent()->getRequest();
+
+		if ($request->getQuery('COUPON_POPUP') === 'Y')
+		{
+			if ($request->getRequestedPage() === rtrim(SITE_DIR, '/') . '/index.php')
+			{
+				$uri->addParams(['COUPON_POPUP' => 'Y']);
+			}
+		}
+
+		return $uri->getUri();
 	}
 
 	public function clearCache(): void

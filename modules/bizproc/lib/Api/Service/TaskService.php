@@ -8,6 +8,7 @@ use Bitrix\Bizproc\Api\Request\TaskService\DelegateTasksRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\DoInlineTasksRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\DoTaskCollectionRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\DoTaskRequest;
+use Bitrix\Bizproc\Api\Request\TaskService\GetTaskCollectionStateRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\GetUserTaskRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\GetUserTaskListRequest;
 use Bitrix\Bizproc\Api\Request\TaskService\GetUserTaskByWorkflowIdRequest;
@@ -15,6 +16,7 @@ use Bitrix\Bizproc\Api\Response;
 use Bitrix\Bizproc\Api\Response\TaskService\DelegateTasksResponse;
 use Bitrix\Bizproc\Api\Response\TaskService\DoTaskCollectionResponse;
 use Bitrix\Bizproc\Api\Response\TaskService\DoTaskResponse;
+use Bitrix\Bizproc\Api\Response\TaskService\GetTaskCollectionStateResponse;
 use Bitrix\Bizproc\Api\Response\TaskService\GetUserTaskListResponse;
 use Bitrix\Bizproc\Api\Response\TaskService\GetUserTaskByWorkflowIdResponse;
 use Bitrix\Bizproc\BaseType;
@@ -24,10 +26,12 @@ use Bitrix\Bizproc\Public\Service\Task\UnArchiveTaskService;
 use Bitrix\Bizproc\Result;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
+use Bitrix\Bizproc\Workflow\Task\TaskUserTable;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentOutOfRangeException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Type\DateTime;
 
 class TaskService
 {
@@ -320,6 +324,129 @@ class TaskService
 	}
 
 	/**
+	 * Reads what became of every task of a set for the user, without changing anything: the page asks it
+	 * when the answer of doTaskCollection is lost. Only the rows of the user are read, so a task of
+	 * somebody else, a delegated one or one closed by another performer is answered as not found.
+	 */
+	public function getTaskCollectionState(GetTaskCollectionStateRequest $request): GetTaskCollectionStateResponse
+	{
+		$response = new GetTaskCollectionStateResponse();
+
+		if (count($request->taskIds) > self::DO_TASK_COLLECTION_LIMIT)
+		{
+			return $response->addError(
+				new Error(
+					Loc::getMessage(
+						'BIZPROC_LIB_API_TASK_SERVICE_DO_TASK_COLLECTION_ERROR_LIMIT_EXCEEDED',
+						['#LIMIT#' => self::DO_TASK_COLLECTION_LIMIT]
+					),
+					self::TASKS_LIMIT_EXCEEDED_ERROR_CODE
+				)
+			);
+		}
+
+		$checkAccessResult = $this->accessService->checkDoTasks($request->userId);
+		if (!$checkAccessResult->isSuccess())
+		{
+			return $response->addErrors($checkAccessResult->getErrors());
+		}
+
+		$states = $this->readTaskStatesOfUser($request->taskIds, $request->userId);
+		foreach ($request->taskIds as $taskId)
+		{
+			$response->addTaskState(
+				$taskId,
+				$states[$taskId] ?? GetTaskCollectionStateResponse::STATE_NOT_FOUND
+			);
+		}
+
+		return $response;
+	}
+
+	/**
+	 * @param int[] $taskIds
+	 * @return array<int, string> the state by the id of the task; a task without a row of the user is absent
+	 */
+	private function readTaskStatesOfUser(array $taskIds, int $userId): array
+	{
+		if (!$taskIds)
+		{
+			return [];
+		}
+
+		$rows = TaskUserTable::query()
+			->setSelect([
+				'TASK_ID',
+				'STATUS',
+				'DATE_UPDATE',
+				'TASK_STATUS' => 'USER_TASKS.STATUS',
+				'TASK_MODIFIED' => 'USER_TASKS.MODIFIED',
+			])
+			->whereIn('TASK_ID', $taskIds)
+			->where('USER_ID', $userId)
+			->exec()
+		;
+
+		$states = [];
+		while ($row = $rows->fetch())
+		{
+			$taskId = (int)$row['TASK_ID'];
+			if ($row['TASK_STATUS'] === null)
+			{
+				// a row left behind by a task that is gone
+				$states[$taskId] = GetTaskCollectionStateResponse::STATE_NOT_FOUND;
+			}
+			elseif ($this->isRefusedInTaskClosedByTimeout($row))
+			{
+				$states[$taskId] = $this->readStateOfRefusalInTimeout($row);
+			}
+			elseif ((int)$row['STATUS'] !== \CBPTaskUserStatus::Waiting)
+			{
+				$states[$taskId] = GetTaskCollectionStateResponse::STATE_DONE;
+			}
+			elseif ((int)$row['TASK_STATUS'] === \CBPTaskStatus::Running)
+			{
+				$states[$taskId] = GetTaskCollectionStateResponse::STATE_WAITING;
+			}
+			else
+			{
+				// the task is closed by another performer: nothing is left for the user to decide
+				$states[$taskId] = GetTaskCollectionStateResponse::STATE_NOT_FOUND;
+			}
+		}
+
+		return $states;
+	}
+
+	private function isRefusedInTaskClosedByTimeout(array $row): bool
+	{
+		return
+			(int)$row['TASK_STATUS'] === \CBPTaskStatus::Timeout
+			&& (int)$row['STATUS'] === \CBPTaskUserStatus::No
+		;
+	}
+
+	/**
+	 * The No of a task closed by its time is given either by the user or by the close itself, and nothing in the
+	 * row tells the two apart. CBPTaskService::update() writes the close of the task and answers its waiting users
+	 * No by the time of the database in the same second as MODIFIED, so only a No older than the close is surely
+	 * the decision of the user; any other is of unknown origin, and the state must not claim it.
+	 */
+	private function readStateOfRefusalInTimeout(array $row): string
+	{
+		if (
+			$row['DATE_UPDATE'] instanceof DateTime
+			&& $row['TASK_MODIFIED'] instanceof DateTime
+			&& $row['DATE_UPDATE']->getTimestamp() < $row['TASK_MODIFIED']->getTimestamp()
+		)
+		{
+			return GetTaskCollectionStateResponse::STATE_DONE;
+		}
+
+		return GetTaskCollectionStateResponse::STATE_WAITING;
+	}
+
+	/**
 	 * The rows the check below is fed with, the whole set in one select instead of a select per task; the
 	 * set is capped by DO_TASK_COLLECTION_LIMIT. The `@` prefix of a filter is understood by
 	 * CBPHelper::prepareSql and unfolds into a condition over the primary key of the whole list.
@@ -464,7 +591,13 @@ class TaskService
 		if ($taskIds)
 		{
 			$errors = [];
-			\CBPDocument::setTasksUserStatus($request->userId, $request->newTaskStatusId, $taskIds, $errors);
+			\CBPDocument::setTasksUserStatus(
+				$request->userId,
+				$request->newTaskStatusId,
+				$taskIds,
+				$errors,
+				$request->buttonId,
+			);
 
 			if ($errors)
 			{
@@ -530,17 +663,19 @@ class TaskService
 				$unArchiveTaskService = new UnArchiveTaskService($archive->getTasksData());
 				$taskData = $unArchiveTaskService->getTask($request->taskId);
 				$neededTaskUser = current(array_filter($taskData['USERS'], fn($taskUser) => $taskUser['USER_ID'] === $request->userId));
-				$userStatus = $neededTaskUser['STATUS'];
 
-				$task = [
-					'ID' => $taskData['ID'],
-					'NAME' => $taskData['NAME'],
-					'WORKFLOW_ID' => $archive->getWorkflowId(),
-					'DESCRIPTION' => $taskData['DESCRIPTION'],
-					'STATUS' => $taskData['STATUS'],
-					'USER_STATUS' => $userStatus,
-					'DELEGATION_TYPE' => null,
-				];
+				if ($neededTaskUser)
+				{
+					$task = [
+						'ID' => $taskData['ID'],
+						'NAME' => $taskData['NAME'],
+						'WORKFLOW_ID' => $archive->getWorkflowId(),
+						'DESCRIPTION' => $taskData['DESCRIPTION'],
+						'STATUS' => $taskData['STATUS'],
+						'USER_STATUS' => $neededTaskUser['STATUS'],
+						'DELEGATION_TYPE' => null,
+					];
+				}
 			}
 		}
 

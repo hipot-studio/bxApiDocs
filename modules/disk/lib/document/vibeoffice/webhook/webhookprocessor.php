@@ -14,11 +14,13 @@ use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
 use Bitrix\Disk\Document\Vibeoffice\HostDocumentKey;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DatabaseErrorDiagnostic;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DatabaseFailureResult;
+use Bitrix\Disk\Document\Vibeoffice\MissingDocumentCopy;
 use Bitrix\Disk\Document\Vibeoffice\MissingDocumentRefusal;
 use Bitrix\Disk\Document\Vibeoffice\Models\SavedSnapshotTable;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\SavedDocumentWriterInterface;
 use Bitrix\Disk\Document\Vibeoffice\SavedDocumentWriter;
+use Bitrix\Disk\Document\Vibeoffice\SavedFinalizationAgent;
 use Bitrix\Disk\Document\Vibeoffice\SaveRecovery;
 use Bitrix\Disk\Document\Vibeoffice\SaveRecoveryReference;
 use Bitrix\Disk\Document\Vibeoffice\SavedFileDownloader;
@@ -49,9 +51,11 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DiagnosticContext;
 use Bitrix\Disk\Document\Vibeoffice\Logging\SaveFailureDiagnostic;
 use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
+use Bitrix\Disk\Document\Vibeoffice\Logging\SafeEventFormatter;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\MimeType;
 use Closure;
 use Throwable;
@@ -141,6 +145,9 @@ final class WebhookProcessor
 	private SessionRegistry $registry;
 	private WebhookScopeResolver $scopeResolver;
 	private array $deliveryObservation = ['result' => null, 'outcome' => null];
+	private bool $redeliveryActivated = false;
+	private bool $lostSettlementIncomplete = false;
+	private ?string $deliveryReason = null;
 	private ?int $activeDeliveryId = null;
 	private ?string $activeEvent = null;
 	private ?string $activeDocumentCorrelationId = null;
@@ -150,6 +157,7 @@ final class WebhookProcessor
 	private SavedDocumentWriterInterface $savedDocumentWriter;
 	private readonly bool $savedDocumentWriterInjected;
 	private ?PlatformSource $source = null;
+	private bool $completingWrittenSave = false;
 	private readonly bool $legacyUploaderInjected;
 	private readonly SavedSnapshotProofResolver $snapshotProofResolver;
 	private readonly MissingDocumentRefusal $missingDocumentRefusal;
@@ -208,7 +216,30 @@ final class WebhookProcessor
 
 	public function getDeliveryObservation(): array
 	{
-		return $this->deliveryObservation;
+		return $this->deliveryObservation + ($this->redeliveryActivated ? ['redelivery' => true] : []);
+	}
+
+	public function getFailureObservation(Result $result): array
+	{
+		$error = $result->getError();
+		$data = $error?->getCustomData();
+		$data = is_array($data) ? $data : [];
+		$reason = $data['terminalDebt']['kind'] ?? $data['reasonCode'] ?? $this->diagnosticReason;
+		$stage = match ($reason)
+		{
+			'download_failed', 'downloaded_file_unreadable', 'url_rejected', 'file_too_large' => 'download',
+			default => $result instanceof DatabaseFailureResult
+				? ($result->getStage() ?? $this->diagnosticStage)
+				: $this->diagnosticStage,
+		};
+
+		return ['stage' => $stage, 'reason_code' => $reason] + $this->activeDiagnosticFields;
+	}
+
+	/** The closed reason of the delivery decision, see SafeEventFormatter::DELIVERY_REASONS. */
+	public function getDeliveryReason(): ?string
+	{
+		return $this->deliveryReason;
 	}
 
 	public function getSelectedSource(): ?PlatformSource
@@ -245,7 +276,11 @@ final class WebhookProcessor
 	private function processDelivery(int $deliveryId, string $event, array $payload): Result
 	{
 		$this->initializeDeliveryObservation($deliveryId, $event, $payload);
-		$result = $this->dispatch($deliveryId, $event, $payload);
+		// A written save is held by Disk whatever its completion, so its repeat waits for no lock another request
+		// holds: the platform reads no answer after its deadline, and Disk completes the save itself.
+		$result = $event === self::EVENT_SAVED && $this->isWrittenRepeat($deliveryId, $payload)
+			? DocumentStateRepository::withoutLockWait(fn(): Result => $this->dispatch($deliveryId, $event, $payload, 0))
+			: $this->dispatch($deliveryId, $event, $payload);
 		if ($result->isSuccess())
 		{
 			return $event === self::EVENT_SAVED
@@ -256,18 +291,29 @@ final class WebhookProcessor
 		{
 			$this->logWebhookDiagnostic('dispatch', 'delivery_exception', databaseFailure: $result);
 		}
+		if ($this->lostSettlementIncomplete)
+		{
+			return $result;
+		}
 		if ($event === self::EVENT_SAVED)
 		{
+			if ($result->getError()?->getCode() === 'vibeoffice_audit_failed')
+			{
+				// The current connection can still see the write after a failed commit.
+				return $result;
+			}
 			$missingReason = $result->getData()['documentNotFoundReason'] ?? null;
 			if ($missingReason !== null && $missingReason !== $this->diagnosticReason)
 			{
 				$this->observeFailure($result, $this->diagnosticStage);
 			}
 			$refusal = $this->persistProvenSavedRefusal($deliveryId, $payload, $result);
+			if ($refusal !== null)
+			{
+				return $refusal->isSuccess() ? $this->attachSavedApplyAcknowledgement($refusal, $deliveryId, $payload) : $refusal;
+			}
 
-			return $refusal === null
-				? $result
-				: $this->attachSavedApplyAcknowledgement($refusal, $deliveryId, $payload);
+			return $this->acknowledgeWrittenSave($deliveryId, $payload, $result) ?? $result;
 		}
 		if (!WebhookEventPolicy::isPermanentFailure($result))
 		{
@@ -287,6 +333,11 @@ final class WebhookProcessor
 	private function initializeDeliveryObservation(int $deliveryId, string $event, array $payload): void
 	{
 		$this->deliveryObservation = ['result' => null, 'outcome' => null];
+		$this->redeliveryActivated = false;
+		// A lockless written-save repeat may acknowledge only after checking the lost list.
+		$this->lostSettlementIncomplete = $event === self::EVENT_SAVED && !$this->source->departing
+			&& $this->getLostDeliveries($payload) !== [];
+		$this->deliveryReason = null;
 		$this->activeDeliveryId = $deliveryId > 0 ? $deliveryId : null;
 		$this->activeEvent = $event;
 		$this->activeDocumentCorrelationId = null;
@@ -314,7 +365,16 @@ final class WebhookProcessor
 			return null;
 		}
 		$reason = (string)$errors[0]->getCode();
-		if (!in_array($reason, self::SAVED_FINAL_REFUSAL_REASONS, true))
+		if ($reason === SavedDocumentWriter::ERROR_SAVED_FILE_MISSING)
+		{
+			// The download runs only before the version is written, so the save can never be written.
+			if (!$this->supportsSavedApplyAck || array_key_exists('save_recovery_id', $payload))
+			{
+				return null;
+			}
+			$reason = 'file_missing';
+		}
+		elseif (!in_array($reason, self::SAVED_FINAL_REFUSAL_REASONS, true))
 		{
 			return null;
 		}
@@ -333,26 +393,55 @@ final class WebhookProcessor
 		try
 		{
 			$delivery = $this->getDelivery($deliveryId);
-			if (!$delivery || $delivery['EVENT'] !== self::EVENT_SAVED
-				|| $delivery['HOST_DOC_KEY'] !== ($payload['host_doc_key'] ?? null)
+			$key = $payload['host_doc_key'] ?? null;
+			if (!$delivery || $delivery['EVENT'] !== self::EVENT_SAVED || !is_string($key)
+				|| $delivery['HOST_DOC_KEY'] !== $key
 				|| !is_int($payload['snapshot_seq'] ?? null)
-				|| (int)$delivery['SNAPSHOT_SEQ'] !== $payload['snapshot_seq']
-				|| !in_array($delivery['STATUS'], [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED], true))
+				|| (int)$delivery['SNAPSHOT_SEQ'] !== $payload['snapshot_seq'])
 			{
 				return null;
 			}
-			$updated = DeliveryTable::update((int)$delivery['ID'], [
-				'STATUS' => DeliveryTable::STATUS_DONE,
-				'OUTCOME' => DeliveryTable::OUTCOME_REFUSED,
-				'REASON' => $reason,
-				'PROCESSED_TIME' => new DateTime(),
-			]);
+			$persist = function (?array $state = null) use ($delivery, $reason): Result {
+				$current = $state === null ? $delivery : DocumentStateRepository::fetchForUpdate(
+					DeliveryTable::query()->setSelect(['*'])->where('ID', (int)$delivery['ID']),
+				);
+				if (!$current
+					|| !in_array($current['STATUS'], [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED], true))
+				{
+					return new Result();
+				}
+				if ($state !== null && $this->documentStateRepository->isDeliveryCoveredBySaveRecoveryCopy(
+					$state, $current, SaveRecoveryReference::readCopyRecord($state),
+				))
+				{
+					return $this->invalidSaveRecoveryDelivery();
+				}
 
-			if ($updated->isSuccess())
+				return DeliveryTable::update((int)$current['ID'], [
+					'STATUS' => DeliveryTable::STATUS_DONE,
+					'OUTCOME' => DeliveryTable::OUTCOME_REFUSED,
+					'REASON' => $reason,
+					'PROCESSED_TIME' => new DateTime(),
+				])->setData(['refused' => true]);
+			};
+			$updated = $this->documentStateRepository->getByKey($key) !== null
+				? $this->documentStateRepository->withLockedDocument($key, $persist) : $persist();
+			if ($updated->getError()?->getCode() === 'vibeoffice_save_recovery_mismatch')
 			{
-				$this->deliveryObservation = ['result' => 'refused', 'outcome' => DeliveryTable::OUTCOME_REFUSED];
+				return $updated;
 			}
-			return $updated->isSuccess() ? new Result() : null;
+
+			if (!$updated->isSuccess() || ($updated->getData()['refused'] ?? false) !== true)
+			{
+				return null;
+			}
+			$this->deliveryObservation = ['result' => 'refused', 'outcome' => DeliveryTable::OUTCOME_REFUSED];
+			if ($reason === 'file_missing')
+			{
+				return $this->preserveMissingDocument($this->getDelivery($deliveryId), $payload, replay: false);
+			}
+
+			return new Result();
 		}
 		finally
 		{
@@ -370,17 +459,188 @@ final class WebhookProcessor
 		}
 	}
 
-	private function attachSavedApplyAcknowledgement(Result $result, int $deliveryId, array $payload): Result
+	/**
+	 * A save refused because its snapshot was gone on the platform is decided again by its repeat: the refusal is
+	 * about the availability of the snapshot, and the platform repeats the delivery once it has the snapshot again.
+	 * A refusal because the document is deleted on Disk stands: a deleted Disk object never comes back, and that
+	 * refusal is never written while the object exists. Null when the recorded refusal stands.
+	 */
+	private function reopenUnavailableSnapshot(array $delivery, array $payload, string $key): ?Result
+	{
+		if ($delivery['REASON'] !== 'file_missing' || !$this->supportsSavedApplyAck
+			|| array_key_exists('save_recovery_id', $payload) || MissingDocumentCopy::readReceipt($delivery, $payload) !== [])
+		{
+			return null;
+		}
+		$state = $this->documentStateRepository->getByKey($key);
+		if (!$state || (int)$state['OBJECT_ID'] <= 0
+			|| !ObjectTable::query()->setSelect(['ID'])->where('ID', (int)$state['OBJECT_ID'])->fetch())
+		{
+			return null;
+		}
+
+		return $this->writeDelivery([
+			'ID' => (int)$delivery['ID'],
+			'STATUS' => DeliveryTable::STATUS_PENDING,
+			'OUTCOME' => null,
+			'REASON' => null,
+			'PROCESSED_TIME' => new DateTime(),
+		]);
+	}
+
+	/** Whether the delivery is a repeat of a save whose version Disk has written, by its ledger row alone. */
+	private function isWrittenRepeat(int $deliveryId, array $payload): bool
+	{
+		if (!$this->supportsSavedApplyAck || $this->completingWrittenSave || $deliveryId <= 0
+			|| array_key_exists('save_recovery_id', $payload) || !is_int($payload['snapshot_seq'] ?? null))
+		{
+			return false;
+		}
+		try
+		{
+			$delivery = $this->getDelivery($deliveryId);
+		}
+		catch (Throwable)
+		{
+			return false;
+		}
+
+		return $delivery !== null && $delivery['EVENT'] === self::EVENT_SAVED
+			&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_APPLIED
+			&& in_array($delivery['STATUS'], [DeliveryTable::STATUS_APPLIED, DeliveryTable::STATUS_DONE], true)
+			&& $delivery['HOST_DOC_KEY'] === ($payload['host_doc_key'] ?? null)
+			&& (int)$delivery['SNAPSHOT_SEQ'] === $payload['snapshot_seq'];
+	}
+
+	/**
+	 * A written version may be acknowledged once Disk has completed the save or owns its completion.
+	 */
+	private function acknowledgeWrittenSave(int $deliveryId, array $payload, Result $failure): ?Result
+	{
+		$changedEnvelope = array_filter(
+			$failure->getErrors(), static fn(Error $error): bool => $error->getCode() === 'validation',
+		);
+		// Only a repeat of the delivery is answered: a changed envelope is never acknowledged.
+		if (!$this->supportsSavedApplyAck || $this->completingWrittenSave || $changedEnvelope !== []
+			|| array_key_exists('save_recovery_id', $payload))
+		{
+			return null;
+		}
+		try
+		{
+			// A delivery answered before its lock was taken is not validated yet.
+			$classification = (new WebhookEventPolicy())->classify(self::EVENT_SAVED, $payload);
+			$policy = $classification->getData();
+			if (!$classification->isSuccess() || (!$policy['identityKnown'] && !$policy['legacy']))
+			{
+				return null;
+			}
+			$acknowledged = $this->attachSavedApplyAcknowledgement(new Result(), $deliveryId, $payload, written: true);
+			$ack = $acknowledged->getData()['ack'] ?? null;
+			if (!$acknowledged->isSuccess() || ($ack['outcome'] ?? null) !== DeliveryTable::OUTCOME_APPLIED)
+			{
+				return null;
+			}
+			$delivery = $this->getDelivery($deliveryId);
+			if (!$delivery)
+			{
+				return null;
+			}
+		}
+		catch (Throwable)
+		{
+			return null;
+		}
+		// Keep platform redelivery available if Disk could not queue the remaining work.
+		if ($this->needsWrittenCompletion($delivery, $policy)
+			&& !SavedFinalizationAgent::schedule((int)$delivery['ID'], $payload))
+		{
+			$this->logUnscheduledCompletion();
+
+			return null;
+		}
+		$this->deliveryObservation = ['result' => 'applied', 'outcome' => DeliveryTable::OUTCOME_APPLIED];
+		$this->logWebhookDiagnostic('saved', 'save_deferred', stage: 'finalize', reason: 'finalization_failed');
+
+		return $acknowledged;
+	}
+
+	/**
+	 * Whether a written save still waits for a completion no one owns: its finalization, or its notification when no
+	 * notification is queued. The platform does not repeat a save answered as applied.
+	 */
+	private function needsWrittenCompletion(array $delivery, array $policy): bool
+	{
+		if ($delivery['STATUS'] === DeliveryTable::STATUS_APPLIED)
+		{
+			return true;
+		}
+		if ($delivery['STATUS'] !== DeliveryTable::STATUS_DONE || (int)$delivery['NOTIFIED'] === 1
+			|| DeliveryTable::isSavedNotificationSkipped($delivery))
+		{
+			return false;
+		}
+
+		return $policy['legacy'] || !$policy['identityKnown']
+			|| !SavedNotificationAgent::isScheduled((int)$delivery['ID'], $policy['editorKey'], $policy['rev']);
+	}
+
+	/** Record why a written save still needs a platform retry. */
+	private function logUnscheduledCompletion(): void
+	{
+		try
+		{
+			LoggerProvider::get(self::LOGGER_ID)->error('vibeoffice webhook diagnostic', [
+				'operation' => 'saved',
+				'code' => 'delivery_exception',
+				'exception_class' => null,
+				'delivery_id' => $this->activeDeliveryId,
+				'document_correlation_id' => $this->activeDocumentCorrelationId,
+				'event' => $this->activeEvent,
+				'stage' => 'finalize',
+				'reason_code' => 'finalization_failed',
+				'httpStatus' => null,
+			] + $this->activeDiagnosticFields);
+		}
+		catch (Throwable)
+		{
+			// Diagnostic failures do not change the answer.
+		}
+	}
+
+	/**
+	 * Repeats a written save the platform no longer delivers. A failure stays a failure: its caller retries it.
+	 */
+	public function completeWrittenSave(int $deliveryId, array $payload): Result
+	{
+		$this->completingWrittenSave = true;
+		try
+		{
+			return $this->process($deliveryId, self::EVENT_SAVED, $payload);
+		}
+		finally
+		{
+			$this->completingWrittenSave = false;
+		}
+	}
+
+	private function attachSavedApplyAcknowledgement(
+		Result $result,
+		int $deliveryId,
+		array $payload,
+		bool $written = false,
+	): Result
 	{
 		$hostDocKey = $payload['host_doc_key'] ?? null;
 		$snapshotSeq = $payload['snapshot_seq'] ?? null;
 		$delivery = $this->getDelivery($deliveryId);
+		$status = $delivery['STATUS'] ?? null;
 		if (
 			!is_string($hostDocKey)
 			|| !is_int($snapshotSeq)
 			|| $delivery === null
 			|| $delivery['EVENT'] !== self::EVENT_SAVED
-			|| $delivery['STATUS'] !== DeliveryTable::STATUS_DONE
+			|| ($status !== DeliveryTable::STATUS_DONE && !($written && $status === DeliveryTable::STATUS_APPLIED))
 			|| $delivery['HOST_DOC_KEY'] !== $hostDocKey
 			|| ($delivery['SNAPSHOT_SEQ'] === null ? null : (int)$delivery['SNAPSHOT_SEQ']) !== $snapshotSeq
 		)
@@ -389,6 +649,10 @@ final class WebhookProcessor
 		}
 
 		$outcome = $delivery['OUTCOME'] ?? null;
+		if ($written && $outcome !== DeliveryTable::OUTCOME_APPLIED)
+		{
+			return $result;
+		}
 		if ($delivery['REASON'] === DeliveryTable::REASON_FORGOTTEN_COPY)
 		{
 			$state = $this->documentStateRepository->getByKey($hostDocKey);
@@ -412,6 +676,10 @@ final class WebhookProcessor
 		{
 			$this->deliveryObservation = ['result' => $outcome, 'outcome' => $outcome];
 		}
+		if ($outcome === DeliveryTable::OUTCOME_IGNORED)
+		{
+			$this->observeDeliveryReason($delivery['REASON'] ?? null);
+		}
 		$ack = ['deliveryId' => $deliveryId, 'outcome' => $outcome];
 		if ($outcome === DeliveryTable::OUTCOME_APPLIED
 			&& (int)$delivery['RESULT_OBJECT_ID'] > 0
@@ -424,19 +692,27 @@ final class WebhookProcessor
 		elseif (in_array($outcome, [DeliveryTable::OUTCOME_REFUSED, DeliveryTable::OUTCOME_IGNORED], true)
 			&& is_string($delivery['REASON']) && $delivery['REASON'] !== '')
 		{
-			$ack['reason'] = $delivery['REASON'] === DeliveryTable::REASON_CONFIRMED_OLDER_REVISION
-				? 'foreign_scope' : $delivery['REASON'];
+			$ack['reason'] = match ($delivery['REASON'])
+			{
+				DeliveryTable::REASON_CONFIRMED_OLDER_REVISION => 'foreign_scope',
+				DeliveryTable::REASON_PLATFORM_LOST => 'stale_snapshot',
+				default => $delivery['REASON'],
+			};
 		}
 		else
 		{
 			return $result;
 		}
 		$ack['snapshotSeq'] = $snapshotSeq;
+		if ($this->supportsSavedApplyAck)
+		{
+			$ack += MissingDocumentCopy::readReceipt($delivery, $payload);
+		}
 
 		return $result->setData($result->getData() + ['ack' => $ack]);
 	}
 
-	private function dispatch(int $deliveryId, string $event, array $payload): Result
+	private function dispatch(int $deliveryId, string $event, array $payload, int $lockTimeout = self::LOCK_TIMEOUT): Result
 	{
 		if ($deliveryId <= 0)
 		{
@@ -453,7 +729,7 @@ final class WebhookProcessor
 			));
 		}
 		$lockName = self::LOCK_NAME_PREFIX . $deliveryId;
-		$connection = $this->acquireDeliveryLock($lockName);
+		$connection = $this->acquireDeliveryLock($lockName, $lockTimeout);
 		if ($connection === null)
 		{
 			return $this->observeFailure(
@@ -491,24 +767,41 @@ final class WebhookProcessor
 				{
 					return $this->invalidSaveRecoveryDelivery();
 				}
-				if ($delivery['STATUS'] === DeliveryTable::STATUS_DONE
-					&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_APPLIED)
-				{
-					$this->deliveryObservation = ['result' => 'duplicate', 'outcome' => DeliveryTable::OUTCOME_APPLIED];
-
-					return new Result();
-				}
 			}
 			elseif ($delivery && $delivery['REASON'] === DeliveryTable::REASON_SAVE_RECOVERY)
 			{
 				return $this->invalidSaveRecoveryDelivery();
 			}
-			$replayHistoricalForgotten = $delivery && $event === self::EVENT_SAVED
+			$extensionResult = $this->processDeliveryExtensions($event, $payload, $delivery);
+			if (!$extensionResult->isSuccess())
+			{
+				return $extensionResult;
+			}
+			if (($extensionResult->getData()['reloadDelivery'] ?? false) === true)
+			{
+				$delivery = $this->getDelivery($deliveryId);
+			}
+			if (($extensionResult->getData()['duplicateRedelivery'] ?? false) === true)
+			{
+				$this->deliveryObservation = ['result' => 'duplicate', 'outcome' => DeliveryTable::OUTCOME_IGNORED];
+
+				return new Result();
+			}
+			if (array_key_exists('save_recovery_id', $payload)
+				&& ($delivery['STATUS'] ?? null) === DeliveryTable::STATUS_DONE
+				&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_APPLIED)
+			{
+				$this->deliveryObservation = ['result' => 'duplicate', 'outcome' => DeliveryTable::OUTCOME_APPLIED];
+
+				return new Result();
+			}
+			$replayForeignScope = $delivery && $event === self::EVENT_SAVED
 				&& $delivery['STATUS'] === DeliveryTable::STATUS_DONE
 				&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_IGNORED && $delivery['REASON'] === 'foreign_scope'
 				&& $delivery['HOST_DOC_KEY'] !== null && $delivery['SNAPSHOT_SEQ'] !== null
 				&& ($payload['snapshot_seq'] ?? null) === (int)$delivery['SNAPSHOT_SEQ']
-				&& $this->canReplayHistoricalForgotten($delivery['HOST_DOC_KEY'], $payload);
+				&& ($this->canReplayHistoricalForgotten($delivery['HOST_DOC_KEY'], $payload)
+					|| $this->canReplayPriorRoomSave($delivery['HOST_DOC_KEY'], $payload));
 			if ($delivery && $event === self::EVENT_SAVED
 				&& $delivery['STATUS'] === DeliveryTable::STATUS_DONE
 				&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_REFUSED)
@@ -542,6 +835,7 @@ final class WebhookProcessor
 				if (!$classification->isSuccess() || $policy['legacy'] || !$policy['identityKnown']
 					|| ($delivery['REASON'] === 'validation' && !HostDocumentKey::isStable($policy['hostDocKey'])
 						&& (!$state || !HostDocumentKey::matchesSharedEditScope($state, $policy['hostDocKey'])))
+					|| ($policy['source'] !== 'save' && MissingDocumentCopy::readStoredReceipt($delivery) !== [])
 					|| $policy['snapshotSeq'] !== (int)$delivery['SNAPSHOT_SEQ'])
 				{
 					return $this->observeFailure(
@@ -549,19 +843,32 @@ final class WebhookProcessor
 						'validation', 'snapshot_identity_mismatch',
 					);
 				}
-				$this->deliveryObservation = ['result' => 'duplicate', 'outcome' => DeliveryTable::OUTCOME_REFUSED];
+				$reopened = $this->reopenUnavailableSnapshot($delivery, $payload, $policy['hostDocKey']);
+				if ($reopened === null)
+				{
+					$this->deliveryObservation = ['result' => 'duplicate', 'outcome' => DeliveryTable::OUTCOME_REFUSED];
 
-				return new Result();
+					return $this->preserveMissingDocument($delivery, $payload, replay: true);
+				}
+				if (!$reopened->isSuccess())
+				{
+					return $reopened;
+				}
+				$delivery = $this->getDelivery($deliveryId);
 			}
 			if ($delivery && $delivery['STATUS'] === DeliveryTable::STATUS_DONE
 				&& !$this->isLegacyTerminalDelivery($delivery)
-				&& !$replayHistoricalForgotten
+				&& !$replayForeignScope
 				&& ($event !== self::EVENT_SAVED || $delivery['HOST_DOC_KEY'] === null || (int)$delivery['RESULT_OBJECT_ID'] <= 0))
 			{
 				$this->deliveryObservation = [
 					'result' => 'duplicate',
 					'outcome' => $this->knownDeliveryOutcome($delivery['OUTCOME'] ?? null),
 				];
+				if (($delivery['OUTCOME'] ?? null) === DeliveryTable::OUTCOME_IGNORED)
+				{
+					$this->observeDeliveryReason($delivery['REASON'] ?? null);
+				}
 				return new Result();
 			}
 
@@ -670,7 +977,7 @@ final class WebhookProcessor
 			}
 
 			if ($delivery && $delivery['STATUS'] === DeliveryTable::STATUS_DONE
-				&& !$this->isLegacyTerminalDelivery($delivery) && !$replayHistoricalForgotten)
+				&& !$this->isLegacyTerminalDelivery($delivery) && !$replayForeignScope)
 			{
 				if (($delivery['SNAPSHOT_SEQ'] === null ? null : (int)$delivery['SNAPSHOT_SEQ']) !== $policy['snapshotSeq'])
 				{
@@ -773,6 +1080,7 @@ final class WebhookProcessor
 				{
 					return (new Result())->addError(new Error(
 						'Terminal placement is waiting for an open response.', 'vibeoffice_terminal_proof_busy',
+						['terminalDebt' => ['kind' => 'open_response']],
 					));
 				}
 
@@ -852,13 +1160,146 @@ final class WebhookProcessor
 		}
 	}
 
-	private function acquireDeliveryLock(string $lockName): ?Connection
+	private function getLostDeliveries(array $payload): array
+	{
+		$lost = $payload['lost_deliveries_v1'] ?? null;
+
+		return is_array($lost) && array_is_list($lost) ? $lost : [];
+	}
+
+	private function processDeliveryExtensions(string $event, array $payload, ?array $delivery): Result
+	{
+		$lost = $this->getLostDeliveries($payload);
+		$hasLost = $lost !== [];
+		$marker = $payload['redelivery_id'] ?? null;
+		$hasMarker = $event === self::EVENT_SAVED && $delivery !== null
+			&& !array_key_exists('save_recovery_id', $payload) && DeliveryTable::isRedeliveryId($marker);
+		if ((!$hasLost && !$hasMarker) || $this->source->departing
+			|| !in_array($event, [self::EVENT_SAVED, self::EVENT_SESSION_CLOSED], true))
+		{
+			return new Result();
+		}
+
+		$classification = (new WebhookEventPolicy())->classify($event, $payload);
+		if (!$classification->isSuccess() || $classification->getData()['hostDocKey'] === '')
+		{
+			return new Result();
+		}
+		$policy = $classification->getData();
+		if ($hasLost)
+		{
+			$this->lostSettlementIncomplete = true;
+			$settled = (new LostDeliveries($this->documentStateRepository))->settle($policy['hostDocKey'], $lost);
+			if (!$settled->isSuccess())
+			{
+				return $settled;
+			}
+			$settlement = $settled->getData();
+			try
+			{
+				LoggerProvider::get(self::LOGGER_ID)->info('vibeoffice webhook diagnostic', [
+					'operation' => 'dispatch', 'code' => 'lost_deliveries_settled', 'delivery_id' => $this->activeDeliveryId,
+					'event' => $event, 'document_correlation_id' => $this->activeDocumentCorrelationId,
+					'closed_count' => $settlement['closedCount'], 'copied_count' => $settlement['copiedCount'],
+				]);
+			}
+			catch (Throwable)
+			{
+				// Diagnostics must not change an already committed settlement.
+			}
+			$unresolved = $settlement['oldestUnresolvedCopySeq'];
+			if ($event === self::EVENT_SAVED && $unresolved !== null
+				&& ($policy['snapshotSeq'] === null || $unresolved <= $policy['snapshotSeq']))
+			{
+				return (new Result())->addError(new Error('A lost save still needs a copy.', 'vibeoffice_state_failed'));
+			}
+			$this->lostSettlementIncomplete = false;
+			if ($hasMarker)
+			{
+				$delivery = $this->getDelivery((int)$delivery['DELIVERY_ID']);
+			}
+		}
+		$reopened = $hasMarker && ($delivery['STATUS'] ?? null) === DeliveryTable::STATUS_DONE
+			&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_IGNORED
+			? $this->activateRedelivery($delivery, $policy, $marker) : new Result();
+		if (!$reopened->isSuccess())
+		{
+			return $reopened;
+		}
+		$this->redeliveryActivated = ($reopened->getData()['activated'] ?? false) === true;
+
+		return $reopened->setData($reopened->getData() + ['reloadDelivery' => $hasLost || $this->redeliveryActivated]);
+	}
+
+	private function activateRedelivery(array $delivery, array $policy, string $marker): Result
+	{
+		$key = $policy['hostDocKey'];
+		if ($delivery['HOST_DOC_KEY'] !== $key || $delivery['SNAPSHOT_SEQ'] === null
+			|| (int)$delivery['SNAPSHOT_SEQ'] !== $policy['snapshotSeq']
+			|| $delivery['REASON'] === DeliveryTable::REASON_SAVE_RECOVERY
+			|| !DeliveryTable::getEntity()->hasField('SAVE_RECOVERY_PERMIT'))
+		{
+			return new Result();
+		}
+		if ($delivery['REASON'] === 'foreign_scope' && DeliveryTable::readRedeliveryId($delivery) !== $marker)
+		{
+			return new Result();
+		}
+
+		return $this->documentStateRepository->withLockedDocument($key, function (array $state) use (
+			$delivery, $policy, $marker,
+		): Result {
+			$row = DocumentStateRepository::fetchForUpdate(DeliveryTable::query()->setSelect(['*'])
+				->where('ID', (int)$delivery['ID']));
+			if (!$row || $row['EVENT'] !== self::EVENT_SAVED || $row['HOST_DOC_KEY'] !== $state['HOST_DOC_KEY']
+				|| (int)$row['SNAPSHOT_SEQ'] !== $policy['snapshotSeq']
+				|| $row['STATUS'] !== DeliveryTable::STATUS_DONE || $row['OUTCOME'] !== DeliveryTable::OUTCOME_IGNORED
+				|| $row['REASON'] === DeliveryTable::REASON_SAVE_RECOVERY
+				|| !$this->documentStateRepository->isInCurrentNamespace($state)
+				|| !$this->documentStateRepository->matchesDeliveryNamespace($state, $row)
+				|| $this->documentStateRepository->isDeliveryCoveredBySaveRecoveryCopy(
+					$state, $row, SaveRecoveryReference::readCopyRecord($state),
+				))
+			{
+				return new Result();
+			}
+			$stored = $row['SAVE_RECOVERY_PERMIT'] ?? '';
+			$storedMarker = DeliveryTable::readRedeliveryId($row);
+			if ($stored !== '' && $storedMarker === null)
+			{
+				return new Result();
+			}
+			if ($storedMarker === $marker)
+			{
+				return (new Result())->setData(['duplicateRedelivery' => true]);
+			}
+			if ($row['REASON'] === 'foreign_scope')
+			{
+				return new Result();
+			}
+			$updated = DeliveryTable::update((int)$row['ID'], [
+				'SAVE_RECOVERY_PERMIT' => Json::encode(['kind' => DeliveryTable::PERMIT_KIND_REDELIVERY, 'id' => $marker]),
+				'STATUS' => (int)$row['STAGED_FILE_ID'] > 0 ? DeliveryTable::STATUS_STAGED : DeliveryTable::STATUS_PENDING,
+				'OUTCOME' => null,
+				'REASON' => null,
+				'RESULT_OBJECT_ID' => null,
+				'RESULT_VERSION_ID' => null,
+				'RESULT_CONTENT_VERSION' => null,
+				'NOTIFIED' => 0,
+				'PROCESSED_TIME' => new DateTime(),
+			]);
+
+			return $updated->isSuccess() ? $updated->setData(['activated' => true]) : $updated;
+		});
+	}
+
+	private function acquireDeliveryLock(string $lockName, int $timeout = self::LOCK_TIMEOUT): ?Connection
 	{
 		$connection = $this->getDeliveryLockConnection();
 		$locked = false;
 		try
 		{
-			$locked = $connection->lock($lockName, self::LOCK_TIMEOUT);
+			$locked = $connection->lock($lockName, $timeout);
 
 			return $locked ? $connection : null;
 		}
@@ -985,8 +1426,17 @@ final class WebhookProcessor
 			'ignored',
 		);
 		$this->deliveryObservation = ['result' => 'ignored', 'outcome' => DeliveryTable::OUTCOME_IGNORED];
+		$this->observeDeliveryReason($reason);
 
 		return $this->markDeliveryProcessed($deliveryId, $event, null, ['HOST_DOC_KEY' => $key]);
+	}
+
+	private function observeDeliveryReason(mixed $reason): void
+	{
+		if (in_array($reason, SafeEventFormatter::DELIVERY_REASONS, true))
+		{
+			$this->deliveryReason = $reason;
+		}
 	}
 
 	private function invalidSaveRecoveryDelivery(): Result
@@ -1029,6 +1479,32 @@ final class WebhookProcessor
 			&& $this->documentStateRepository->isKnownHistoricalPlacement($state, $placement['editorKey'], $placement['rev']);
 	}
 
+	/** A save of an earlier room ignored before the platform could vouch for the newer rooms is decided again. */
+	private function canReplayPriorRoomSave(string $key, array $payload): bool
+	{
+		$event = (new WebhookEventPolicy())->classify(self::EVENT_SAVED, $payload);
+		$placement = $event->getData();
+		if (!$event->isSuccess() || $placement['legacy'] || !$placement['identityKnown']
+			|| !($placement['newerRoomsContainSnapshot'] ?? false))
+		{
+			return false;
+		}
+		$scope = $this->scopeResolver->resolveState($key);
+		$state = $scope->getData()['state'] ?? null;
+		if (!$scope->isSuccess() || !$state || SharedSessionScope::version($state) !== 1
+			|| (int)$state['SESSION_TYPE'] !== DocumentSession::TYPE_EDIT || (int)$state['VERSION_ID'] !== 0
+			|| $placement['snapshotSeq'] <= (int)$state['LAST_SNAPSHOT_SEQ'])
+		{
+			return false;
+		}
+		$namespaces = new PlatformNamespace($this->getConfiguration());
+
+		return in_array($state['NAMESPACE'], $namespaces->deliveryValues($this->source->namespace), true)
+			&& $this->documentStateRepository->isKnownHistoricalPlacement(
+				$state, $placement['editorKey'], $placement['rev'],
+			);
+	}
+
 	private function processSavedDelivery(int $deliveryId, array $payload, array $policy, array $scope, ?array $delivery): Result
 	{
 		$key = $policy['hostDocKey'];
@@ -1048,8 +1524,9 @@ final class WebhookProcessor
 			return $this->observeFailure(
 				(new Result())->addError(new Error(
 					'A protected final save is still pending.', 'vibeoffice_saved_write_failed',
+					['reasonCode' => 'older_save_in_trash'],
 				)),
-				'write_version', 'scope_unwritable',
+				'write_version', 'older_save_in_trash',
 			);
 		}
 		if ((int)($scope['state']['EDIT_SCOPE_VERSION'] ?? 0) === 1)
@@ -1131,14 +1608,21 @@ final class WebhookProcessor
 				$errors = $applied->getErrors();
 				if (count($errors) === 1 && $errors[0]->getCode() === self::ERROR_SAVED_FILE_IN_TRASH)
 				{
-					$this->logWebhookDiagnostic('saved', 'save_deferred', reason: 'file_in_trash');
+					if ($applied->getData()['firstTrashDeferral'] ?? false)
+					{
+						$this->logWebhookDiagnostic('saved', 'save_deferred', reason: 'file_in_trash');
+					}
 
-					return $applied;
+					return $this->observeFailure($applied, 'write_version', 'file_in_trash');
 				}
 
 				return count($errors) === 1 && $errors[0]->getCode() === 'vibeoffice_document_not_found'
 					? $this->refuseMissingDocument($ledgerId, $deliveryId, $payload, $applied)
 					: $applied;
+			}
+			if ($applied->getData()['priorRoomApplied'] ?? false)
+			{
+				$this->deliveryReason = 'prior_room_applied';
 			}
 			$delivery = $this->getDelivery($deliveryId);
 			if ($delivery && $delivery['STATUS'] === DeliveryTable::STATUS_DONE
@@ -1152,6 +1636,8 @@ final class WebhookProcessor
 			if ($delivery && $delivery['STATUS'] === DeliveryTable::STATUS_DONE
 				&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_IGNORED)
 			{
+				$this->observeDeliveryReason($delivery['REASON']);
+
 				return new Result();
 			}
 		}
@@ -1202,7 +1688,14 @@ final class WebhookProcessor
 						], true))
 					{
 						$receipt = $this->documentStateRepository->getSnapshot($key, (int)$policy['snapshotSeq']);
-						if ($receipt && (int)$receipt['RESULT_OBJECT_ID'] > 0
+						// No open can make an earlier room terminal again once a newer one is admitted: its save
+						// proves no placement and waits for nothing. Its write already kept the newer room's proof.
+						$priorRoom = ($policy['newerRoomsContainSnapshot'] ?? false)
+							&& SharedSessionScope::version($state) === 1
+							&& $this->documentStateRepository->isKnownHistoricalPlacement(
+								$state, $policy['editorKey'], $policy['rev'],
+							);
+						if (!$priorRoom && $receipt && (int)$receipt['RESULT_OBJECT_ID'] > 0
 							&& (int)$receipt['RESULT_OBJECT_ID'] === (int)$delivery['RESULT_OBJECT_ID']
 							&& $receipt['RESULT_VERSION_ID'] === $delivery['RESULT_VERSION_ID']
 							&& $receipt['RESULT_CONTENT_VERSION'] === $delivery['RESULT_CONTENT_VERSION'])
@@ -1239,15 +1732,11 @@ final class WebhookProcessor
 		$deactivatedShellIds = $finished->getData()['deactivatedShellIds'] ?? [];
 		if ($deactivatedShellIds !== [])
 		{
-			$logger = LoggerProvider::get('disk.vibeoffice.finalizer');
-			foreach ($deactivatedShellIds as $sessionId)
-			{
-				$logger->info('vibeoffice finalizer', [
-					'operation' => 'finalize',
-					'code' => 'stale_shell_deactivated',
-					'document_session_id' => $sessionId,
-				]);
-			}
+			LoggerProvider::get('disk.vibeoffice.finalizer')->info('vibeoffice finalizer', [
+				'operation' => 'finalize',
+				'code' => 'stale_shell_deactivated',
+				'sessions_count' => count($deactivatedShellIds),
+			]);
 		}
 
 		return $this->completeSavedDelivery($ledgerId, $policy);
@@ -1279,7 +1768,37 @@ final class WebhookProcessor
 			return $this->observeFailure($failure, $this->diagnosticStage, 'file_missing');
 		}
 		$this->deliveryObservation = ['result' => 'refused', 'outcome' => DeliveryTable::OUTCOME_REFUSED];
-		$this->logWebhookDiagnostic('saved', 'save_refused', reason: 'file_missing');
+
+		return $this->preserveMissingDocument($this->getDelivery($deliveryId), $payload, replay: false);
+	}
+
+	private function preserveMissingDocument(?array $delivery, array $payload, bool $replay): Result
+	{
+		if (!$this->supportsSavedApplyAck || !$delivery || $delivery['REASON'] !== 'file_missing')
+		{
+			return new Result();
+		}
+		$preserved = (new MissingDocumentCopy(
+			$this->documentStateRepository, $this->source,
+			$this->fileDownloader ?? new SavedFileDownloader(), $this->snapshotHasher,
+		))->preserve($delivery, $payload);
+		if (!$preserved->isSuccess())
+		{
+			return $this->observeFailure($preserved, 'write_version', MissingDocumentCopy::ERROR_PRESERVATION_FAILED);
+		}
+		$data = $preserved->getData();
+		if (!$replay || ($data['stored'] ?? false))
+		{
+			if (isset($data['copy']))
+			{
+				$this->activeDiagnosticFields['copy_object_id'] = $data['copy']['objectId'];
+			}
+			elseif ($data['ownerUnresolved'] ?? false)
+			{
+				$this->activeDiagnosticFields['owner_unresolved'] = true;
+			}
+			$this->logWebhookDiagnostic('saved', 'save_refused', reason: 'file_missing');
+		}
 
 		return new Result();
 	}
@@ -1510,7 +2029,8 @@ final class WebhookProcessor
 				return null;
 			}
 			$file ??= $candidate;
-			$hasEditSession = $hasEditSession || $session->isEdit();
+			// a session left waiting for the revoke of its grant lost the rights it was opened with
+			$hasEditSession = $hasEditSession || ($session->isEdit() && !$session->isDropPending());
 		}
 
 		return $hasEditSession ? $file : null;
@@ -1606,6 +2126,7 @@ final class WebhookProcessor
 				return $this->observeFailure(
 				(new Result())->addError(new Error(
 					'Legacy saved file could not be staged.', 'vibeoffice_saved_write_failed',
+					['reasonCode' => 'stage_file_failed'],
 				)),
 				'stage_file', 'stage_file_failed',
 			);
@@ -1662,22 +2183,34 @@ final class WebhookProcessor
 			}
 
 			$audit = new AuditTransaction($connection);
+			$ownsRoot = $audit->canStartRootTransaction();
+			$mutationResult = null;
 			$auditResult = $audit->execute(function () use (
-				$deliveryId, $payload, $scopeFile, $hashedFileId, $hash,
+				$deliveryId, $payload, $scopeFile, $hashedFileId, $hash, &$mutationResult,
 			): AuditTransactionOutcome {
-				$result = $this->applyLegacySavedFileInAudit($deliveryId, $payload, $scopeFile, $hashedFileId, $hash);
+				$mutationResult = $this->applyLegacySavedFileInAudit(
+					$deliveryId, $payload, $scopeFile, $hashedFileId, $hash,
+				);
 
-				return $result->isSuccess()
-					? AuditTransactionOutcome::success($result)
-					: AuditTransactionOutcome::failure($result);
+				return $mutationResult->isSuccess()
+					? AuditTransactionOutcome::success($mutationResult)
+					: AuditTransactionOutcome::failure($mutationResult);
 			});
 			$result = $auditResult->getOutcome()->getValue();
-			if ($result instanceof Result && ($auditResult->isSuccess()
-				|| ($auditResult->isRollbackConfirmed() && !$result->isSuccess()
-					&& $auditResult->getCallbackExceptions() === []
-					&& $auditResult->getCompensationExceptions() === [])))
+			if ($auditResult->isSuccess() && $result instanceof Result)
 			{
 				return $result;
+			}
+			if ($auditResult->isRollbackConfirmed()
+				&& $auditResult->getCallbackExceptions() === []
+				&& $auditResult->getCompensationExceptions() === [])
+			{
+				// A nested model write can supply an empty rollback outcome before the callback reads its errors.
+				$failure = $result instanceof Result ? $result : ($ownsRoot ? $mutationResult : null);
+				if ($failure instanceof Result && !$failure->isSuccess())
+				{
+					return $failure;
+				}
 			}
 
 			return $this->observeFailure(
@@ -1801,7 +2334,9 @@ final class WebhookProcessor
 		$stagedId = (int)$delivery['STAGED_FILE_ID'];
 		if ($stagedId !== $hashedFileId || $hash === null)
 		{
-			return (new Result())->addError(new Error('Legacy staged file changed.', 'vibeoffice_saved_write_failed'));
+			return (new Result())->addError(new Error(
+				'Legacy staged file changed.', 'vibeoffice_saved_write_failed', ['reasonCode' => 'staged_file_missing'],
+			));
 		}
 		if (!$hash->isSuccess())
 		{
@@ -1833,26 +2368,40 @@ final class WebhookProcessor
 			return $this->observeFailure(
 				(new Result())->addError(new Error(
 					'Legacy staged file is unavailable.', 'vibeoffice_saved_write_failed',
+					['reasonCode' => 'staged_file_missing'],
 				)),
 				'stage_file', 'staged_file_missing',
 			);
 		}
-		$session = $scope->getData()['sessions'][0];
+		$sessions = $scope->getData()['sessions'];
+		$session = $sessions[0];
+		$participantIds = array_map(static fn(DocumentSession $item): int => $item->getUserId(), $sessions);
 		$author = WebhookEventPolicy::resolveVersionAuthorId(
 			$payload,
-			array_map(static fn(DocumentSession $item): int => $item->getUserId(), $scope->getData()['sessions']),
+			$participantIds,
 			$session->getUserId() > 0 ? $session->getUserId() : SystemUser::SYSTEM_USER_ID,
 		);
+		$auditOptions = ['editorSessionAudit' => [
+			'editor' => 'vibeoffice',
+			'session' => $key,
+			'authorId' => static fn(): ?int => WebhookEventPolicy::resolveAuditParticipantId($payload, $participantIds),
+		]];
 		$this->diagnosticStage = 'write_version';
 		if ($this->source->departing)
 		{
 			$copyId = $head && (int)$head['RESULT_OBJECT_ID'] !== (int)$file->getId()
 				? (int)$head['RESULT_OBJECT_ID'] : null;
 			$copyService = new ConflictCopyService();
-			$saved = $copyService->save($file, $staged, $author, $copyId, true);
+			$name = ConflictCopyService::getNameForOriginal($file);
+			$extension = $file->getExtension();
+			$originalObjectId = (int)$file->getId();
+			$saved = $copyService->save(
+				$name, $extension, $staged, $author, $copyId,
+				originalObjectId: $originalObjectId, writeOptions: $auditOptions,
+			);
 			if (!$saved->isSuccess() && $saved->getErrorCollection()->getErrorByCode(ConflictCopyService::ERROR_STALE_COPY))
 			{
-				$saved = $copyService->save($file, $staged, $author, null, true);
+				$saved = $copyService->save($name, $extension, $staged, $author, null, originalObjectId: $originalObjectId);
 			}
 			if (!$saved->isSuccess())
 			{
@@ -1865,7 +2414,7 @@ final class WebhookProcessor
 		{
 			$version = $file->addVersion(
 				$staged, $author, !$this->joinPolicy->isAllowed($key, (int)$file->getRealObjectId()),
-				$this->getEditingSessionWriteOptions($session),
+				$this->getEditingSessionWriteOptions($session) + $auditOptions,
 			);
 			if (!$version || (int)$file->getFileId() !== $stagedId)
 			{
@@ -1881,7 +2430,10 @@ final class WebhookProcessor
 
 				return (new Result())->addError($finalRefusal !== null && $finalRefusal === File::ERROR_FORMAT_RESTRICTED
 					? new Error('Legacy saved version was refused.', 'format_restricted')
-					: new Error('Legacy saved version failed.', 'write_failed'));
+					: new Error('Legacy saved version failed.', 'write_failed', [
+						'reasonCode' => $this->diagnosticReason === 'quota_exceeded'
+							? 'quota_exceeded' : 'version_write_failed',
+					]));
 			}
 			$resultFile = $file;
 			$versionId = (int)$version->getId();
@@ -2475,12 +3027,6 @@ final class WebhookProcessor
 		return $reasons ? implode('; ', $reasons) : 'no reason given';
 	}
 
-	/**
-	 * Downloads the presigned platform `file_url` into a temp file, hardened against SSRF (RF-S1).
-	 * Keeps a swallowed delivery failure diagnosable: a repeating non-2xx is otherwise the only
-	 * trace of a deadlock, a lock timeout or a CFile failure. The record names the event, the
-	 * delivery and the exception, and carries neither payload nor session hash.
-	 */
 	private function observeFailure(Result $result, string $stage, ?string $reason = null): Result
 	{
 		$this->diagnosticStage = $stage;
@@ -2490,14 +3036,8 @@ final class WebhookProcessor
 		}
 		try
 		{
-			$reason = $result->getData()['documentNotFoundReason'] ?? $reason
+			$this->diagnosticReason = $result->getData()['documentNotFoundReason'] ?? $reason
 				?? SaveFailureDiagnostic::reasonFromErrors($result->getErrors());
-			$this->diagnosticReason = $reason;
-			$this->logWebhookDiagnostic(
-				$this->activeEvent === self::EVENT_SAVED ? 'saved' : 'dispatch',
-				$this->activeEvent === self::EVENT_SAVED ? 'save_refused' : 'permanent_refusal',
-				stage: $stage, reason: $reason,
-			);
 		}
 		catch (Throwable)
 		{

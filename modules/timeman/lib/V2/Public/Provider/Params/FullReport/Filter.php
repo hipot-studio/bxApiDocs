@@ -10,12 +10,16 @@ use Bitrix\Timeman\V2\Public\Provider\Params\AbstractFilter;
 
 class Filter extends AbstractFilter
 {
+	/**
+	 * @param list<PeriodBound> $periodBounds conditions on the bounds of the report period as written
+	 */
 	public function __construct(
 		private readonly ?bool $activeOnly = null,
 		private readonly ?int $userId = null,
 		private readonly ?array $userIds = null,
 		private readonly ?int $dateFrom = null,
 		private readonly ?int $dateTo = null,
+		private readonly array $periodBounds = [],
 	)
 	{
 	}
@@ -54,6 +58,21 @@ class Filter extends AbstractFilter
 			$result->where('DATE_FROM', '<=', DateTime::createFromTimestamp($this->dateTo));
 		}
 
+		foreach ($this->periodBounds as $bound)
+		{
+			$column = $bound->field->toOrmField();
+			$value = DateTime::createFromTimestamp($bound->value);
+
+			if ($bound->operator === PeriodBound::OPERATOR_BETWEEN)
+			{
+				$result->whereBetween($column, $value, DateTime::createFromTimestamp((int)$bound->valueTo));
+			}
+			else
+			{
+				$result->where($column, $bound->operator, $value);
+			}
+		}
+
 		return $result;
 	}
 
@@ -65,6 +84,7 @@ class Filter extends AbstractFilter
 			userIds: $userIds,
 			dateFrom: $this->dateFrom,
 			dateTo: $this->dateTo,
+			periodBounds: $this->periodBounds,
 		);
 	}
 
@@ -76,6 +96,7 @@ class Filter extends AbstractFilter
 			userIds: $this->userIds,
 			dateFrom: $this->dateFrom,
 			dateTo: $this->dateTo,
+			periodBounds: $this->periodBounds,
 		);
 	}
 

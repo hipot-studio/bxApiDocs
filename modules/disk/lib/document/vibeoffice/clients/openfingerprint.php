@@ -84,7 +84,8 @@ final class OpenFingerprint
 		return str_replace($span, substr($encodedMasked, 1, -1), $rawBody);
 	}
 
-	private static function maskUrl(string $url): ?string
+	/** Replaces the egress authorization values without rewriting the rest of the URL. */
+	public static function maskUrl(string $url): ?string
 	{
 		$fragmentAt = strpos($url, '#');
 		$beforeFragment = $fragmentAt === false ? $url : substr($url, 0, $fragmentAt);

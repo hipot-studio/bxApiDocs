@@ -118,7 +118,12 @@ final class Queue extends Controller
 		];
 	}
 
-	public function createAction(array $items, CurrentUser $currentUser, ?string $conflictPolicy = null): ?array
+	public function createAction(
+		array $items,
+		CurrentUser $currentUser,
+		?string $conflictPolicy = null,
+		?string $folderUniqueCode = null,
+	): ?array
 	{
 		$userId = (int)$currentUser->getId();
 
@@ -143,7 +148,7 @@ final class Queue extends Controller
 
 			return null;
 		}
-		if (!$this->validateParentChainDepth($items))
+		if ($folderUniqueCode === null && !$this->validateParentChainDepth($items))
 		{
 			$this->addError(new Error('Path limit exceeded', 'DISK_DOCKED_LIMIT_PATH'));
 
@@ -166,6 +171,7 @@ final class Queue extends Controller
 			conflictPolicy: $conflictPolicy !== null ? ConflictPolicy::tryFrom($conflictPolicy) : null,
 			userMaxActiveItems: $this->getMaxUserItems(),
 			userMaxRetainedItems: $this->getMaxUserRetainedItems(),
+			folderUniqueCode: $folderUniqueCode,
 		));
 	}
 

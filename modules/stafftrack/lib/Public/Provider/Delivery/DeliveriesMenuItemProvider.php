@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\StaffTrack\Public\Provider\Delivery;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\StaffTrack\Public\Services\Delivery\DeliveriesMenuCounter;
 
 class DeliveriesMenuItemProvider
 {
@@ -13,7 +14,8 @@ class DeliveriesMenuItemProvider
 
 	/**
 	 * Returns the top-level left menu item of the deliveries section, or an empty array
-	 * when the section is unavailable to the user.
+	 * when the section is unavailable to the user. The item holds the code of its counter and no number: the menu is
+	 * cached, and it reads the number of the user by the code, see {@see DeliveriesMenuCounter}.
 	 *
 	 * @param int $userId
 	 * @return array
@@ -29,7 +31,7 @@ class DeliveriesMenuItemProvider
 			Loc::getMessage('STAFFTRACK_DELIVERIES_MENU_ITEM_TITLE'),
 			$this->getSiteDir() . self::PAGE_PATH,
 			[],
-			['menu_item_id' => self::MENU_ITEM_ID],
+			['menu_item_id' => self::MENU_ITEM_ID, 'counter_id' => DeliveriesMenuCounter::CODE],
 			'',
 		];
 	}

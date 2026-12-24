@@ -18,6 +18,9 @@ use Bitrix\Disk\Destination\OperationExecutor;
 use Bitrix\Disk\Destination\StorageTariffRestriction;
 use Bitrix\Disk\Destination\VerdictResolver;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\FolderLink;
+use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
+use Bitrix\Disk\Internal\Service\Audit\AuditBulkOperation;
 use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\Internals\Engine\Controller;
 use Bitrix\Disk\Security\SecurityContext;
@@ -31,6 +34,7 @@ use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectException;
+use Bitrix\Main\Result;
 
 Loc::loadMessages(__FILE__);
 
@@ -62,6 +66,7 @@ class Destination extends Controller
 	public const ERROR_ALREADY_HERE = DestinationVerdict::REASON_ALREADY_HERE;
 	public const ERROR_SOURCE_SUBTREE = DestinationVerdict::REASON_SOURCE_SUBTREE;
 	public const ERROR_LINK_UNSUPPORTED = DestinationVerdict::REASON_LINK_UNSUPPORTED;
+	public const ERROR_FOLDER_LINK_COPY_UNSUPPORTED = VerdictResolver::ERROR_FOLDER_LINK_COPY_UNSUPPORTED;
 	public const ERROR_NAME_CONFLICT = OperationExecutor::ERROR_NAME_CONFLICT;
 	public const ERROR_OPERATION_FAILED = OperationExecutor::ERROR_OPERATION_FAILED;
 	public const ERROR_NAME_EMPTY = FolderNameValidator::ERROR_NAME_EMPTY;
@@ -75,8 +80,7 @@ class Destination extends Controller
 	private const STATUS_UNPROCESSABLE_ENTITY = '422 Unprocessable Entity';
 
 	/**
-	 * Every other denial of the operation is a verdict reason and answers with 403, carrying the reason
-	 * itself: the client picks the screen by it.
+	 * Other operation denials answer with 403, carrying the code the client uses to pick the screen.
 	 */
 	private const OPERATION_STATUSES = [
 		self::ERROR_NAME_CONFLICT => self::STATUS_CONFLICT,
@@ -108,6 +112,7 @@ class Destination extends Controller
 		self::ERROR_ALREADY_HERE => 'DISK_DESTINATION_ERROR_ALREADY_HERE',
 		self::ERROR_SOURCE_SUBTREE => 'DISK_DESTINATION_ERROR_SOURCE_SUBTREE',
 		self::ERROR_LINK_UNSUPPORTED => 'DISK_DESTINATION_ERROR_LINK_UNSUPPORTED',
+		self::ERROR_FOLDER_LINK_COPY_UNSUPPORTED => 'DISK_DESTINATION_ERROR_FOLDER_LINK_COPY_UNSUPPORTED',
 		self::ERROR_NAME_CONFLICT => 'DISK_DESTINATION_ERROR_NAME_CONFLICT',
 		self::ERROR_OPERATION_FAILED => 'DISK_DESTINATION_ERROR_OPERATION_FAILED',
 	];
@@ -362,7 +367,7 @@ class Destination extends Controller
 			return $this->createErrorResponse(self::ERROR_INVALID_OPERATION, self::STATUS_BAD_REQUEST);
 		}
 
-		$source = $this->resolveSource($objectId, $objectIds, $userId);
+		$source = $this->resolveSource($objectId, $objectIds, $userId, $destinationOperation);
 		if ($source instanceof HttpResponse)
 		{
 			return $source;
@@ -395,10 +400,13 @@ class Destination extends Controller
 		$object = $source;
 		$verdict = $verdictResolver->resolveVerdict($object, $folder, $destinationOperation);
 
-		//a refusal the verdict has no reason for: it belongs to the object and travels as an error of the action
-		if ($verdict->allowed && $verdictResolver->isOutOfReachAsLink($object, $folder, $destinationOperation))
+		if ($verdict->allowed)
 		{
-			return $this->createErrorResponse(self::ERROR_OBJECT_GONE, self::STATUS_FORBIDDEN);
+			$refusal = $verdictResolver->resolveSingleLinkRefusal($object, $folder, $destinationOperation);
+			if ($refusal !== null)
+			{
+				return $this->createErrorResponse($refusal, self::STATUS_FORBIDDEN);
+			}
 		}
 
 		return [
@@ -433,7 +441,7 @@ class Destination extends Controller
 			return $this->createErrorResponse(self::ERROR_INVALID_CONFLICT_POLICY, self::STATUS_BAD_REQUEST);
 		}
 
-		$object = $this->resolveSource($objectId, $objectIds, $userId);
+		$object = $this->resolveSource($objectId, $objectIds, $userId, $destinationOperation);
 		if ($object instanceof HttpResponse)
 		{
 			return $object;
@@ -684,9 +692,19 @@ class Destination extends Controller
 		int $userId,
 	): array|HttpResponse
 	{
-		$result = $this->createOperationExecutor($userId)
-			->executeSelection($selection, $folder, $operation, $conflictPolicy)
-		;
+		$result = AuditBulkOperation::run(
+			$operation === DestinationOperation::Copy ? AuditEventCode::BulkCopied : AuditEventCode::BulkMoved,
+			$userId,
+			function (AuditBulkOperation $audit) use ($selection, $folder, $operation, $conflictPolicy, $userId): Result {
+				$result = $this->createOperationExecutor($userId)
+					->executeSelection($selection, $folder, $operation, $conflictPolicy)
+				;
+				$audit->addCompletedObjects($result->getData()['changedObjectCount'] ?? 0);
+
+				return $result;
+			},
+			(int)$folder->getId(),
+		);
 		if (!$result->isSuccess())
 		{
 			$error = $result->getErrors()[0];
@@ -736,6 +754,7 @@ class Destination extends Controller
 		int $objectId,
 		array $objectIds,
 		int $userId,
+		?DestinationOperation $operation = null,
 	): BaseObject|ObjectSelection|HttpResponse
 	{
 		if (($objectId !== 0) === ($objectIds !== []))
@@ -743,10 +762,22 @@ class Destination extends Controller
 			return $this->createErrorResponse(self::ERROR_INVALID_SELECTION, self::STATUS_BAD_REQUEST);
 		}
 
-		return $objectIds === []
-			? $this->resolveObject($objectId, $userId)
-			: $this->resolveSelection($objectIds, $userId)
-		;
+		if ($objectIds !== [])
+		{
+			return $this->resolveSelection($objectIds, $userId);
+		}
+
+		$object = $this->resolveObject($objectId, $userId);
+		if (
+			$operation === DestinationOperation::Copy
+			&& $object instanceof FolderLink
+			&& $this->resolveRealFolder($object) === null
+		)
+		{
+			return $this->createErrorResponse(self::ERROR_OBJECT_GONE, self::STATUS_NOT_FOUND);
+		}
+
+		return $object;
 	}
 
 	/**

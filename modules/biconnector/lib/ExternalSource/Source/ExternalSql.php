@@ -268,6 +268,10 @@ abstract class ExternalSql extends Base
 		}
 		catch (Main\DB\SqlQueryException $exception)
 		{
+			if ($this->readErrorsThrown)
+			{
+				throw $exception;
+			}
 			$result = [];
 		}
 

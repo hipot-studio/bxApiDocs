@@ -8,7 +8,7 @@ use Bitrix\Vibecodeconnector\Internal\Config\ModuleOptions;
 
 final class OpenAppSettings
 {
-	private const OPTION_OPEN_APP_IN_IFRAME = 'open_app_in_iframe';
+	private const OPTION_OPEN_APP_IN_IFRAME = 'open_app_in_iframe_v2';
 
 	public function __construct(private readonly ModuleOptions $options = new ModuleOptions())
 	{
@@ -16,7 +16,7 @@ final class OpenAppSettings
 
 	public function isOpenInIframeEnabled(): bool
 	{
-		return $this->options->get(self::OPTION_OPEN_APP_IN_IFRAME, 'N') === 'Y';
+		return $this->options->get(self::OPTION_OPEN_APP_IN_IFRAME, 'Y') === 'Y';
 	}
 
 	public function setOpenInIframeEnabled(bool $value): void

@@ -446,6 +446,7 @@ class CheckInGeoCleanupService
 				($point['LATITUDE'] ?? null) !== null
 				|| ($point['LONGITUDE'] ?? null) !== null
 				|| ($point['ADDRESS'] ?? null) !== null
+				|| ($point['OFFICE_ID'] ?? null) !== null
 			)
 			{
 				$hasGeoToClear = true;
@@ -483,13 +484,14 @@ class CheckInGeoCleanupService
 			$point['LONGITUDE'] = null;
 			$point['ADDRESS'] = null;
 			$point['MESSAGE_IDS'] = [];
+			unset($point['OFFICE_ID']);
 
 			$cleanedPoints[] = $point;
 		}
 
 		$this->checkInByDayRepository->updateGeoData(
 			(int)$row['ID'],
-			json_encode($cleanedPoints),
+			(string)json_encode($cleanedPoints),
 		);
 
 		return true;

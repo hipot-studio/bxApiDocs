@@ -60,12 +60,12 @@ final class ExpressionReferenceScanner
 			return self::hasReference($value, $sourceTypes, $key);
 		}
 		$hasDeferredReference = false;
-		if (self::hasReferenceOutsideDescription($value, $sourceTypes, $key, $path, $hasDeferredReference))
+		if (self::hasReferenceOutsideLiteralMetadata($value, $sourceTypes, $key, $path, $hasDeferredReference))
 		{
 			return true;
 		}
 
-		// A malformed definition makes descriptions executable for the entire collection.
+		// Only literal candidates need a validated metadata boundary for the entire collection.
 		return $hasDeferredReference && self::hasReference(
 			TemplateBlockMetadataPolicy::withoutLiteralMetadata($value, $context),
 			$sourceTypes,
@@ -73,7 +73,7 @@ final class ExpressionReferenceScanner
 		);
 	}
 
-	private static function hasReferenceOutsideDescription(
+	private static function hasReferenceOutsideLiteralMetadata(
 		mixed $value,
 		array $sourceTypes,
 		string $key,
@@ -81,13 +81,13 @@ final class ExpressionReferenceScanner
 		bool &$hasDeferredReference,
 	): bool
 	{
-		if ($path === [] && is_string($value))
+		if ($path === [])
 		{
 			$hasDeferredReference = $hasDeferredReference || self::hasReference($value, $sourceTypes, $key);
 
 			return false;
 		}
-		if ($path === [] || !is_array($value))
+		if (!is_array($value))
 		{
 			return self::hasReference($value, $sourceTypes, $key);
 		}
@@ -98,12 +98,111 @@ final class ExpressionReferenceScanner
 			{
 				return true;
 			}
-			$found = $boundary === null || $itemKey === $boundary
-				? self::hasReferenceOutsideDescription($item, $sourceTypes, $key, $path, $hasDeferredReference)
-				: self::hasReference($item, $sourceTypes, $key);
+			if ($path === [] && in_array($boundary, ['Description', 'description'], true)
+				&& $itemKey === ($boundary === 'description' ? 'contract' : 'Contract'))
+			{
+				$found = self::hasReferenceOutsideLiteralMetadata(
+					$item, $sourceTypes, $key, ['Outputs', null, 'Source'], $hasDeferredReference,
+				);
+			}
+			else
+			{
+				$found = $boundary === null || $itemKey === $boundary
+					? self::hasReferenceOutsideLiteralMetadata($item, $sourceTypes, $key, $path, $hasDeferredReference)
+					: self::hasReferenceOutsideCatalogSources($item, $sourceTypes, $key, $hasDeferredReference);
+			}
 			if ($found)
 			{
 				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * A block usage carries a copy of the output catalog, and its sources run only for ports without an explicit
+	 * rule. Whether they run is decided by the validated full pass, so here they are only candidates.
+	 */
+	private static function hasReferenceOutsideCatalogSources(
+		mixed $value,
+		array $sourceTypes,
+		string $key,
+		bool &$hasDeferredReference,
+	): bool
+	{
+		if (!is_array($value))
+		{
+			return self::hasReference($value, $sourceTypes, $key);
+		}
+		$isUsage = ($value['Type'] ?? null) === 'NodeSubWorkflowActivity'
+			&& is_array($value['Properties']['Outputs'] ?? null);
+		foreach ($value as $itemKey => $item)
+		{
+			if (self::hasReference((string)$itemKey, $sourceTypes, $key))
+			{
+				return true;
+			}
+			$found = $isUsage && $itemKey === 'Properties'
+				? self::hasReferenceOutsideUsageCatalogSources($item, $sourceTypes, $key, $hasDeferredReference)
+				: self::hasReferenceOutsideCatalogSources($item, $sourceTypes, $key, $hasDeferredReference);
+			if ($found)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static function hasReferenceOutsideUsageCatalogSources(
+		array $properties,
+		array $sourceTypes,
+		string $key,
+		bool &$hasDeferredReference,
+	): bool
+	{
+		foreach ($properties as $name => $property)
+		{
+			if (self::hasReference((string)$name, $sourceTypes, $key))
+			{
+				return true;
+			}
+			if ($name !== 'Outputs')
+			{
+				if (self::hasReference($property, $sourceTypes, $key))
+				{
+					return true;
+				}
+
+				continue;
+			}
+			foreach ($property as $field => $descriptor)
+			{
+				if (self::hasReference((string)$field, $sourceTypes, $key))
+				{
+					return true;
+				}
+				if (!is_array($descriptor))
+				{
+					if (self::hasReference($descriptor, $sourceTypes, $key))
+					{
+						return true;
+					}
+
+					continue;
+				}
+				foreach ($descriptor as $descriptorKey => $item)
+				{
+					if ($descriptorKey === 'Source')
+					{
+						$hasDeferredReference = $hasDeferredReference || self::hasReference($item, $sourceTypes, $key);
+					}
+					elseif (self::hasReference([$descriptorKey => $item], $sourceTypes, $key))
+					{
+						return true;
+					}
+				}
 			}
 		}
 

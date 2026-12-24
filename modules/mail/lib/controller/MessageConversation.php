@@ -100,6 +100,7 @@ final class MessageConversation extends Base
 	 * @param string $action one of the group actions the row reported as available
 	 * @param array $actionParameters payload of the action itself, `folderPath` for a move
 	 * @param string|null $expectedVersion composition of the row the client drew
+	 * @param mixed $withDrafts Only explicit false excludes drafts; parse form strings before casting.
 	 */
 	#[Rule\HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
 	public function executeAction(
@@ -109,6 +110,7 @@ final class MessageConversation extends Base
 		string $action,
 		array $actionParameters = [],
 		?string $expectedVersion = '',
+		$withDrafts = true,
 	): ?array
 	{
 		return $this->answer(
@@ -121,6 +123,7 @@ final class MessageConversation extends Base
 					$action,
 					$actionParameters,
 					$expectedVersion ?? '',
+					$this->countsDrafts($withDrafts),
 				),
 			),
 		);
@@ -186,6 +189,14 @@ final class MessageConversation extends Base
 		return $this->answer(
 			$this->settingsService()->markOnboardingSeen($this->getUserId(), $platform),
 		);
+	}
+
+	// Only explicit false excludes drafts, preserving the mobile default.
+	private function countsDrafts(mixed $withDrafts): bool
+	{
+		return $withDrafts === ''
+			|| filter_var($withDrafts, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) !== false
+		;
 	}
 
 	private function getUserId(): int

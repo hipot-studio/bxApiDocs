@@ -340,6 +340,54 @@ abstract class DocumentHandler implements IErrorable
 	 */
 	abstract public function getUrlForAuthorizeInTokenService($mode = 'modal');
 
+	final public function getPickerAuthorizationUrl(string $returnUrl): string
+	{
+		return (string)$this->getPickerOAuthService()->getUrl(
+			'modal',
+			$this->getScopes(),
+			['BACKURL' => $returnUrl, 'APIKEY' => ''],
+		);
+	}
+
+	protected function getPickerOAuthService(): \CSocServAuth
+	{
+		return $this->getOAuthService();
+	}
+
+	final public function setPickerAccessToken(?string $token): void
+	{
+		$this->accessToken = $token;
+	}
+
+	/** @return array{OATOKEN: string, OATOKEN_EXPIRES: int, REFRESH_TOKEN?: string}|null */
+	final public function refreshPickerAccessToken(string $refreshToken): ?array
+	{
+		$transport = $this->getPickerOAuthService()->getEntityOAuth();
+		if (!is_callable([$transport, 'getNewAccessToken']) || !$transport->getNewAccessToken($refreshToken))
+		{
+			return null;
+		}
+
+		$token = $transport->getToken();
+		if (!is_string($token) || $token === '')
+		{
+			return null;
+		}
+
+		$expiry = (int)$transport->getAccessTokenExpires();
+		if ($transport instanceof \CLiveIDOAuthInterface || $transport instanceof \COffice365OAuthInterface)
+		{
+			$expiry += time();
+		}
+		$fields = ['OATOKEN' => $token, 'OATOKEN_EXPIRES' => $expiry];
+		if (is_callable([$transport, 'getRefreshToken']) && ($replacement = $transport->getRefreshToken()))
+		{
+			$fields['REFRESH_TOKEN'] = $replacement;
+		}
+
+		return $fields;
+	}
+
 	/**
 	 * Request and store access token (self::accessToken) for self::userId
 	 * @return $this
@@ -352,6 +400,15 @@ abstract class DocumentHandler implements IErrorable
 	public function getAccessToken()
 	{
 		return $this->accessToken;
+	}
+
+	protected function createFolderHttpClient(): HttpClient
+	{
+		return new HttpClient([
+			'socketTimeout' => 10,
+			'streamTimeout' => 30,
+			'version' => HttpClient::HTTP_1_1,
+		]);
 	}
 
 	/**

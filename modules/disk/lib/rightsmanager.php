@@ -6,6 +6,7 @@ use Bitrix\Disk\Access\AccessCodeEnum;
 use Bitrix\Disk\Document\TrackedObject;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\Favorite\FavoriteReconcileScheduler;
+use Bitrix\Disk\Internal\Service\HtmlEditor\AccessChangeNotifier;
 use Bitrix\Disk\Internal\Service\Rights\BatchRightsEventPolicy;
 use Bitrix\Disk\Internal\Service\Sync\Access\RightsAccessPublisher;
 use Bitrix\Disk\Internal\Service\Sync\Access\SharingAccessPublisher;
@@ -141,7 +142,7 @@ class RightsManager implements IErrorable
 			$auditTransaction,
 			$isServiceEdit ? null : $this->getSharingPublisher()->captureTargets($object),
 		);
-		$this->scheduleFavoriteReconcile($object);
+		$this->scheduleFavoriteReconcile($object, $auditTransaction);
 
 		return $isSet;
 	}
@@ -239,7 +240,10 @@ class RightsManager implements IErrorable
 		// lose: the object is being created, so the only codes such a record could carry are the ones it
 		// carries now, and those are exactly the readers the record of its creation already reaches.
 		$simpleBuilder = new SimpleReBuilder($object, $rights);
-		$simpleBuilder->runAsNewLeaf();
+		// Under the root transaction a savepoint of finish() buys nothing: its failure always rolls the root back,
+		// and a server-side rollback (deadlock) would have destroyed the savepoint anyway.
+		$finishRightsInCallerTransaction = $auditTransaction?->ownsRootTransaction() === true;
+		$simpleBuilder->runAsNewLeaf($finishRightsInCallerTransaction);
 
 		$recalculateRights = function () use ($object): void {
 			Driver::getInstance()->getIndexManager()->recalculateRights($object);
@@ -402,6 +406,10 @@ class RightsManager implements IErrorable
 			);
 
 			$simpleBuilder->run();
+			if ($object instanceof File)
+			{
+				AccessChangeNotifier::schedule((int)$object->getRealObjectId());
+			}
 
 			$codesAfter = null;
 			if ($isFollowedByAnotherEdit)
@@ -652,20 +660,32 @@ class RightsManager implements IErrorable
 		?AuditTransaction $auditTransaction = null,
 	)
 	{
-		return $this->set(
-			$object,
-			array_merge($this->getSpecificRights($object), $rights),
-			$auditTransaction,
-		);
+		$rights = array_merge($this->getSpecificRights($object), $rights);
+		if ($auditTransaction === null && AuditTransaction::isActive())
+		{
+			return AuditTransaction::run(fn(AuditTransaction $owner) => $this->set($object, $rights, $owner));
+		}
+
+		return $this->set($object, $rights, $auditTransaction);
 	}
 
 	/**
 	 * Favorite marks of the subtree are reconciled with the access after the answer; the edit is not held up.
 	 * The append edits through {@see set()}, so it is scheduled there.
 	 */
-	private function scheduleFavoriteReconcile(BaseObject $object): void
+	private function scheduleFavoriteReconcile(BaseObject $object, ?AuditTransaction $auditTransaction = null): void
 	{
-		FavoriteReconcileScheduler::getInstance()->scheduleSubtree((int)$object->getId());
+		$objectId = (int)$object->getId();
+		if ($auditTransaction?->ownsRootTransaction() === true)
+		{
+			$auditTransaction->addAfterConfirmedCommit(
+				static fn() => FavoriteReconcileScheduler::getInstance()->scheduleSubtree($objectId),
+			);
+
+			return;
+		}
+
+		FavoriteReconcileScheduler::getInstance()->scheduleSubtree($objectId);
 	}
 
 	private function revokeCleanupBeforeRightsMutation(BaseObject $object): bool
@@ -2437,23 +2457,23 @@ final class SimpleReBuilder
 	/**
 	 * Set rights and calculate simple rights without operation with children.
 	 */
-	public function runAsNewLeaf()
+	public function runAsNewLeaf(bool $finishRightsInCallerTransaction = false): void
 	{
 		$this->scenario = self::SCENARIO_AS_NEW_LEAF;
 
 		$this->runByOnceObject();
 
-		$this->finalize();
+		$this->finalize($finishRightsInCallerTransaction);
 	}
 
-	public function finalize()
+	public function finalize(bool $finishRightsInCallerTransaction = false): void
 	{
 		if($this->scenario === self::SCENARIO_SKIP)
 		{
 			return;
 		}
 
-		$this->setupSession->finish();
+		$this->setupSession->finish(manageTransaction: !$finishRightsInCallerTransaction);
 
 		$this->scenario = self::SCENARIO_SKIP;
 	}

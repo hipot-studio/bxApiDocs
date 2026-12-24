@@ -51,7 +51,7 @@ class DepartmentProvider
 
 		return array_map(
 			static fn (Department $department) => $department->id,
-			$user->departments->getValues(),
+			$user->departments?->getValues() ?? [],
 		);
 	}
 

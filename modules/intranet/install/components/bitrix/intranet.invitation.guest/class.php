@@ -58,7 +58,7 @@ class IntranetInvitationGuest extends \CBitrixComponent implements Controllerabl
 
 	protected function hasCurrentUserAccess()
 	{
-		return EntitySelector\UserProvider::isIntranetUser() && \Bitrix\Intranet\Invitation::canCurrentUserInvite();
+		return EntitySelector\UserProvider::isIntranetUser();
 	}
 
 	protected function prepareParams()
@@ -74,6 +74,8 @@ class IntranetInvitationGuest extends \CBitrixComponent implements Controllerabl
 				? $this->arParams['USER_OPTIONS']
 				: []
 		;
+
+		$this->arParams['SHOW_CALENDAR_GUEST_LINK_HINT'] = ($this->arParams['SHOW_CALENDAR_GUEST_LINK_HINT'] ?? false) === true;
 
 		$this->arParams['ROWS'] =
 			isset($this->arParams['ROWS']) && is_array($this->arParams['ROWS'])

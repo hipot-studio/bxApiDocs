@@ -6,6 +6,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
+use Bitrix\Bizproc\Internal\Config\FieldsFrameworkFeature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 
@@ -26,6 +27,7 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 	private const USER_TYPE_BOSS = 'boss';
 	private const USER_TYPE_LEAD = 'lead';
 	private const USER_TYPE_SEQUENT = 'sequent';
+	private const DEFAULT_MAX_LEVEL = 1;
 	public function __construct($name)
 	{
 		parent::__construct($name);
@@ -445,7 +447,7 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 				'user_type_text' => '',
 				'user_parameter' => '',
 				'reserve_user_parameter' => '',
-				'max_level' => 1,
+				'max_level' => self::DEFAULT_MAX_LEVEL,
 				'skip_absent' => 'Y',
 				'skip_absent_reserve' => 'Y',
 				'skip_timeman' => 'N',
@@ -525,6 +527,15 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 	{
 		$arErrors = [];
 		$arProperties = [];
+		$dependentSettingsErrors = [];
+		if (is_array($arCurrentValues) && FieldsFrameworkFeature::isEnabled())
+		{
+			$arCurrentValues = static::applyDependentSettings(
+				static::getPropertiesMap($documentType),
+				$arCurrentValues,
+				$dependentSettingsErrors,
+			);
+		}
 
 		$userTypeExpression = isset($arCurrentValues['user_type_text'])
 			? trim((string)$arCurrentValues['user_type_text'])
@@ -597,6 +608,7 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 			$arProperties,
 			new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser)
 		);
+		array_push($arErrors, ...$dependentSettingsErrors);
 		if (count($arErrors) > 0)
 		{
 			return false;
@@ -673,8 +685,20 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 		$no = Loc::getMessage('BPARGUA_ACTIVITY_MAP_NO');
 		$template = $context['Template'] ?? [];
 		$withoutEmptyValue = ['ShowEmptyValue' => false];
+		$nameForBoss = Loc::getMessage('BPARGUA_ACTIVITY_MAP_USERS_FOR_BOSS');
+		// A type left without a value - an expression cleared or never typed - is saved as random,
+		// see GetPropertiesDialogValues().
+		$userTypeInput = [
+			'UserType' => [
+				'Kind' => 'enum',
+				'FieldName' => 'user_type',
+				'Default' => self::USER_TYPE_RANDOM,
+				'Allowed' => array_keys($userTypes),
+			],
+		];
+		$forBoss = ['Property' => 'UserType', 'Op' => 'eq', 'Value' => self::USER_TYPE_BOSS];
 
-		return [
+		$map = [
 			'UserType' => [
 				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE'),
 				'FieldName' => 'user_type',
@@ -691,7 +715,12 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 				'Multiple' => true,
 				'Required' => true,
 				'AllowSelection' => true,
-				'Settings' => ['NameForBoss' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USERS_FOR_BOSS')],
+				'Settings' => ['NameForBoss' => $nameForBoss],
+				'Depends' => [
+					'Inputs' => $userTypeInput,
+					'When' => $forBoss,
+					'Name' => $nameForBoss,
+				],
 				'Getter' => self::usersGetter('UserParameter', $template, $documentType),
 			],
 			'MaxLevel' => [
@@ -701,6 +730,12 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 				'Options' => $levels,
 				'AllowSelection' => false,
 				'Settings' => $withoutEmptyValue,
+				'Visibility' => [
+					'Inputs' => $userTypeInput,
+					'When' => $forBoss,
+					'History' => false,
+				],
+				'ClearedValue' => self::DEFAULT_MAX_LEVEL,
 				'Getter' => self::levelGetter(),
 			],
 			'ReserveUserParameter' => [
@@ -748,6 +783,12 @@ class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 				'Getter' => self::flagGetter('SkipTimemanReserve'),
 			],
 		];
+		foreach (array_keys($map) as $name)
+		{
+			$map[$name]['Setter'] = static fn($value): array => [$name => $value];
+		}
+
+		return $map;
 	}
 
 	/** A type outside the offered list is answered as the first option, the one the old dialog shows for it. */

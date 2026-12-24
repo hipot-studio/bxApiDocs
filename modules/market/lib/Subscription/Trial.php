@@ -8,6 +8,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Rest\Marketplace\Client;
+use Bitrix\Rest\Marketplace\Transport;
 use Bitrix\Rest\OAuthService;
 
 class Trial
@@ -72,8 +73,9 @@ class Trial
 			return [];
 		}
 
+		$couponUrl = Transport::instance()->getServiceUrl(Transport::SERVICE_TYPE_COUPON);
 		$httpClient = new HttpClient();
-		$response = $httpClient->post('https://www.1c-bitrix.ru/buy_tmp/b24_coupon.php', $queryFields);
+		$response = $httpClient->post($couponUrl, $queryFields);
 		if (!$response) {
 			return [];
 		}

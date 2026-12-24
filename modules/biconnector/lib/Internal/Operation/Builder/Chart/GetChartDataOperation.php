@@ -2,9 +2,11 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder\Chart;
 
+use Bitrix\BIConnector\Superset\Dashboard\ReportSliceLink;
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartPeriodConfirmation;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Filter\AppliedFilters;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\DashboardDataTransformer;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\TransformerConfig;
@@ -136,13 +138,11 @@ final class GetChartDataOperation
 				return Refusal::invalidArgument($validateResult);
 			}
 		}
-		$resolveResult = $filters->resolve($dashboard, $dashboardDto, $query->appliedFilters);
-		if (!$resolveResult->isSuccess())
+		$periodValidation = $filters->validateCallerPeriod($query->appliedFilters);
+		if (!$periodValidation->isSuccess())
 		{
-			return Refusal::invalidArgument($resolveResult);
+			return Refusal::invalidArgument($periodValidation);
 		}
-		$appliedFilters = $resolveResult->getData()['filters'];
-		$supersetFilters = $filters->convertToSupersetExtraFormData($appliedFilters);
 
 		$urlParamsResult = (new UrlParameters($userId))->resolve($dashboardId, $query->urlParams);
 		if (!$urlParamsResult->isSuccess())
@@ -155,6 +155,27 @@ final class GetChartDataOperation
 		{
 			return $identityResult;
 		}
+
+		$periodConfirmations = (new ChartPeriodConfirmation(IntegratorFactory::getInstance()))
+			->collect($requestedChartIds, $identityResult->getData()['user'])
+		;
+
+		$existenceResult = ChartPeriodConfirmation::checkExistence($periodConfirmations);
+		if (!$existenceResult->isSuccess())
+		{
+			return Refusal::invalidArgument($existenceResult);
+		}
+
+		$resolveResult = $filters->resolve(
+			$dashboard, $dashboardDto, $query->appliedFilters, forChartData: true,
+			chartIds: ChartPeriodConfirmation::chartIdsForDashboard($periodConfirmations, $externalId),
+		);
+		if (!$resolveResult->isSuccess())
+		{
+			return Refusal::invalidArgument($resolveResult);
+		}
+		$appliedFilters = $resolveResult->getData()['filters'];
+		$supersetFilters = $filters->convertToSupersetExtraFormData($appliedFilters);
 
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
 			$identityResult->getData()['user'],
@@ -279,6 +300,25 @@ final class GetChartDataOperation
 			'charts' => $matchedCharts,
 			'filter_coverage' => $rawData['filter_coverage'] ?? [],
 		]);
+		$result['meta']['period'] = array_merge(
+			$result['meta']['period'] ?? [],
+			$resolveResult->getData()['period'],
+		);
+		$result['meta']['period_confirmed'] = ChartPeriodConfirmation::areConfirmed(
+			$periodConfirmations, array_column($matchedCharts, 'id'),
+		);
+
+		if ($actor->privateChatRead)
+		{
+			$result['dashboard'] += ReportSliceLink::fields(
+				$dashboardId,
+				$appliedFilters,
+				$urlParamsResult->getData()['urlParams'],
+				$matchedCharts,
+				$rawData,
+				$dashboardDto->nativeFilterConfig,
+			);
+		}
 
 		if (!empty($failedCharts))
 		{

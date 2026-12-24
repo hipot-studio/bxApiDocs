@@ -33,7 +33,7 @@ class InitiatePayAction extends Action
 		}
 
 		return [
-			'qr' => $result['qr'],
+			'qr' => $result['qr'] ?? null,
 		];
 	}
 }

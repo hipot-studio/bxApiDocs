@@ -4,6 +4,7 @@ declare(strict_types = 1);
 
 namespace Bitrix\CrmMobile\ProductGrid;
 
+use Bitrix\Crm\Currency;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ProductRow;
 use Bitrix\Crm\Service\Accounting;
@@ -42,7 +43,7 @@ class SingleProductQuery extends Query
 	{
 		$this->entity = $entity;
 		$this->productId = $productId;
-		$this->currencyId = $currencyId ?? $this->entity->getCurrencyId();
+		$this->currencyId = $currencyId ?? $this->entity->getCurrencyId() ?? Currency::getBaseCurrencyId();
 		$this->accounting = Container::getInstance()->getAccounting();
 		$this->permissionsProvider = PermissionsProvider::getInstance();
 		$this->taxCalculator = new TaxCalculator($this->accounting);
@@ -53,7 +54,7 @@ class SingleProductQuery extends Query
 		$productRow = $this->initRow();
 
 		$rows = [
-			new ProductRowViewModel($productRow, $this->entity->getCurrencyId())
+			new ProductRowViewModel($productRow, $this->entity->getCurrencyId() ?? Currency::getBaseCurrencyId())
 		];
 
 		/** @var EnricherContract[] $enrichers */

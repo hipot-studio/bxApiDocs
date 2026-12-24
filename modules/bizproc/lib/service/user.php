@@ -400,6 +400,7 @@ class User extends \CBPRuntimeService
 				UserGroupTable::query()
 					->setSelect(['USER_ID'])
 					->where('GROUP_ID', $groupId)
+					->where('USER.ACTIVE', 'Y')
 					->setOrder(['USER_ID' => 'ASC'])
 					->exec()
 					->fetchAll(),

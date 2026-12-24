@@ -4,6 +4,7 @@ namespace Bitrix\StaffTrackMobile\Public\Features;
 
 use Bitrix\Mobile\Config\FeatureFlag;
 use Bitrix\Main\Config\Option;
+use Bitrix\StaffTrackMobile\Internal\Integration\StaffTrack\CheckInRestSchema;
 use Bitrix\StaffTrackMobile\Internal\Integration\StaffTrack\TargetPortal;
 
 final class CheckInFeature extends FeatureFlag
@@ -17,12 +18,24 @@ final class CheckInFeature extends FeatureFlag
 
 	public function enable(): void
 	{
-		Option::set('stafftrackmobile', self::OPTION_NAME, 'Y');
+		$this->store('Y');
 	}
 
 	public function disable(): void
 	{
-		Option::set('stafftrackmobile', self::OPTION_NAME, 'N');
+		$this->store('N');
+	}
+
+	private function store(string $value): void
+	{
+		$storedValue = Option::getRealValue('stafftrackmobile', self::OPTION_NAME, '');
+
+		Option::set('stafftrackmobile', self::OPTION_NAME, $value);
+
+		if ($storedValue !== $value)
+		{
+			CheckInRestSchema::refresh();
+		}
 	}
 
 	private function isOptionEnabled(): bool

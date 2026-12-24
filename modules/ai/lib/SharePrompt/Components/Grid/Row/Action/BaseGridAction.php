@@ -5,6 +5,7 @@ namespace Bitrix\AI\SharePrompt\Components\Grid\Row\Action;
 use Bitrix\AI\SharePrompt\Events\Enums\Status;
 use Bitrix\AI\SharePrompt\Events\BaseAnalyticEvent;
 use Bitrix\AI\Exception\ErrorCollectionException;
+use Bitrix\AI\SharePrompt\Service\PromptAuthorship;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Grid\Row\Action\BaseAction;
 use Bitrix\Main\HttpRequest;
@@ -81,6 +82,14 @@ abstract class BaseGridAction extends BaseAction
 	public function processRequestAction(HttpRequest $request): ?Result
 	{
 		return null;
+	}
+
+	protected function isPromptEditable(array $rawFields): bool
+	{
+		return PromptAuthorship::canChange(
+			(int)($rawFields['AUTHOR_ID'] ?? 0),
+			(int)$this->getCurrentUser()->getId(),
+		);
 	}
 
 	protected function getCurrentUser(): CurrentUser

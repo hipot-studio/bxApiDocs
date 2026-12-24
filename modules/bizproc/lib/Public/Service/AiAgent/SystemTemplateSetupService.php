@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Service\AiAgent;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Api\Enum\Template\CreateSource;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
+use Bitrix\Bizproc\Infrastructure\Agent\ManagedSystemAiAgentCleanupAgent;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\ManagedAgentResourceRegistry;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\SystemAiAgentLifecycleService;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\SystemAiAgentResolver;
@@ -243,7 +246,7 @@ final class SystemTemplateSetupService
 
 		try
 		{
-			return $this->instanceRepository->save(new ManagedAgentInstance(
+			$instance = $this->instanceRepository->save(new ManagedAgentInstance(
 				id: null,
 				identityHash: $identity->getHash(),
 				systemCode: $identity->getSystemCode(),
@@ -263,6 +266,10 @@ final class SystemTemplateSetupService
 		{
 			return null;
 		}
+
+		ManagedSystemAiAgentCleanupAgent::wakeUp();
+
+		return $instance;
 	}
 
 	private function deleteLaunchRecord(ManagedAgentInstance $instance): void
@@ -501,6 +508,7 @@ final class SystemTemplateSetupService
 			['CONSTANTS' => $constants],
 			systemImport: true,
 			actorId: $userId,
+			changeAttribution: TemplateChangeAttribution::forUser($userId, TemplateChangeRequestSource::Wizard),
 		);
 		if ((int)$updatedId !== $templateId)
 		{

@@ -16,6 +16,7 @@ use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SiteTable;
 use Bitrix\Main\Type;
 use Bitrix\Sender\Entity\Letter;
+use Bitrix\Sender\Entity\TriggerCampaign;
 use Bitrix\Sender\Internals\Model;
 use Bitrix\Sender\Message;
 use Bitrix\Sender\Runtime;
@@ -38,6 +39,12 @@ class MailingChainTable extends Entity\DataManager
 	const STATUS_PLAN = 'T';
 	const STATUS_END = 'Y';
 	const STATUS_CANCEL = 'C';
+
+	private const UPDATE_PERIODIC_JOB = 1;
+	private const UPDATE_ALL_JOBS = 2;
+
+	/** @var array<int, int> Job updates requested inside a locked schedule transition. */
+	private static array $deferredJobUpdates = [];
 
 	/**
 	 * @return string
@@ -276,6 +283,101 @@ class MailingChainTable extends Entity\DataManager
 	}
 	
 	/**
+	 * Run a schedule transition while the letter is still waiting for its next release.
+	 * Returns null if another operation already changed the dispatch mode or status.
+	 */
+	public static function updateWaitingSchedule(int $letterId, callable $update, array $expectedSchedule = []): ?bool
+	{
+		return self::updateReiteratedSchedule(
+			$letterId, [self::STATUS_WAIT], static fn() => $update(), $expectedSchedule,
+		);
+	}
+
+	/** Applies a change to the locked calendar and dispatch state of a recurring letter. */
+	public static function updateReiteratedSchedule(
+		int $letterId,
+		array $statuses,
+		callable $update,
+		array $expectedSchedule = []
+	): ?bool
+	{
+		$connection = Application::getConnection();
+		$query = static::query()
+			->setSelect([
+				'ID', 'STATUS', 'POSTING_ID', 'LAST_EXECUTED', 'CREATED_BY',
+				'MONTHS_OF_YEAR', 'DAYS_OF_MONTH', 'DAYS_OF_WEEK', 'TIMES_OF_DAY',
+			])
+			->whereIn('STATUS', $statuses);
+		$filter = ['ID' => $letterId, 'REITERATE' => 'Y', 'IS_TRIGGER' => 'N'];
+		foreach ($filter + $expectedSchedule as $field => $value)
+		{
+			$query->where($field, $value);
+		}
+		if ($expectedSchedule)
+		{
+			$query->whereIn('MAILING_ID', MailingTable::query()->setSelect(['ID'])->where('ACTIVE', 'Y'));
+		}
+
+		$previousUpdate = self::$deferredJobUpdates[$letterId] ?? null;
+		$connection->startTransaction();
+		self::$deferredJobUpdates[$letterId] = 0;
+		try
+		{
+			$row = $connection->query($query->getQuery() . ' FOR UPDATE')->fetch();
+			$result = $row ? $update($row) : null;
+			$updateJobs = $result ? self::$deferredJobUpdates[$letterId] : 0;
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+			throw $exception;
+		}
+		finally
+		{
+			if ($previousUpdate === null)
+			{
+				unset(self::$deferredJobUpdates[$letterId]);
+			}
+			else
+			{
+				self::$deferredJobUpdates[$letterId] = $previousUpdate;
+			}
+		}
+
+		if ($result === false)
+		{
+			$connection->rollbackTransaction();
+			return false;
+		}
+
+		$connection->commitTransaction();
+		if ($updateJobs)
+		{
+			if ($previousUpdate !== null)
+			{
+				self::$deferredJobUpdates[$letterId] = max($previousUpdate, $updateJobs);
+			}
+			else
+			{
+				$actualize = $updateJobs === self::UPDATE_ALL_JOBS
+					? static fn() => Runtime\Job::actualizeByLetterId($letterId)
+					: static fn() => (new Runtime\ReiteratedJob())->actualize()
+				;
+				if ($connection->isTransactionActive())
+				{
+					Application::getInstance()->addBackgroundJob($actualize);
+				}
+				else
+				{
+					$actualize();
+				}
+			}
+		}
+
+		return $result;
+	}
+
+	/**
 	 * @param int|null $mailingChainId
 	 * @return int|null
 	 * @throws \Bitrix\Main\ArgumentException
@@ -333,7 +435,11 @@ class MailingChainTable extends Entity\DataManager
 			if ($postingAddDb->isSuccess())
 			{
 				$postingId = $postingAddDb->getId();
-				Model\LetterTable::update($mailingChainId, ['POSTING_ID' => $postingId]);
+				$linked = Model\LetterTable::update($mailingChainId, ['POSTING_ID' => $postingId]);
+				if (!$linked->isSuccess())
+				{
+					return null;
+				}
 			}
 		}
 
@@ -349,6 +455,10 @@ class MailingChainTable extends Entity\DataManager
 	{
 		$result = new Entity\EventResult;
 		$data = $event->getParameters();
+		if (TriggerCampaign::isInitializingPreset((int)($data['fields']['CAMPAIGN_ID'] ?? 0)))
+		{
+			return $result;
+		}
 
 		/*
 		// Commented because letter-segments is not set yet.
@@ -397,6 +507,10 @@ class MailingChainTable extends Entity\DataManager
 	{
 		$result = new Entity\EventResult;
 		$data = $event->getParameters();
+		if (TriggerCampaign::isInitializingPreset((int)($data['fields']['CAMPAIGN_ID'] ?? 0)))
+		{
+			return $result;
+		}
 		if(array_key_exists('STATUS', $data['fields']) || array_key_exists('AUTO_SEND_TIME', $data['fields']))
 		{
 			if(array_key_exists('STATUS', $data['fields']) && $data['fields']['STATUS'] == static::STATUS_NEW)
@@ -404,7 +518,17 @@ class MailingChainTable extends Entity\DataManager
 				static::initPosting($data['primary']['ID']);
 			}
 
-			Runtime\Job::actualizeByLetterId($data['primary']['ID']);
+			$id = (int)$data['primary']['ID'];
+			if (isset(self::$deferredJobUpdates[$id]))
+			{
+				// Editing the next slot of a waiting letter only changes the common period agent.
+				$jobs = array_key_exists('STATUS', $data['fields']) ? self::UPDATE_ALL_JOBS : self::UPDATE_PERIODIC_JOB;
+				self::$deferredJobUpdates[$id] = max(self::$deferredJobUpdates[$id], $jobs);
+			}
+			else
+			{
+				Runtime\Job::actualizeByLetterId($id);
+			}
 		}
 
 		if(isset($data['fields']['PARENT_ID']))

@@ -7,6 +7,8 @@ namespace Bitrix\Bizproc\Internal\Service\TestRun;
 use Bitrix\Bizproc\Activity\Enum\ActivityPortType;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\Button;
+use Bitrix\Bizproc\Internal\Entity\Activity\TaskNode\DefaultButtons;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision;
 use Bitrix\Main\ArgumentException;
 
@@ -15,9 +17,22 @@ final class NodeDecisionBuilder
 	public const MODE_PIN = 'pin';
 	private const OUTPUT_PORT_PATTERN = '/^o(0|[1-9]\d*)$/';
 
+	/** The outcomes of a node whose exit its rules choose by the outcome (C-OUTCOMES): a button or nobody to ask. */
+	public const OUTCOME_BUTTON_PREFIX = 'button:';
+	public const OUTCOME_NO_EXECUTORS = 'noExecutors';
+
+	/** The port of a pinned outcome: none, the rules of the node choose the exit after the pin. */
+	private const PORT_CHOSEN_BY_RULES = -1;
+
 	private readonly \Closure $describeNode;
 
-	public function __construct(?\Closure $describeNode = null, private readonly SafetyPolicy $safetyPolicy = new SafetyPolicy())
+	/** @param bool $nodeModes the plan follows the modes chosen by the author, {@see NodeModePolicy} */
+	public function __construct(
+		?\Closure $describeNode = null,
+		private readonly SafetyPolicy $safetyPolicy = new SafetyPolicy(),
+		private readonly bool $nodeModes = false,
+		private readonly TestFieldCatalog $catalog = new TestFieldCatalog(),
+	)
 	{
 		$this->describeNode = $describeNode
 			?? static fn(string $code): ?array => \CBPRuntime::getRuntime()->getActivityDescription($code);
@@ -25,7 +40,8 @@ final class NodeDecisionBuilder
 
 	/**
 	 * @param array<string, array{type: string, schema: string, settings: ?array}> $nodeSettings the settings
-	 * of the author by the keys of the activity paths
+	 * of the author by the keys of the activity paths; with the node modes, the checked settings themselves
+	 * ({@see NodeSettingsValidator})
 	 * @return array<string, ActivityDecision>
 	 */
 	public function build(
@@ -75,12 +91,24 @@ final class NodeDecisionBuilder
 		$path = [...$parentPath, $name];
 		$type = (string)($node['Type'] ?? '');
 		$description = ($this->describeNode)($type);
-		$pin = is_array($description)
+		$pin = !$this->nodeModes && is_array($description)
 			? $this->pinOf($nodeSettings[ActivityDecision::key($path)] ?? null, $type, $description)
 			: null
 		;
 
-		if ($pin !== null)
+		if ($this->nodeModes)
+		{
+			$decision = $this->decisionByModeOf(
+				$path,
+				$node,
+				$description,
+				$nodeSettings[ActivityDecision::key($path)] ?? null,
+				$ownerId,
+				$taskCallbacks,
+				$documentType,
+			);
+		}
+		elseif ($pin !== null)
 		{
 			$decision = $this->buildPin($path, $node, $type, $description, $pin, $taskCallbacks, $documentType);
 		}
@@ -161,6 +189,82 @@ final class NodeDecisionBuilder
 		}
 	}
 
+	private function decisionByModeOf(
+		array $path,
+		array $node,
+		?array $description,
+		?array $settings,
+		int $ownerId,
+		array $taskCallbacks,
+		array $documentType,
+	): ActivityDecision
+	{
+		if (!is_array($description))
+		{
+			return ActivityDecision::skip($path, 'missing activity description');
+		}
+
+		$type = (string)($node['Type'] ?? '');
+		$isRow = (new NodeModePolicy($this->safetyPolicy))->rowKindOf($node, $description) === NodeModePolicy::ROW_ROW;
+
+		return match ($isRow ? ($settings['mode'] ?? null) : null)
+		{
+			NodeModePolicy::MODE_SKIP => ActivityDecision::skip(
+				$path,
+				'author skip',
+				outputTypes: $this->outputTypesOf($node, $description),
+			),
+			NodeModePolicy::MODE_TEST => $this->buildTest(
+				$path,
+				$node,
+				(array)($settings['overrides'] ?? []),
+				$ownerId,
+				$taskCallbacks,
+				$documentType,
+			),
+			NodeModePolicy::MODE_PIN => $this->buildPin(
+				$path,
+				$node,
+				$type,
+				$description,
+				(array)($settings['pin'] ?? []),
+				$taskCallbacks,
+				$documentType,
+			),
+			default => ActivityDecision::execute($path),
+		};
+	}
+
+	/** @param array<string, mixed> $overrides the test values by the fields of the node settings */
+	private function buildTest(
+		array $path,
+		array $node,
+		array $overrides,
+		int $ownerId,
+		array $taskCallbacks,
+		array $documentType,
+	): ActivityDecision
+	{
+		$type = (string)($node['Type'] ?? '');
+		$overlay = $this->catalog->propertiesOf($type, $node, $documentType, $overrides);
+		if (!$this->safetyPolicy->canSkip($type))
+		{
+			if (!$this->safetyPolicy->canRunTask($taskCallbacks, $documentType))
+			{
+				throw new ArgumentException('Unsafe test substitution');
+			}
+			$overlay = $this->safetyPolicy->secureTaskOverlay($overlay, $ownerId);
+		}
+
+		return new ActivityDecision(
+			path: $path,
+			action: ActivityDecision::ACTION_SUBSTITUTE,
+			reason: 'safe test substitution',
+			targets: array_keys($overrides),
+			propertyOverlay: $overlay,
+		);
+	}
+
 	private function authorSettingsOf(mixed $item, string $type, mixed $sideEffect): ?array
 	{
 		$isCurrent = is_array($item)
@@ -202,13 +306,23 @@ final class NodeDecisionBuilder
 		$outputs = $this->outputTypesOf($node, $description);
 		$values = array_replace(is_array($pin['values'] ?? null) ? $pin['values'] : [], $port['values'] ?? []);
 
+		if (self::isExitByOutcome($description))
+		{
+			// the pinned outcome fills the returns the rules read, and the rules choose the exit, as in a real run
+			$portId = self::PORT_CHOSEN_BY_RULES;
+		}
+		else
+		{
+			$portId = $port === null ? null : $this->portNumberOf($port['id']);
+		}
+
 		return new ActivityDecision(
 			path: $path,
 			action: ActivityDecision::ACTION_PIN,
 			reason: 'pinned output',
 			outputValues: array_intersect_key($values, $outputs),
 			outputTypes: $outputs,
-			portId: $port === null ? null : $this->portNumberOf($port['id']),
+			portId: $portId,
 		);
 	}
 
@@ -261,6 +375,11 @@ final class NodeDecisionBuilder
 	/** @return list<array{id: string, title: string, values: array}>|null */
 	private function portCatalogOf(array $node, array $description): ?array
 	{
+		if (self::isExitByOutcome($description))
+		{
+			return $this->outcomesOf($node['Properties']['Buttons'] ?? DefaultButtons::toArray());
+		}
+
 		$declared = [];
 		foreach ((array)($description['NODE_SETTINGS']['ports'] ?? []) as $port)
 		{
@@ -271,10 +390,11 @@ final class NodeDecisionBuilder
 			}
 		}
 
-		$buttons = $node['Properties']['Buttons'] ?? null;
-		if ($buttons !== null)
+		// the buttons of a node lead to no port of their own: a node carrying them and no declared port has
+		// routes nobody can name
+		if (($node['Properties']['Buttons'] ?? null) !== null)
 		{
-			$ports = $declared === [] ? $this->buttonPortsOf($buttons) : null;
+			$ports = $declared === [] ? null : $declared;
 		}
 		else
 		{
@@ -284,33 +404,58 @@ final class NodeDecisionBuilder
 		return $ports === null ? null : $this->sortedPorts($ports);
 	}
 
-	/** @return list<array{id: string, title: string, values: array}>|null */
-	private function buttonPortsOf(mixed $buttons): ?array
+	/** Does the node leave by the exit its rules choose by the outcome of its own logic (C-OUTCOMES)? */
+	private static function isExitByOutcome(array $description): bool
+	{
+		return ($description['COMPLEX_ACTIVITY_SETTINGS']['outputByOutcome'] ?? false) === true;
+	}
+
+	/**
+	 * The outcomes a pin of a task node may choose instead of a port: every button of the node, in the order
+	 * of the author, and "no executors". Each fills the returns its outcome gives in a real run.
+	 *
+	 * @return list<array{id: string, title: string, values: array}>|null
+	 */
+	private function outcomesOf(mixed $buttons): ?array
 	{
 		if (!is_array($buttons))
 		{
 			return null;
 		}
 
-		$ports = [];
-		$ids = [];
+		$parsed = [];
 		foreach ($buttons as $raw)
 		{
 			$button = Button::tryFromArray($raw);
-			if ($button === null || isset($ids[$button->id]))
+			if ($button === null || isset($parsed[$button->id]))
 			{
 				return null;
 			}
 
-			$ids[$button->id] = true;
-			$ports[] = [
-				'id' => 'o' . $button->slot,
+			$parsed[$button->id] = $button;
+		}
+		uasort($parsed, static fn(Button $left, Button $right): int => $left->sort <=> $right->sort);
+
+		$outcomes = [];
+		foreach ($parsed as $button)
+		{
+			$outcomes[] = [
+				'id' => self::OUTCOME_BUTTON_PREFIX . $button->id,
 				'title' => $button->title,
-				'values' => ['SelectedButtonId' => $button->id, 'SelectedButtonTitle' => $button->title],
+				'values' => [
+					'SelectedButtonId' => $button->id,
+					'SelectedButtonTitle' => $button->title,
+					'NoExecutors' => false,
+				],
 			];
 		}
+		$outcomes[] = [
+			'id' => self::OUTCOME_NO_EXECUTORS,
+			'title' => (string)Loc::getMessage('BIZPROC_TEST_RUN_OUTCOME_NO_EXECUTORS'),
+			'values' => ['SelectedButtonId' => '', 'SelectedButtonTitle' => '', 'NoExecutors' => true],
+		];
 
-		return $ports;
+		return $outcomes;
 	}
 
 	private function sortedPorts(array $ports): ?array

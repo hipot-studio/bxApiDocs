@@ -34,7 +34,7 @@ final class CheckInBlocksComposer
 
 		if ($hasDescription)
 		{
-			$blocks[] = CheckInBlock::text($description);
+			$blocks[] = CheckInBlock::text((string)$description);
 		}
 
 		if ($hasGallery)
@@ -52,17 +52,20 @@ final class CheckInBlocksComposer
 			$blocks[] = CheckInBlock::file($fileBlockFileIds);
 		}
 
-		if ($hasDescription || $hasGallery || $hasFileBlock)
+		if ($snapshotUrl !== '')
 		{
-			$blocks[] = CheckInBlock::lineDivider();
-		}
+			if ($hasDescription || $hasGallery || $hasFileBlock)
+			{
+				$blocks[] = CheckInBlock::lineDivider();
+			}
 
-		$blocks[] = CheckInBlock::map(
-			$snapshotUrl,
-			$address === '' ? null : $address,
-			$mapAction,
-			$mapAction !== null ? CheckInMapAction::BLOCK_ID : $mapBlockId,
-		);
+			$blocks[] = CheckInBlock::map(
+				$snapshotUrl,
+				$address === '' ? null : $address,
+				$mapAction,
+				$mapAction !== null ? CheckInMapAction::BLOCK_ID : $mapBlockId,
+			);
+		}
 
 		return $blocks;
 	}

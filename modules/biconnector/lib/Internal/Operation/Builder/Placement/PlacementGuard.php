@@ -94,7 +94,24 @@ final class PlacementGuard
 		return $result->isSuccess() ? $this->requireMembership($dashboardId, $groupId, $result) : $result;
 	}
 
-	private function load(int $dashboardId, Actor $actor, bool $groupEditor = false): Result
+	public function forCreation(Actor $actor): Result
+	{
+		$result = $this->availability($actor);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+		$controller = new AccessController($actor->userId);
+		if (!$controller->check(ActionDictionary::ACTION_BIC_DASHBOARD_EDIT)
+			|| empty($controller->getAllowedGroupValue(ActionDictionary::ACTION_BIC_DASHBOARD_EDIT)))
+		{
+			return Refusal::error(FailureCode::AccessDenied, 'Access denied.');
+		}
+
+		return $result;
+	}
+
+	private function availability(Actor $actor): Result
 	{
 		if (!Feature::isBuilderEnabled())
 		{
@@ -107,6 +124,17 @@ final class PlacementGuard
 		if (!(new AccessController($actor->userId))->check(ActionDictionary::ACTION_BIC_ACCESS))
 		{
 			return Refusal::error(FailureCode::AccessDenied, 'Access denied.');
+		}
+
+		return new Result();
+	}
+
+	private function load(int $dashboardId, Actor $actor, bool $groupEditor = false): Result
+	{
+		$result = $this->availability($actor);
+		if (!$result->isSuccess())
+		{
+			return $result;
 		}
 		if ($groupEditor && Loader::includeModule('intranet'))
 		{

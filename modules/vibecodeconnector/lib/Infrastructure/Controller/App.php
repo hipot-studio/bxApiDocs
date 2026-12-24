@@ -42,6 +42,12 @@ final class App extends Controller
 			return $this->openAppLayoutService->renderCatalogUnavailablePageResponse();
 		}
 
-		return $this->openAppLayoutService->renderPageResponse($id, $userId);
+		$targetUrl = $this->getRequest()->getQueryList()->getRaw('targetUrl');
+
+		return $this->openAppLayoutService->renderPageResponse(
+			$id,
+			$userId,
+			targetUrl: is_string($targetUrl) ? $targetUrl : '',
+		);
 	}
 }

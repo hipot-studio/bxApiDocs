@@ -1,4 +1,4 @@
-<?
+<?php
 
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Config\Option;
@@ -7,6 +7,8 @@ use Bitrix\Main\Web\Uri;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Bitrix\Socialservices\OAuth\StateService;
+use Bitrix\Main\ArgumentException;
+
 IncludeModuleLangFile(__FILE__);
 
 class CSocServFacebook extends CSocServAuth
@@ -82,7 +84,7 @@ class CSocServFacebook extends CSocServAuth
 	{
 		$stateFields = [
 			'site_id' => SITE_ID,
-			'check_key' => \CSocServAuthManager::getUniqueKey(),
+			'check_key' => CSocServAuthManager::getUniqueKey(),
 			'redirect_url' => $this->getRedirectUrl($arParams),
 		];
 		$state = StateService::getInstance()->createState($stateFields);
@@ -417,21 +419,25 @@ class CFacebookInterface extends CSocServOAuthTransport
 			return false;
 		}
 
-		$result = CHTTP::sGetHeader(self::GRAPH_URL.'/oauth/access_token?client_id='.$this->appID.'&client_secret='.$this->appSecret.'&redirect_uri='.urlencode($redirect_uri).'&code='.urlencode($this->code), array(), $this->httpTimeout);
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->get(self::GRAPH_URL.'/oauth/access_token?client_id='.$this->appID.'&client_secret='.$this->appSecret.'&redirect_uri='.urlencode($redirect_uri).'&code='.urlencode($this->code));
 
 		$arResult = Json::decode($result);
 		$this->responseData = $arResult;
 
 		if(isset($arResult["access_token"]) && $arResult["access_token"] <> '')
 		{
-			$result = CHTTP::sGetHeader(self::GRAPH_URL."/oauth/access_token?grant_type=fb_exchange_token&client_id=".$this->appID."&client_secret=".$this->appSecret."&fb_exchange_token=".$arResult["access_token"], array(), $this->httpTimeout);
+			$result = $http->get(self::GRAPH_URL."/oauth/access_token?grant_type=fb_exchange_token&client_id=".$this->appID."&client_secret=".$this->appSecret."&fb_exchange_token=".$arResult["access_token"]);
 
 			$arResultLongLive = Json::decode($result);
 
 			if(isset($arResultLongLive["access_token"]) && $arResultLongLive["access_token"] <> '')
 			{
 				$arResult["access_token"] = $arResultLongLive["access_token"];
-				$arResult["expires"] = isset($arResultLongLive["expires_in"]) ? $arResultLongLive["expires_in"] : 86400 * 60;
+				$arResult["expires"] = $arResultLongLive["expires_in"] ?? 86400 * 60;
 				$_SESSION["OAUTH_DATA"] = array(
 					"OATOKEN" => $arResultLongLive["access_token"],
 					"OATOKEN_EXPIRES" => time() + $arResultLongLive['expires'],
@@ -479,7 +485,7 @@ class CFacebookInterface extends CSocServOAuthTransport
 		{
 			$decoded = Json::decode($result);
 		}
-		catch (\Bitrix\Main\ArgumentException $e)
+		catch (ArgumentException)
 		{
 			$this->logger->error('oauth.user.fetch_failed', [
 				'reason' => 'invalid_response',
@@ -567,14 +573,17 @@ class CFacebookInterface extends CSocServOAuthTransport
 			return false;
 		}
 
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
 		$arPost = array("access_token" => $this->access_token, "message"=> $message);
-		$result = @CHTTP::sPostHeader($this::GRAPH_URL."/".$this->userId."/feed", $arPost, array(), $this->httpTimeout);
+		$result = $http->post($this::GRAPH_URL."/".$this->userId."/feed", $arPost);
 		if($result !== false)
 		{
 			return CUtil::JsObjectToPhp($result);
 		}
-		else
-			return false;
+		return false;
 	}
 
 	public function sendMessage($uid, $message)

@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder\Dashboard;
 
+use Bitrix\BIConnector\Superset\Dashboard\ReportSliceLink;
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
@@ -169,6 +170,13 @@ final class GetDashboardOperation
 			'id' => $dashboardId,
 			'title' => (string)$dashboard->getTitle(),
 		];
+		if (
+			$actor->privateChatRead
+			&& AppliedFilters::needsPeriodConfirmation($dashboardDto->nativeFilterConfig, $callerFiltersEcho, $meta)
+		)
+		{
+			$head['periodNeedsConfirmation'] = true;
+		}
 		$description = DashboardDescription::read($dashboardId);
 		if ($description !== null)
 		{
@@ -189,6 +197,18 @@ final class GetDashboardOperation
 		if (!empty($rawData['filter_coverage']))
 		{
 			$skeleton['filter_coverage'] = $rawData['filter_coverage'];
+		}
+
+		if ($actor->privateChatRead)
+		{
+			$skeleton['dashboard'] += ReportSliceLink::fields(
+				$dashboardId,
+				$resolvedFilters,
+				$urlParamsResult->getData()['urlParams'],
+				array_filter($skeleton['charts'], static fn(array $chart) => !empty($chart['stats'])),
+				$rawData,
+				$dashboardDto->nativeFilterConfig,
+			);
 		}
 
 		return (new Result())->setData($skeleton);

@@ -39,47 +39,78 @@ class MessageConversationListRepository
 	/** Mailbox property the backfill sets once its pass and reconciliation are complete. */
 	public const PROJECTION_READY_PROPERTY = 'CONVERSATION_PROJECTION_READY';
 
-	private const PROJECTION_VERSION = '2';
+	/**
+	 * Version 3 takes back every mark set by an earlier pass, the one stopped by the hotfix of 01.10 included: its
+	 * marks have the very format of the current ones and cannot be told apart. Each is taken back at its first read.
+	 */
+	private const PROJECTION_VERSION = '3';
+	private const PASS_STAMP_LENGTH = 6;
+	private const CLAIM_PREFIX = 'M:';
+	/**
+	 * A claim carries the moment it was taken, so one left by a request that broke off before its end is told from
+	 * a running one: `M:T`, ten digits of the moment, the random rest. A claim without the moment is a broken one.
+	 */
+	private const TIMED_CLAIM_PREFIX = self::CLAIM_PREFIX . 'T';
+	/** A placement mutation is one request; a claim older than this is left by one that never ended. */
+	public const CLAIM_LIFETIME_SECONDS = 3600;
+	private const PASS_MARK_PREFIX = 'P:';
+	/** Separates the stored claim from the mark of the pass it replaced, in the claim given to the caller. */
+	private const CLAIM_ORIGIN_SEPARATOR = '|';
+	/**
+	 * Replaces the last character of a claim whose mutation must end without readiness: another one that had taken
+	 * it over, or something that took readiness back, came while it ran. The random rest of a claim is hexadecimal,
+	 * so a poisoned claim never equals a claim as it was taken, and it still holds the mailbox while its owner runs.
+	 */
+	private const POISON_MARK = '!';
+	private const CLAIM_MOMENT_LENGTH = 10;
+	private const INVALIDATE_ATTEMPTS = 3;
 	private const SEEN_STATUSES = ['Y', 'S'];
 	private static ?bool $activityProjectionInstalled = null;
 
 	/** Whether the projection of the mailbox is complete enough to group the list by conversations. */
 	public function isProjectionReady(int $mailboxId): bool
 	{
+		return $this->findSyncFoldersIfReady($mailboxId) !== null;
+	}
+
+	/**
+	 * Synchronized folders used to verify the projection's scope, by path.
+	 *
+	 * @return array<string, array{md5: string, name: string, isSpam: bool, isTrash: bool, isDraft: bool,
+	 *     isOutcome: bool}>|null
+	 */
+	public function findSyncFoldersIfReady(int $mailboxId): ?array
+	{
 		if (!$this->isActivityProjectionInstalled())
 		{
-			return false;
+			return null;
 		}
 
-		$row = MailEntityOptionsTable::getList([
-			'select' => ['VALUE'],
-			'filter' => [
-				'=MAILBOX_ID' => $mailboxId,
-				'=ENTITY_TYPE' => MailEntityOptionsTable::MAILBOX_TYPE_NAME,
-				'=ENTITY_ID' => (string)$mailboxId,
-				'=PROPERTY_NAME' => self::PROJECTION_READY_PROPERTY,
-			],
-			'limit' => 1,
-		])->fetch();
+		$state = $this->readProjectionState($mailboxId);
+		if ($state === null || $state === 'N')
+		{
+			return null;
+		}
+		if (str_starts_with($state, self::CLAIM_PREFIX) || str_starts_with($state, self::PASS_MARK_PREFIX))
+		{
+			return null;
+		}
 
-		if ($row === false || (string)$row['VALUE'] === 'N')
-		{
-			return false;
-		}
-		$state = (string)$row['VALUE'];
-		if (str_starts_with($state, 'M:'))
-		{
-			return false;
-		}
-		if ($state !== $this->activityScopeToken($mailboxId))
+		$folders = $this->findSyncFolders($mailboxId);
+		if ($state !== $this->activityScopeToken($mailboxId, $folders))
 		{
 			$this->setProjectionReady($mailboxId, false);
-			MessageConversationStepper::bind();
+			$this->armProjectionPass();
 
-			return false;
+			return null;
 		}
 
-		return true;
+		return $folders;
+	}
+
+	protected function armProjectionPass(): void
+	{
+		MessageConversationStepper::bind();
 	}
 
 	private function isActivityProjectionInstalled(): bool
@@ -114,49 +145,278 @@ class MessageConversationListRepository
 	 */
 	public function setProjectionReady(int $mailboxId, bool $ready): void
 	{
+		if (!$ready)
+		{
+			$this->takeReadinessBack($mailboxId);
+
+			return;
+		}
+
 		EntityOptionsHelper::setValue(
 			$mailboxId,
 			EntityOptionsType::Mailbox,
 			(string)$mailboxId,
 			self::PROJECTION_READY_PROPERTY,
-			$ready ? $this->activityScopeToken($mailboxId) : 'N',
+			$this->activityScopeToken($mailboxId),
+		);
+	}
+
+	/**
+	 * Takes readiness back. A placement mutation that may still be running is not overwritten: the pass would take
+	 * the mailbox up while the mutation changes it, and the claim is poisoned instead, so the mutation ends without
+	 * readiness. A claim poisoned for its own mutation ends here.
+	 *
+	 * A mailbox without readiness is left as it is: the pass takes it up by itself, and most mailboxes stay so until
+	 * their first pass, where a write per placement mutation would only load the table.
+	 *
+	 * @param string|null $ownClaim the stored claim of the mutation that calls
+	 * @return bool whether the stored state was changed, so the pass has to be armed
+	 */
+	private function takeReadinessBack(int $mailboxId, ?string $ownClaim = null): bool
+	{
+		for ($attempt = 1; $attempt <= self::INVALIDATE_ATTEMPTS; $attempt++)
+		{
+			$state = $this->readProjectionState($mailboxId);
+			if ($this->isNotReady($state))
+			{
+				return false;
+			}
+			if (
+				!$this->isLiveClaim($state)
+				|| ($ownClaim !== null && in_array($state, [$ownClaim, $this->poisoned($ownClaim)], true))
+			)
+			{
+				break;
+			}
+			if (str_ends_with($state, self::POISON_MARK) || $this->compareAndSetProjectionState(
+				$mailboxId,
+				$state,
+				$this->poisoned($state),
+			))
+			{
+				return true;
+			}
+		}
+
+		EntityOptionsHelper::setValue(
+			$mailboxId,
+			EntityOptionsType::Mailbox,
+			(string)$mailboxId,
+			self::PROJECTION_READY_PROPERTY,
+			'N',
+		);
+
+		return true;
+	}
+
+	private function isNotReady(?string $state): bool
+	{
+		return $state === null || $state === 'N';
+	}
+
+	/** Whether the stored state is a claim of a placement mutation that may still be running, a poisoned one too. */
+	private function isLiveClaim(string $state): bool
+	{
+		$prefixLength = strlen(self::TIMED_CLAIM_PREFIX);
+		$moment = substr($state, $prefixLength, self::CLAIM_MOMENT_LENGTH);
+
+		return str_starts_with($state, self::TIMED_CLAIM_PREFIX)
+			&& strlen($moment) === self::CLAIM_MOMENT_LENGTH
+			&& preg_match('/^[0-9]+$/D', $moment) === 1
+			&& (int)$moment >= time() - self::CLAIM_LIFETIME_SECONDS
+		;
+	}
+
+	private function poisoned(string $claim): string
+	{
+		return substr($claim, 0, -1) . self::POISON_MARK;
+	}
+
+	/**
+	 * Marks the mailbox as walked by the background pass. Anything that leaves the projection behind meanwhile
+	 * replaces the mark, so only the pass that still finds its own mark may set readiness.
+	 *
+	 * @return string the mark to pass to {@see completeProjectionPass()}
+	 */
+	public function beginProjectionPass(int $mailboxId): string
+	{
+		$mark = self::PASS_MARK_PREFIX
+			. $this->passStamp($mailboxId)
+			. substr($this->randomSuffix(), self::PASS_STAMP_LENGTH)
+		;
+		EntityOptionsHelper::setValue(
+			$mailboxId,
+			EntityOptionsType::Mailbox,
+			(string)$mailboxId,
+			self::PROJECTION_READY_PROPERTY,
+			$mark,
+		);
+
+		return $mark;
+	}
+
+	/**
+	 * Sets readiness in place of the mark of the pass, only while that mark is still stored.
+	 *
+	 * A pass that began with another set of synchronized folders gives up the mailbox: the activity it wrote is
+	 * that of the old set, while readiness would be given for the new one. The state of the grid takes no part:
+	 * placement mutations keep activity whether the grid is on or off.
+	 */
+	public function completeProjectionPass(int $mailboxId, string $mark): bool
+	{
+		$stamp = substr($mark, strlen(self::PASS_MARK_PREFIX), self::PASS_STAMP_LENGTH);
+		if ($stamp !== $this->passStamp($mailboxId))
+		{
+			$this->compareAndSetProjectionState($mailboxId, $mark, 'N');
+
+			return false;
+		}
+
+		return $this->compareAndSetProjectionState(
+			$mailboxId,
+			$mark,
+			$this->activityScopeToken($mailboxId),
+		);
+	}
+
+	/** What a pass has to see unchanged at its end: the set of synchronized folders. */
+	private function passStamp(int $mailboxId): string
+	{
+		return substr(
+			hash('sha256', implode('|', ['folders', ...$this->listedFolderHashes($mailboxId)])),
+			0,
+			self::PASS_STAMP_LENGTH,
 		);
 	}
 
 	/**
 	 * Claims the readiness mark for one placement mutation.
 	 *
-	 * A concurrent claimant invalidates the first claim, so neither request can expose a projection
-	 * refreshed for only its own messages.
+	 * A mailbox walked by the pass is claimed from the mark of the pass: the pass cannot set readiness while the
+	 * mutation runs, and the mark comes back once the mutation has refreshed its activity rows. A mutation that
+	 * meets the claim of another running one takes it over and gives it back at its end, so the mailbox stays held
+	 * until both have ended: the first one then restores what it claimed from, and neither can expose a projection
+	 * refreshed for only its own messages. A mutation whose claim was taken over and that ends first leaves the
+	 * other one to end without readiness - the pass then walks the mailbox once more.
+	 *
+	 * A mailbox without readiness is not claimed and its state is not written: the end of the mutation reads the
+	 * state anew and takes back whatever the pass has set meanwhile.
 	 */
 	public function beginProjectionMutation(int $mailboxId): ?string
 	{
-		$claim = 'M:' . substr(hash('sha256', UuidGenerator::generateV4()), 0, 30);
-		if ($this->compareAndSetProjectionState($mailboxId, $this->activityScopeToken($mailboxId), $claim))
+		if ($this->isNotReady($this->readProjectionState($mailboxId)))
 		{
-			return $claim;
+			return null;
 		}
 
-		$this->setProjectionReady($mailboxId, false);
+		$claim = self::TIMED_CLAIM_PREFIX
+			. sprintf('%0' . self::CLAIM_MOMENT_LENGTH . 'd', time())
+			. substr($this->randomSuffix(), strlen(self::TIMED_CLAIM_PREFIX) + self::CLAIM_MOMENT_LENGTH)
+		;
+		$scopeToken = $this->activityScopeToken($mailboxId);
+		if ($this->compareAndSetProjectionState($mailboxId, $scopeToken, $claim))
+		{
+			// The end of the mutation gives back the stamp seen here: folders changed meanwhile must still be noticed
+			// by the readers, and the dates of the conversations not touched were made for this stamp.
+			return $claim . self::CLAIM_ORIGIN_SEPARATOR . $scopeToken;
+		}
+
+		$state = $this->readProjectionState($mailboxId);
+		if ($this->isNotReady($state))
+		{
+			return null;
+		}
+		if (
+			(str_starts_with($state, self::PASS_MARK_PREFIX) || $this->isLiveClaim($state))
+			&& $this->compareAndSetProjectionState($mailboxId, $state, $claim)
+		)
+		{
+			return $claim . self::CLAIM_ORIGIN_SEPARATOR . $state;
+		}
+
+		// The end of the mutation finds readiness taken back already, so the pass is armed here.
+		if ($this->takeReadinessBack($mailboxId))
+		{
+			$this->armProjectionPass();
+		}
 
 		return null;
 	}
 
-	public function finishProjectionMutation(int $mailboxId, string $claim): bool
+	/**
+	 * Condition over the stored readiness mark `$column` true for a claim of a placement mutation that may still be
+	 * running. The moment has a fixed width, so the comparison of the strings is the comparison of the moments.
+	 */
+	public function liveClaimSql(string $column, int $now): string
 	{
-		return $this->compareAndSetProjectionState(
-			$mailboxId,
-			$claim,
-			$this->activityScopeToken($mailboxId),
-		);
+		$helper = Application::getConnection()->getSqlHelper();
+		$oldest = self::TIMED_CLAIM_PREFIX . sprintf('%010d', max(0, $now - self::CLAIM_LIFETIME_SECONDS));
+
+		return '(' . $column . " LIKE '" . $helper->forSql(self::TIMED_CLAIM_PREFIX) . "%'"
+			. ' AND ' . $column . " >= '" . $helper->forSql($oldest) . "')";
 	}
 
-	public function cancelProjectionMutation(int $mailboxId, ?string $claim): void
+	public function finishProjectionMutation(int $mailboxId, string $claim): bool
 	{
-		if ($claim === null || !$this->compareAndSetProjectionState($mailboxId, $claim, 'N'))
+		[$stored, $origin] = $this->splitClaim($claim);
+		if ($origin === null)
 		{
-			$this->setProjectionReady($mailboxId, false);
+			return false;
 		}
+
+		return $this->compareAndSetProjectionState($mailboxId, $stored, $origin);
+	}
+
+	/**
+	 * Ends the mutation without readiness. A claim taken over from another mutation is given back poisoned: that
+	 * one may still be running, and it then ends without readiness too.
+	 *
+	 * @return bool whether readiness was taken back, so the pass has to be armed
+	 */
+	public function cancelProjectionMutation(int $mailboxId, ?string $claim): bool
+	{
+		if ($claim === null)
+		{
+			return $this->takeReadinessBack($mailboxId);
+		}
+
+		[$stored, $origin] = $this->splitClaim($claim);
+		$to = $origin !== null && str_starts_with($origin, self::TIMED_CLAIM_PREFIX) ? $this->poisoned($origin) : 'N';
+		if ($this->compareAndSetProjectionState($mailboxId, $stored, $to))
+		{
+			return true;
+		}
+
+		return $this->takeReadinessBack($mailboxId, $stored);
+	}
+
+	/** @return array{0: string, 1: ?string} the stored claim and the state it replaced: readiness, a mark or a claim */
+	private function splitClaim(string $claim): array
+	{
+		$parts = explode(self::CLAIM_ORIGIN_SEPARATOR, $claim, 2);
+
+		return [$parts[0], $parts[1] ?? null];
+	}
+
+	private function randomSuffix(): string
+	{
+		return substr(hash('sha256', UuidGenerator::generateV4()), 0, 30);
+	}
+
+	private function readProjectionState(int $mailboxId): ?string
+	{
+		$row = MailEntityOptionsTable::getList([
+			'select' => ['VALUE'],
+			'filter' => [
+				'=MAILBOX_ID' => $mailboxId,
+				'=ENTITY_TYPE' => MailEntityOptionsTable::MAILBOX_TYPE_NAME,
+				'=ENTITY_ID' => (string)$mailboxId,
+				'=PROPERTY_NAME' => self::PROJECTION_READY_PROPERTY,
+			],
+			'limit' => 1,
+		])->fetch();
+
+		return $row === false ? null : (string)$row['VALUE'];
 	}
 
 	private function compareAndSetProjectionState(int $mailboxId, string $from, string $to): bool
@@ -185,10 +445,24 @@ class MessageConversationListRepository
 		return $connection->getAffectedRowsCount() === 1;
 	}
 
-	private function activityScopeToken(int $mailboxId): string
+	private function activityScopeToken(int $mailboxId, ?array $folders = null): string
+	{
+		return 'Y:' . substr(hash('sha256', implode('|', [
+			self::PROJECTION_VERSION,
+			GenerationScope::forMailbox($mailboxId)->getStampGenerationId(),
+			...$this->listedFolderHashes($mailboxId, $folders),
+		])), 0, 29);
+	}
+
+	/**
+	 * Synchronized folders of the mailbox whose activity the list of all messages shows, in a stable order.
+	 *
+	 * @return list<string>
+	 */
+	private function listedFolderHashes(int $mailboxId, ?array $folders = null): array
 	{
 		$folderHashes = [];
-		foreach ($this->findSyncFolders($mailboxId) as $folder)
+		foreach ($folders ?? $this->findSyncFolders($mailboxId) as $folder)
 		{
 			if (!$folder['isSpam'] && !$folder['isTrash'])
 			{
@@ -197,11 +471,7 @@ class MessageConversationListRepository
 		}
 		sort($folderHashes, SORT_STRING);
 
-		return 'Y:' . substr(hash('sha256', implode('|', [
-			self::PROJECTION_VERSION,
-			GenerationScope::forMailbox($mailboxId)->getStampGenerationId(),
-			...$folderHashes,
-		])), 0, 29);
+		return $folderHashes;
 	}
 
 	/**
@@ -310,14 +580,12 @@ class MessageConversationListRepository
 	 * One page of conversations ordered by the newest available message of the whole conversation.
 	 *
 	 * @param string[] $dirMd5List folders the summary is computed over
-	 * @param array|null $matchedFilter ORM filter of the current search; null keeps every conversation
 	 * @param array{date: DateTime, id: int}|null $cursor position of the previous page
 	 * @return list<array{conversationId: int, lastActivity: DateTime}>
 	 */
 	public function findConversationPage(
 		int $mailboxId,
 		array $dirMd5List,
-		?array $matchedFilter,
 		?array $cursor,
 		int $limit,
 	): array
@@ -330,10 +598,6 @@ class MessageConversationListRepository
 			->addOrder('CONVERSATION_ID', 'DESC')
 			->setLimit($limit)
 		;
-		if ($matchedFilter !== null)
-		{
-			$query->whereIn('CONVERSATION_ID', $this->matchedConversationIdsQuery($mailboxId, $matchedFilter));
-		}
 		if ($cursor !== null)
 		{
 			$this->applyKeysetBound($query, 'LAST_ACTIVITY', 'CONVERSATION_ID', $cursor);
@@ -343,6 +607,56 @@ class MessageConversationListRepository
 			static fn(array $row): array => [
 				'conversationId' => (int)$row['CONVERSATION_ID'],
 				'lastActivity' => $row['LAST_ACTIVITY'],
+			],
+			$query->fetchAll(),
+		);
+	}
+
+	/**
+	 * Matched conversations and their match counts, using the same stored activity and keyset as the page.
+	 *
+	 * @param string[] $dirMd5List
+	 * @param array{date: DateTime, id: int}|null $cursor
+	 * @return list<array{conversationId: int, lastActivity: DateTime, matchedCount: int}>
+	 */
+	public function findMatchedConversationPage(
+		int $mailboxId,
+		array $dirMd5List,
+		array $matchedFilter,
+		?array $cursor,
+		int $limit,
+	): array
+	{
+		$query = MessageConversationActivityTable::query()
+			->setSelect(['CONVERSATION_ID', 'LAST_ACTIVITY'])
+			->registerRuntimeField(new Reference(
+				'MEMBER',
+				MessageConversationMemberTable::class,
+				Join::on('this.MAILBOX_ID', 'ref.MAILBOX_ID')
+					->whereColumn('this.CONVERSATION_ID', 'ref.CONVERSATION_ID'),
+				['join_type' => Join::TYPE_INNER],
+			))
+			->registerRuntimeField(new ExpressionField('MATCHED_COUNT', 'COUNT(DISTINCT %s)', ['MEMBER.MESSAGE_ID']))
+			->addSelect('MATCHED_COUNT')
+			->where('MAILBOX_ID', $mailboxId)
+			->where('SCOPE_KEY', $this->activityScopeKey($dirMd5List))
+			->whereIn('MEMBER.MESSAGE_ID', $this->matchedMessageIdsQuery($matchedFilter))
+			->addGroup('LAST_ACTIVITY')
+			->addGroup('CONVERSATION_ID')
+			->addOrder('LAST_ACTIVITY', 'DESC')
+			->addOrder('CONVERSATION_ID', 'DESC')
+			->setLimit($limit)
+		;
+		if ($cursor !== null)
+		{
+			$this->applyKeysetBound($query, 'LAST_ACTIVITY', 'CONVERSATION_ID', $cursor);
+		}
+
+		return array_map(
+			static fn(array $row): array => [
+				'conversationId' => (int)$row['CONVERSATION_ID'],
+				'lastActivity' => $row['LAST_ACTIVITY'],
+				'matchedCount' => (int)$row['MATCHED_COUNT'],
 			],
 			$query->fetchAll(),
 		);
@@ -522,42 +836,6 @@ class MessageConversationListRepository
 		}
 
 		return $fingerprints;
-	}
-
-	/**
-	 * Messages of every conversation of the page that matched the current search or filter.
-	 *
-	 * @param int[] $conversationIds
-	 * @return array<int, int>
-	 */
-	public function countMatchedMessages(int $mailboxId, array $conversationIds, array $matchedFilter): array
-	{
-		if ($conversationIds === [])
-		{
-			return [];
-		}
-
-		$rows = MessageConversationMemberTable::query()
-			->addSelect('CONVERSATION_ID')
-			->registerRuntimeField(
-				'MATCHED_COUNT',
-				new ExpressionField('MATCHED_COUNT', 'COUNT(DISTINCT %s)', ['MESSAGE_ID']),
-			)
-			->addSelect('MATCHED_COUNT')
-			->where('MAILBOX_ID', $mailboxId)
-			->whereIn('CONVERSATION_ID', $conversationIds)
-			->whereIn('MESSAGE_ID', $this->matchedMessageIdsQuery($matchedFilter))
-			->addGroup('CONVERSATION_ID')
-			->fetchAll()
-		;
-
-		$counts = [];
-		foreach ($rows as $row)
-		{
-			$counts[(int)$row['CONVERSATION_ID']] = (int)$row['MATCHED_COUNT'];
-		}
-
-		return $counts;
 	}
 
 	/**
@@ -783,6 +1061,7 @@ class MessageConversationListRepository
 		int $userId,
 		int $conversationId,
 		array $dirMd5List,
+		bool $withDrafts = true,
 	): array
 	{
 		$row = $this->buildScopeQuery($mailboxId, $dirMd5List)
@@ -793,14 +1072,18 @@ class MessageConversationListRepository
 			->where('CONVERSATION_ID', $conversationId)
 			->fetch()
 		;
-		$draftCounts = $this->countReplyDrafts($mailboxId, $userId, [$conversationId], $dirMd5List);
+		$draftCounts = $withDrafts
+			? $this->countReplyDrafts($mailboxId, $userId, [$conversationId], $dirMd5List)
+			: [];
 		$revisions = $this->findConversationRevisions($mailboxId, [$conversationId]);
-		$draftMembershipFingerprints = $this->findConversationDraftMembershipFingerprints(
-			$mailboxId,
-			$userId,
-			[$conversationId],
-			$dirMd5List,
-		);
+		$draftMembershipFingerprints = $withDrafts
+			? $this->findConversationDraftMembershipFingerprints(
+				$mailboxId,
+				$userId,
+				[$conversationId],
+				$dirMd5List,
+			)
+			: [];
 		$representatives = $row === false
 			? []
 			: $this->findRepresentativeMessageIds(
@@ -1104,6 +1387,98 @@ class MessageConversationListRepository
 	}
 
 	/**
+	 * Fold read state over visible placements, matching findMessageRows().
+	 *
+	 * @param int[] $messageIds
+	 * @param string[] $dirMd5List
+	 * @return array<int, array{uidId: string, dirMd5: string, isSeen: bool, date: DateTime}> by message identifier;
+	 *         `isSeen` is folded over every visible row of the message, as {@see findMessageRows()} folds it
+	 */
+	public function findMessagePlacements(int $mailboxId, array $messageIds, array $dirMd5List): array
+	{
+		if ($messageIds === [])
+		{
+			return [];
+		}
+
+		$rows = $this->buildScopeQuery($mailboxId, $dirMd5List)
+			->setSelect([
+				'MESSAGE_ID',
+				'UID_ID' => 'UID.ID',
+				'IS_SEEN' => 'UID.IS_SEEN',
+				'DIR_MD5' => 'UID.DIR_MD5',
+				'INTERNALDATE' => 'UID.INTERNALDATE',
+			])
+			->whereNotNull('MESSAGE.ID')
+			->whereIn('MESSAGE_ID', $messageIds)
+			->addOrder('UID.INTERNALDATE', 'DESC')
+			->addOrder('MESSAGE_ID', 'DESC')
+			->fetchAll()
+		;
+
+		$placements = [];
+		foreach ($rows as $row)
+		{
+			$messageId = (int)$row['MESSAGE_ID'];
+			$isSeen = in_array((string)$row['IS_SEEN'], self::SEEN_STATUSES, true);
+			if (isset($placements[$messageId]))
+			{
+				$placements[$messageId]['isSeen'] = $placements[$messageId]['isSeen'] || $isSeen;
+
+				continue;
+			}
+
+			$placements[$messageId] = [
+				'uidId' => (string)$row['UID_ID'],
+				'dirMd5' => (string)$row['DIR_MD5'],
+				'isSeen' => $isSeen,
+				'date' => $row['INTERNALDATE'],
+			];
+		}
+
+		return $placements;
+	}
+
+	/**
+	 * Read states of the named placements in the conversation without folding copies of a message.
+	 *
+	 * @param string[] $uidIds
+	 * @param string[] $dirMd5List
+	 * @return array<string, array{messageId: int, dirMd5: string, isRead: bool}>
+	 */
+	public function readPlacementStates(int $mailboxId, int $conversationId, array $uidIds, array $dirMd5List): array
+	{
+		if ($uidIds === [] || $dirMd5List === [])
+		{
+			return [];
+		}
+
+		$rows = $this->buildScopeQuery($mailboxId, $dirMd5List)
+			->setSelect([
+				'ID' => 'UID.ID',
+				'MESSAGE_ID',
+				'DIR_MD5' => 'UID.DIR_MD5',
+				'IS_SEEN' => 'UID.IS_SEEN',
+			])
+			->where('CONVERSATION_ID', $conversationId)
+			->whereIn('UID.ID', $uidIds)
+			->fetchAll()
+		;
+
+		$states = [];
+		foreach ($rows as $row)
+		{
+			$states[(string)$row['ID']] = [
+				'messageId' => (int)$row['MESSAGE_ID'],
+				'dirMd5' => (string)$row['DIR_MD5'],
+				'isRead' => in_array((string)$row['IS_SEEN'], self::SEEN_STATUSES, true),
+			];
+		}
+
+		return $states;
+	}
+
+	/**
 	 * Scope of the grid: members of the mailbox whose message is visible in one of the folders.
 	 *
 	 * @param string[] $dirMd5List
@@ -1246,16 +1621,6 @@ class MessageConversationListRepository
 			),
 			['MESSAGE_ID', 'UID.IS_SEEN', 'MESSAGE_ID'],
 		);
-	}
-
-	/** Conversations holding at least one message of the current search or filter. */
-	private function matchedConversationIdsQuery(int $mailboxId, array $matchedFilter): Query
-	{
-		return MessageConversationMemberTable::query()
-			->addSelect('CONVERSATION_ID')
-			->where('MAILBOX_ID', $mailboxId)
-			->whereIn('MESSAGE_ID', $this->matchedMessageIdsQuery($matchedFilter))
-		;
 	}
 
 	/**

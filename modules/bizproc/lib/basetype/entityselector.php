@@ -59,7 +59,7 @@ class EntitySelector extends Base
 			$value = [$value];
 		}
 
-		$value = array_unique($value);
+		$value = array_values(array_unique($value));
 		$request[$name] = $value;
 
 		return parent::extractValueMultiple($fieldType, $field, $request);

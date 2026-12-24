@@ -1,8 +1,12 @@
-<?
+<?php
+
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Bitrix\Main\Web\Uri;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Bitrix\Main\Web\HttpClient;
+use Bitrix\Socialservices\OAuth\StateService;
+use Bitrix\Socialservices\UserTable;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -55,11 +59,11 @@ class CSocServOdnoklassniki extends CSocServAuth
 	{
 		$stateFields = [
 			'site_id' => SITE_ID,
-			'check_key' => \CSocServAuthManager::getUniqueKey(),
+			'check_key' => CSocServAuthManager::getUniqueKey(),
 			'redirect_url' => $this->getRedirectUrl($arParams),
 			'mode' => $location,
 		];
-		$state = \Bitrix\Socialservices\OAuth\StateService::getInstance()->createState($stateFields);
+		$state = StateService::getInstance()->createState($stateFields);
 
 		if ($this->isCloudPortal())
 		{
@@ -280,13 +284,17 @@ class COdnoklassnikiInterface
 			return false;
 		}
 
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, array(
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->post(self::TOKEN_URL, array(
 			"code"=>$this->code,
 			"client_id"=>$this->appID,
 			"client_secret"=>$this->appSecret,
 			"redirect_uri"=>$redirect_uri,
 			"grant_type"=>"authorization_code",
-		), array(), $this->httpTimeout);
+		));
 
 		$arResult = CUtil::JsObjectToPhp($result);
 
@@ -326,7 +334,11 @@ class COdnoklassnikiInterface
 			return false;
 		}
 
-		$result = CHTTP::sGetHeader(self::CONTACTS_URL."?method=users.getCurrentUser&application_key=".$this->appKey."&access_token=".$this->access_token."&sig=".$this->sign, array(), $this->httpTimeout);
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
+		$result = $http->get(self::CONTACTS_URL."?method=users.getCurrentUser&application_key=".$this->appKey."&access_token=".$this->access_token."&sig=".$this->sign);
 
 		$parsed = CUtil::JsObjectToPhp($result);
 		if (!is_array($parsed) || !isset($parsed['uid']) || $parsed['uid'] === '')
@@ -344,8 +356,13 @@ class COdnoklassnikiInterface
 		if(!$this->access_token || intval($this->userId) < 1)
 			self::SetOauthKeys($socServUserId);
 
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
 		$this->sign = mb_strtolower(md5('application_key='.$this->appKey.'method=users.setStatusstatus='.$message.md5($this->access_token.$this->appSecret)));
-		$result = CHTTP::sGetHeader(self::CONTACTS_URL."?method=users.setStatus&application_key=".$this->appKey."&access_token=".$this->access_token."&sig=".$this->sign."&status=".urlencode($message), array(), $this->httpTimeout);
+
+		$result = $http->get(self::CONTACTS_URL."?method=users.setStatus&application_key=".$this->appKey."&access_token=".$this->access_token."&sig=".$this->sign."&status=".urlencode($message));
 
 		$arResult = CUtil::JsObjectToPhp($result);
 		if($getNewToken === true && isset($arResult["error_code"]) && $arResult["error_code"] == "102")
@@ -361,7 +378,7 @@ class COdnoklassnikiInterface
 
 	private function SetOauthKeys($socServUserId)
 	{
-		$dbSocservUser = \Bitrix\Socialservices\UserTable::getList([
+		$dbSocservUser = UserTable::getList([
 			'filter' => ['=ID' => $socServUserId],
 			'select' => ["OATOKEN", "XML_ID", "REFRESH_TOKEN"]
 		]);
@@ -375,21 +392,24 @@ class COdnoklassnikiInterface
 
 	private function RefreshToken($socServUserId)
 	{
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, array(
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+		$result = $http->post(self::TOKEN_URL, array(
 			"refresh_token"=>$this->refresh_token,
 			"client_id"=>$this->appID,
 			"client_secret"=>$this->appSecret,
 			"grant_type"=>"refresh_token",
-		), array(), $this->httpTimeout);
+		));
+
 		$arResult = CUtil::JsObjectToPhp($result);
 
 		if(isset($arResult["access_token"]) && $arResult["access_token"] <> '')
 		{
 			$this->access_token = $arResult["access_token"];
-			\Bitrix\Socialservices\UserTable::update($socServUserId, array("OATOKEN" => $arResult["access_token"]));
+			UserTable::update($socServUserId, array("OATOKEN" => $arResult["access_token"]));
 			return true;
 		}
 		return false;
 	}
 }
-?>

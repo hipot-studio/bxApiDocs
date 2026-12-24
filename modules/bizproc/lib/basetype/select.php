@@ -241,7 +241,7 @@ class Select extends Base
 					$renderResult .= '<optgroup label="'.htmlspecialcharsbx($name).'">';
 				}
 
-				$options = isset($group['items']) && is_array($group['items']) ? $group['items'] : array();
+				$options = is_array($group['items'] ?? null) ? self::normalizeOptions($group['items']) : [];
 				foreach($options as $k => $v)
 				{
 					$renderResult .= '<option value="';
@@ -366,6 +366,7 @@ class Select extends Base
 				function WFSFormOptionsXFunction'.$rnd.'()
 				{
 					var result = {};
+					var order = new Set();
 					var i, id, val, str = document.getElementById("WFSFormOptionsX'.$rnd.'").value;
 
 					var arr = str.split(/[\r\n]+/);
@@ -388,14 +389,18 @@ class Select extends Base
 								id = val;
 							}
 							result[id] = val;
+							if (Object.prototype.hasOwnProperty.call(result, id))
+							{
+								order.add(id);
+							}
 						}
 					}
 
-					return result;
+					return [result, [...order]];
 				}
 				</script>';
 		$renderResult .= '<input type="button" onclick="'.htmlspecialcharsbx($callbackFunctionName)
-			.'(WFSFormOptionsXFunction'.$rnd.'())" value="'.Loc::getMessage('BPDT_SELECT_OPTIONS3').'">';
+			.'(...WFSFormOptionsXFunction'.$rnd.'())" value="'.Loc::getMessage('BPDT_SELECT_OPTIONS3').'">';
 
 		return $renderResult;
 	}

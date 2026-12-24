@@ -5,16 +5,26 @@ declare(strict_types=1);
 namespace Bitrix\StaffTrackMobile\Infrastructure\Controllers\CheckIn;
 
 use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
+use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\ContentType;
+use Bitrix\Main\Error;
+use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Public\Provider\CheckInGeoPermissionProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInSettingsProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficePresenceProvider;
+use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\Attribute\CheckInToolEnabled;
 use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\Attribute\IntranetOnly;
 use Bitrix\StaffTrackMobile\Infrastructure\ActionFilters\Attribute\NewCheckInEnabled;
 use Bitrix\StaffTrackMobile\Infrastructure\Controllers\Base;
 
 final class Settings extends Base
 {
+	public const ERROR_DAY_START_UNSUPPORTED = 'STAFFTRACKMOBILE_DAY_START_UNSUPPORTED';
+
+	private const EXECUTOR_OPTIONS_CATEGORY = 'stafftrackmobile';
+	private const SHOW_VISIT_MARKERS_OPTION = 'show_visit_markers';
+	private const EXECUTOR_TOUR_SEEN_OPTION = 'executor_tour_seen';
+
 	/**
 	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.getSettings
 	 * @return array
@@ -24,7 +34,88 @@ final class Settings extends Base
 	#[NewCheckInEnabled]
 	public function getSettingsAction(): array
 	{
-		return (new CheckInSettingsProvider())->getSettings();
+		$settings = (new CheckInSettingsProvider())->getSettings();
+		if (!Deliveries::isSupported())
+		{
+			return $settings;
+		}
+
+		$userId = (int)$this->getCurrentUser()?->getId();
+		$available = Deliveries::isAvailableFor($userId);
+		$settings['executorDeliveries'] = [
+			'available' => $available,
+			'showVisitMarkers' => $available
+				&& (bool)\CUserOptions::GetOption(
+					self::EXECUTOR_OPTIONS_CATEGORY,
+					self::SHOW_VISIT_MARKERS_OPTION,
+					true,
+					$userId,
+				),
+			'executorTourSeen' => $available
+				&& (bool)\CUserOptions::GetOption(
+					self::EXECUTOR_OPTIONS_CATEGORY,
+					self::EXECUTOR_TOUR_SEEN_OPTION,
+					false,
+					$userId,
+				),
+		];
+
+		return $settings;
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.setShowVisitMarkers
+	 * @param mixed $showVisitMarkers Untyped to keep the form value `false` from coercing to true.
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	#[CheckInToolEnabled]
+	#[ContentType(Deliveries::CONTENT_TYPES)]
+	public function setShowVisitMarkersAction($showVisitMarkers): void
+	{
+		$this->setExecutorOption(self::SHOW_VISIT_MARKERS_OPTION, $showVisitMarkers);
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.setExecutorTourSeen
+	 * @param mixed $executorTourSeen Untyped to keep the form value `false` from coercing to true.
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	#[CheckInToolEnabled]
+	#[ContentType(Deliveries::CONTENT_TYPES)]
+	public function setExecutorTourSeenAction($executorTourSeen): void
+	{
+		$this->setExecutorOption(self::EXECUTOR_TOUR_SEEN_OPTION, $executorTourSeen);
+	}
+
+	private function setExecutorOption(string $option, mixed $value): void
+	{
+		$userId = (int)$this->getCurrentUser()?->getId();
+		if (!Deliveries::isAvailableFor($userId))
+		{
+			$this->addError(new Error('Deliveries are unavailable', Deliveries::ERROR_UNAVAILABLE));
+
+			return;
+		}
+
+		$enabled = match ($value)
+		{
+			true, 1, '1', 'true', 'Y' => true,
+			false, 0, '0', 'false', 'N' => false,
+			default => null,
+		};
+		if ($enabled === null)
+		{
+			$this->addError(new Error('Invalid executor setting', 'STAFFTRACK_EXECUTOR_SETTING_INVALID'));
+
+			return;
+		}
+
+		if (!\CUserOptions::SetOption(self::EXECUTOR_OPTIONS_CATEGORY, $option, $enabled, false, $userId))
+		{
+			$this->addError(new Error('Could not save executor setting', 'STAFFTRACK_EXECUTOR_SETTING_WRITE_FAILED'));
+		}
 	}
 
 	/**
@@ -128,6 +219,80 @@ final class Settings extends Base
 	}
 
 	/**
+	 * The switches of the start of the work day from the office. Unlike the auto check-in a refusal of the provider
+	 * comes back to the client as an error with the code of the provider: the client rolls the switch back by it.
+	 *
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.enableAutoStart
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	public function enableAutoStartAction(): void
+	{
+		$this->changeDayStartSetting(
+			static fn (CheckInSettingsProvider $provider): Result => $provider->enableAutoStart(),
+		);
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.disableAutoStart
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	public function disableAutoStartAction(): void
+	{
+		$this->changeDayStartSetting(
+			static fn (CheckInSettingsProvider $provider): Result => $provider->disableAutoStart(),
+		);
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.enableOfficeOnlyStart
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	public function enableOfficeOnlyStartAction(): void
+	{
+		$this->changeDayStartSetting(
+			static fn (CheckInSettingsProvider $provider): Result => $provider->enableOfficeOnlyStart(),
+		);
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.CheckIn.Settings.disableOfficeOnlyStart
+	 */
+	#[IntranetOnly]
+	#[NewCheckInEnabled]
+	public function disableOfficeOnlyStartAction(): void
+	{
+		$this->changeDayStartSetting(
+			static fn (CheckInSettingsProvider $provider): Result => $provider->disableOfficeOnlyStart(),
+		);
+	}
+
+	/**
+	 * stafftrack and stafftrackmobile are updated independently, and a stafftrack build without the settings of the
+	 * start of the day from the office refuses every switch with a code of its own: the client rolls it back as after
+	 * any refusal. The four switches came in one build, so one of them stands for all.
+	 *
+	 * @param \Closure(CheckInSettingsProvider): Result $change
+	 */
+	private function changeDayStartSetting(\Closure $change): void
+	{
+		// @phpstan-ignore function.alreadyNarrowedType (the stafftrack of the portal may predate the method)
+		if (!method_exists(CheckInSettingsProvider::class, 'enableAutoStart'))
+		{
+			$this->addError(new Error(
+				'The settings of the start of the work day are not supported',
+				self::ERROR_DAY_START_UNSUPPORTED,
+			));
+
+			return;
+		}
+
+		$this->addErrors($change(new CheckInSettingsProvider())->getErrors());
+	}
+
+	/**
 	 * stafftrack and stafftrackmobile are updated independently, and the popup state is what the background
 	 * of the check-in on the device starts by: an error there leaves it without the state, and without the
 	 * state it starts nothing - no auto check-in, no onboarding, no popup - and keeps asking. So a stafftrack
@@ -136,6 +301,7 @@ final class Settings extends Base
 	 */
 	private function isPostponementLimitReached(int $userId): bool
 	{
+		// @phpstan-ignore function.alreadyNarrowedType (the stafftrack of the portal may predate the method)
 		if (!method_exists(CheckInGeoPermissionProvider::class, 'isPostponementLimitReached'))
 		{
 			return false;

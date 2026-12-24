@@ -111,7 +111,7 @@ class SessionTerminationServiceFactory
 			'select' => ['SERVICE'],
 			'filter' => [
 				'=OBJECT_ID' => $this->object->getId(),
-				'@STATUS' => [DocumentSession::STATUS_ACTIVE, DocumentSession::STATUS_DROP_PENDING],
+				'@STATUS' => [DocumentSession::STATUS_ACTIVE, ...DocumentSessionTable::DROP_PENDING_STATUSES],
 			],
 			'group' => ['SERVICE'],
 		]);
@@ -150,7 +150,7 @@ class SessionTerminationServiceFactory
 			'select' => ['OBJECT_ID', 'SERVICE'],
 			'filter' => [
 				'@OBJECT_ID' => $objectIds,
-				'@STATUS' => [DocumentSession::STATUS_ACTIVE, DocumentSession::STATUS_DROP_PENDING],
+				'@STATUS' => [DocumentSession::STATUS_ACTIVE, ...DocumentSessionTable::DROP_PENDING_STATUSES],
 			],
 			'group' => ['OBJECT_ID', 'SERVICE'],
 		]);

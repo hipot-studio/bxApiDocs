@@ -83,6 +83,14 @@ abstract class Base
 	 */
 	abstract public function canUse();
 
+	/**
+	 * Whether the provider may be offered to mass mailings (the module sender).
+	 */
+	public function isMailingSupported(): bool
+	{
+		return true;
+	}
+
 	abstract public function getFromList();
 
 	/**

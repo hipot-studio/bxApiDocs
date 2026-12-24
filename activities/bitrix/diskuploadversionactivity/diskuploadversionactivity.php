@@ -1,11 +1,15 @@
 <?
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internals\FileHelper;
+use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Loc;
 
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED!==true)die();
 
 class CBPDiskUploadVersionActivity
 	extends CBPActivity
+	implements IBPConfigurableActivity
 {
 	public function __construct($name)
 	{
@@ -185,6 +189,34 @@ class CBPDiskUploadVersionActivity
 		);
 	}
 
+	public static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		return [
+			'SourceId' => [
+				'Name' => Loc::getMessage('BPDUV_PD_SOURCE_ID') ?? '',
+				'FieldName' => 'source_id',
+				// Not INT: the int control strips a pasted expression down to its digits
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'SourceFile' => [
+				'Name' => Loc::getMessage('BPDUV_PD_SOURCE_FILE') ?? '',
+				'FieldName' => 'source_file',
+				'Type' => FieldType::FILE,
+				'Required' => true,
+			],
+			'CreatedBy' => [
+				'Name' => Loc::getMessage('BPDUV_PD_CREATED_BY') ?? '',
+				'FieldName' => 'created_by',
+				'Type' => FieldType::USER,
+				// The legacy dialog took a list, and a single field would keep only its first entry on resave
+				'Multiple' => true,
+			],
+		];
+	}
+
 	public static function GetPropertiesDialogValues($documentType, $activityName, &$arWorkflowTemplate, &$arWorkflowParameters, &$arWorkflowVariables, $currentValues, &$arErrors)
 	{
 		$arErrors = array();
@@ -198,7 +230,8 @@ class CBPDiskUploadVersionActivity
 		$arProperties = array();
 		foreach ($arMap as $key => $value)
 		{
-			$arProperties[$value] = $currentValues[$key];
+			// The form of the new designer is built from the map and omits a field it has no value for
+			$arProperties[$value] = $currentValues[$key] ?? '';
 		}
 
 		if (
@@ -211,14 +244,196 @@ class CBPDiskUploadVersionActivity
 		if (!CBPDocument::IsExpression($arProperties['CreatedBy']))
 			$arProperties['CreatedBy'] = CBPHelper::UsersStringToArray($arProperties['CreatedBy'], $documentType, $arErrors);
 
+		$sourceIdErrors = [];
+		$arProperties['SourceId'] = self::resolveSourceId($arProperties['SourceId'], $sourceIdErrors);
+
+		$sourceFileErrors = [];
+		[$arProperties['SourceFile'], $pendingFile] = self::resolveSourceFile(
+			(array)$currentValues,
+			(array)$documentType,
+			$sourceFileErrors,
+		);
+
 		$arErrors = self::ValidateProperties($arProperties, new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser));
+		foreach (['SourceId' => $sourceIdErrors, 'SourceFile' => $sourceFileErrors] as $parameter => $ownErrors)
+		{
+			if ($ownErrors)
+			{
+				$arErrors = array_merge(
+					$ownErrors,
+					array_filter($arErrors, static fn($error) => ($error['parameter'] ?? null) !== $parameter),
+				);
+			}
+		}
 		if (count($arErrors) > 0)
 			return false;
+
+		// Only a node that is saved makes its upload persistent: a refused save leaves no file behind
+		if ($pendingFile && !self::persistPendingFile($pendingFile))
+		{
+			$arErrors = [self::makeSourceFileError('NotExist')];
+
+			return false;
+		}
 
 		$arCurrentActivity = &CBPWorkflowTemplateLoader::FindActivityByName($arWorkflowTemplate, $activityName);
 		$arCurrentActivity["Properties"] = $arProperties;
 
 		return true;
+	}
+
+	private static function isNodeForm(array $currentValues): bool
+	{
+		return array_key_exists('source_file_text', $currentValues);
+	}
+
+	/**
+	 * A literal reaches File::loadById(), which casts it: only a whole positive integer is taken, without leading
+	 * zeros. An empty value and a zero are left to the empty field check of ValidateProperties.
+	 */
+	private static function resolveSourceId(mixed $value, array &$errors): mixed
+	{
+		if (is_int($value))
+		{
+			$sourceId = (string)$value;
+		}
+		elseif (is_string($value) && !CBPDocument::IsExpression($value))
+		{
+			$sourceId = trim($value);
+		}
+		else
+		{
+			return $value;
+		}
+
+		if ($sourceId === '' || $sourceId === '0' || preg_match('/^[1-9][0-9]*$/D', $sourceId) === 1)
+		{
+			return is_int($value) ? $value : $sourceId;
+		}
+
+		$errors[] = [
+			'code' => 'NotExist',
+			'parameter' => 'SourceId',
+			'message' => GetMessage('BPDUV_EMPTY_SOURCE_ID'),
+		];
+
+		return '';
+	}
+
+	/**
+	 * The file comes as an expression or a b_file id, in the text companion of the node form or in the carrier, or as
+	 * the token of a fresh upload. Only the node form gets an error for a file it cannot read: the legacy dialog
+	 * keeps the raw value, as it always did.
+	 *
+	 * @return array{0: mixed, 1: ?\Bitrix\UI\FileUploader\PendingFile}
+	 */
+	private static function resolveSourceFile(array $currentValues, array $documentType, array &$errors): array
+	{
+		$text = $currentValues['source_file_text'] ?? '';
+		$text = is_string($text) ? trim($text) : '';
+		if ($text !== '')
+		{
+			if (self::isExpressionOrFileId($text))
+			{
+				return [$text, null];
+			}
+
+			$errors[] = self::makeSourceFileError('NotExpression');
+
+			return ['', null];
+		}
+
+		$isNodeForm = self::isNodeForm($currentValues);
+		$rawValue = $currentValues['source_file'] ?? '';
+		$value = is_array($rawValue) ? current($rawValue) : $rawValue;
+		if (is_int($value))
+		{
+			$value = (string)$value;
+		}
+		$value = is_string($value) ? trim($value) : '';
+
+		if ($value === '' || self::isExpressionOrFileId($value))
+		{
+			return [$isNodeForm ? $value : $rawValue, null];
+		}
+
+		$pendingFile = self::findPendingFile($value, $documentType);
+		if ($pendingFile)
+		{
+			return [(string)$pendingFile->getFileId(), $pendingFile];
+		}
+
+		if ($isNodeForm)
+		{
+			$errors[] = self::makeSourceFileError('NotExist');
+
+			return ['', null];
+		}
+
+		return [$rawValue, null];
+	}
+
+	private static function isExpressionOrFileId(string $value): bool
+	{
+		return CBPDocument::IsExpression($value) || preg_match('/^[1-9][0-9]*$/D', $value) === 1;
+	}
+
+	private static function makeSourceFileError(string $code): array
+	{
+		return [
+			'code' => $code,
+			'parameter' => 'SourceFile',
+			'message' => GetMessage('BPDUV_EMPTY_SOURCE_FILE'),
+		];
+	}
+
+	private static function findPendingFile(string $token, array $documentType): ?\Bitrix\UI\FileUploader\PendingFile
+	{
+		if (
+			!Loader::includeModule('ui')
+			|| !class_exists(\Bitrix\Bizproc\FileUploader\AutomationFieldUploaderController::class)
+		)
+		{
+			return null;
+		}
+
+		try
+		{
+			$uploader = new \Bitrix\UI\FileUploader\Uploader(self::createSourceFileUploaderController($documentType));
+			$pendingFile = $uploader->getPendingFiles([$token])->get($token);
+		}
+		catch (\Bitrix\Main\Security\Sign\BadSignatureException)
+		{
+			return null;
+		}
+
+		return $pendingFile?->getFileId() ? $pendingFile : null;
+	}
+
+	/**
+	 * The options of the controller are the salt of the token: they must be those the file field of the form sends.
+	 */
+	private static function createSourceFileUploaderController(
+		array $documentType,
+	): \Bitrix\Bizproc\FileUploader\AutomationFieldUploaderController
+	{
+		return new \Bitrix\Bizproc\FileUploader\AutomationFieldUploaderController([
+			\Bitrix\Bizproc\FileUploader\AutomationFieldUploaderController::OPTION_DOCUMENT_TYPE => $documentType,
+		]);
+	}
+
+	private static function persistPendingFile(\Bitrix\UI\FileUploader\PendingFile $pendingFile): bool
+	{
+		try
+		{
+			$pendingFile->makePersistent();
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+
+		return $pendingFile->getStatus() === \Bitrix\UI\FileUploader\PendingFileStatus::COMMITTED;
 	}
 
 	/**

@@ -20,27 +20,39 @@ use Bitrix\StaffTrack\Internal\Model\OfficeAccessRequestTable;
 class OfficeAccessListRepository
 {
 	public const GRANTS_PAGE_LIMIT = 50;
+	public const PENDING_LIMIT = 100;
 
 	private const MAX_QUERY_LENGTH = 100;
 	private const MAX_QUERY_WORDS = 5;
 
 	/**
-	 * Every request to the office waiting for a decision, the earliest first; requests made at one moment come
+	 * The requests to the office waiting for a decision, the earliest first; requests made at one moment come
 	 * in the order they were written.
 	 *
 	 * @return list<array{id: int, revision: int, userId: int, requestedAt: int}> requestedAt - unix seconds
 	 */
-	public function findPending(int $officeId): array
+	public function findPending(int $officeId, string $query = '', int $limit = self::PENDING_LIMIT): array
 	{
-		$query = OfficeAccessRequestTable::query()
+		if (!mb_check_encoding($query, 'UTF-8'))
+		{
+			return [];
+		}
+
+		$pendingQuery = OfficeAccessRequestTable::query()
 			->setSelect(['ID', 'REVISION', 'USER_ID', 'REQUESTED_AT'])
 			->where('OFFICE_ID', $officeId)
 			->where('STATUS', OfficeAccessRequestStatus::PENDING->value)
 			->setOrder(['REQUESTED_AT' => 'ASC', 'ID' => 'ASC'])
+			->setLimit(max(1, $limit))
 		;
 
+		foreach ($this->splitIntoWords($query) as $word)
+		{
+			$this->whereNameStartsWith($pendingQuery, $word);
+		}
+
 		$requests = [];
-		foreach ($this->onlyWorkingEmployees($query)->fetchAll() as $row)
+		foreach ($this->onlyWorkingEmployees($pendingQuery)->fetchAll() as $row)
 		{
 			$requests[] = [
 				'id' => (int)$row['ID'],

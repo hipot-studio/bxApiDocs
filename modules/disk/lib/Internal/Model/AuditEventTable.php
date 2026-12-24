@@ -31,7 +31,7 @@ class AuditEventTable extends DataManager
 
 	public static function getTableName(): string
 	{
-		return 'b_disk_audit_event';
+		return 'b_disk_audit_event_v2';
 	}
 
 	public static function getMap(): array
@@ -45,11 +45,16 @@ class AuditEventTable extends DataManager
 			(new StringField('IDEMPOTENCY_KEY'))
 				->configureRequired()
 				->configureUnique()
-				->configureSize(64)
+				->configureBinary()
+				->addValidator(
+					static fn(?string $value): bool|string => $value !== null && strlen($value) === 32
+						? true
+						: 'Disk audit idempotency key must be 32 bytes long.',
+				)
 			,
-			(new StringField('EVENT_CODE'))
+			(new IntegerField('EVENT_CODE'))
 				->configureRequired()
-				->configureSize(100)
+				->configureSize(2)
 			,
 			(new StringField('RESULT'))
 				->configureRequired()
@@ -78,16 +83,16 @@ class AuditEventTable extends DataManager
 				->configureSize(64)
 			,
 			(new StringField('INITIATOR_NAME'))
-				->configureRequired()
+				->configureNullable()
 				->configureSize(255)
 			,
 			(new StringField('IP'))
 				->configureNullable()
 				->configureSize(45)
 			,
-			(new StringField('CHANNEL'))
+			(new IntegerField('CHANNEL'))
 				->configureRequired()
-				->configureSize(50)
+				->configureSize(2)
 			,
 			(new StringField('CONTEXT'))
 				->configureRequired()
@@ -105,9 +110,9 @@ class AuditEventTable extends DataManager
 				->configureNullable()
 				->configureSize(255)
 			,
-			(new StringField('TARGET_TYPE'))
+			(new IntegerField('TARGET_TYPE'))
 				->configureRequired()
-				->configureSize(50)
+				->configureSize(2)
 			,
 			(new StringField('TARGET_ID'))
 				->configureRequired()
@@ -135,10 +140,6 @@ class AuditEventTable extends DataManager
 			(new StringField('SUBJECT_ID'))
 				->configureNullable()
 				->configureSize(64)
-			,
-			(new StringField('SUBJECT_NAME'))
-				->configureNullable()
-				->configureSize(255)
 			,
 			(new TextField('DETAILS'))
 				->configureNullable()

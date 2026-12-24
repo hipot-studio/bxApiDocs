@@ -7,6 +7,7 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\StaffTrack\Feature;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Internal\Integration\Disk\FileResolver;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\DepartmentProvider as HumanResourcesDepartmentProvider;
 use Bitrix\StaffTrack\Internal\Integration\Pull;
@@ -26,6 +27,18 @@ use Bitrix\StaffTrack\Public\Services\MapDataCache;
 use Bitrix\StaffTrack\Public\Services\PointAcceptanceService;
 use Bitrix\StaffTrack\Public\Services\WorktimeMarkerBuilder;
 
+/**
+ * @phpstan-type TrackPoint array{
+ *     id: int,
+ *     lat: float,
+ *     lon: float,
+ *     time: int,
+ *     gapBefore: bool,
+ *     address: string,
+ *     gapBeforeSec?: int,
+ *     pausedBeforeSec?: int,
+ * }
+ */
 class CheckInProvider
 {
 	// Mirror of the tracker settings, moving either moves the gap threshold below: THRESHOLDS.TIME_CEILING_SEC
@@ -157,7 +170,29 @@ class CheckInProvider
 	 * @param int $timezoneOffset
 	 * @param bool $withFlatList whether the answer carries the flat point list read by the v2 client
 	 * @param int $dayOfCheckInId
-	 * @return array{route?: array<int, array>, track: array<int, array{id: int, lat: float, lon: float, time: int, gapBefore: bool, address: string, gapBeforeSec?: int, pausedBeforeSec?: int}>, markers: array<int, array>, isDayClosed: bool, stats?: array<int, int>, checkInRolloutEnabled: bool, serverNow: int, isDayLive: bool, dayStartTimestamp: ?int, dayCloseTimestamp: ?int, headGapSec: int, headPausedSec: int, tailPausedSec: int, tailPauseOpen: bool, durationsSuppressed: bool}
+	 * @return array{
+	 *     route: array{},
+	 *     track: array{},
+	 *     markers: array{},
+	 *     isDayClosed: false,
+	 *     checkInRolloutEnabled: false,
+	 * }|array{
+	 *     route?: array<int, array>,
+	 *     track: array<int, TrackPoint>,
+	 *     markers: array<int, array>,
+	 *     isDayClosed: bool,
+	 *     stats?: array<int, int>,
+	 *     checkInRolloutEnabled: bool,
+	 *     serverNow: int,
+	 *     isDayLive: bool,
+	 *     dayStartTimestamp: ?int,
+	 *     dayCloseTimestamp: ?int,
+	 *     headGapSec: int,
+	 *     headPausedSec: int,
+	 *     tailPausedSec: int,
+	 *     tailPauseOpen: bool,
+	 *     durationsSuppressed: bool,
+	 * }
 	 */
 	public function getEmployeeRoute(
 		int $userId,
@@ -229,7 +264,22 @@ class CheckInProvider
 	 * @param int $timestamp
 	 * @param int $timezoneOffset
 	 * @param bool $withFlatList whether the answer carries the flat point list read by the v2 client
-	 * @return array{checkIns?: array<int, array>, track?: array<int, array{id: int, lat: float, lon: float, time: int, gapBefore: bool, address: string, gapBeforeSec?: int, pausedBeforeSec?: int}>, markers?: array<int, array>, isDayClosed?: bool, dayCloseTimestamp?: ?int, checkInRolloutEnabled: bool, serverNow?: int, isDayLive?: bool, dayStartTimestamp?: ?int, headGapSec?: int, headPausedSec?: int, tailPausedSec?: int, tailPauseOpen?: bool, durationsSuppressed?: bool}
+	 * @return array{
+	 *     checkIns?: array<int, array>,
+	 *     track?: array<int, TrackPoint>,
+	 *     markers?: array<int, array>,
+	 *     isDayClosed?: bool,
+	 *     dayCloseTimestamp?: ?int,
+	 *     checkInRolloutEnabled: bool,
+	 *     serverNow?: int,
+	 *     isDayLive?: bool,
+	 *     dayStartTimestamp?: ?int,
+	 *     headGapSec?: int,
+	 *     headPausedSec?: int,
+	 *     tailPausedSec?: int,
+	 *     tailPauseOpen?: bool,
+	 *     durationsSuppressed?: bool,
+	 * }
 	 */
 	public function getUserCheckInByDate(
 		int $userId,
@@ -308,7 +358,36 @@ class CheckInProvider
 		}
 
 		$checkIn = $this->repository->getCheckInsByIds([$lastCheckInId])[0] ?? null;
-		if ($checkIn === null || !CheckInNormalizer::hasGeo($checkIn))
+
+		return $checkIn === null ? null : $this->formatGeoPoint($checkIn, $timezoneOffset);
+	}
+
+	/**
+	 * @return array{id: int, lat: float, lon: float, address: string, time: int, dateCreate: string}|null
+	 */
+	public function getPointOfUser(int $userId, int $checkInId, int $timezoneOffset): ?array
+	{
+		if ($userId <= 0 || $checkInId <= 0 || !$this->isGeoEncryptionAvailable())
+		{
+			return null;
+		}
+
+		$checkIn = $this->repository->getCheckInsByIds([$checkInId])[0] ?? null;
+		if ($checkIn === null || (int)$checkIn['USER_ID'] !== $userId)
+		{
+			return null;
+		}
+
+		return $this->formatGeoPoint($checkIn, $timezoneOffset);
+	}
+
+	/**
+	 * @param array<string, mixed> $checkIn
+	 * @return array{id: int, lat: float, lon: float, address: string, time: int, dateCreate: string}|null
+	 */
+	private function formatGeoPoint(array $checkIn, int $timezoneOffset): ?array
+	{
+		if (!CheckInNormalizer::hasGeo($checkIn))
 		{
 			return null;
 		}
@@ -618,7 +697,7 @@ class CheckInProvider
 	}
 
 	/**
-	 * @return array{track: array<int, array{lat: float, lon: float, time: int, gapBefore: bool}>, markers: array<int, array>, rawMarkers: array<int, array>, isDayClosed: bool, timing: array{serverNow: int, isDayLive: bool, dayStartTimestamp: ?int, dayCloseTimestamp: ?int, headGapSec: int, headPausedSec: int, tailPausedSec: int, tailPauseOpen: bool, durationsSuppressed: bool}}
+	 * @return array{track: array<int, TrackPoint>, markers: array<int, array>, rawMarkers: array<int, array>, isDayClosed: bool, timing: array{serverNow: int, isDayLive: bool, dayStartTimestamp: ?int, dayCloseTimestamp: ?int, headGapSec: int, headPausedSec: int, tailPausedSec: int, tailPauseOpen: bool, durationsSuppressed: bool}}
 	 */
 	private function buildDayResult(
 		array $dayRows,
@@ -704,7 +783,11 @@ class CheckInProvider
 		// price paid knowingly - the lengths of the stays of a finished day are what every reader admitted to
 		// the timeline has always seen, master included - and what the right still guards is the field of
 		// `timing` that states the moment outright.
-		$markers = (new CheckInMarkerAggregator())->buildMarkers($events, $dayClosedAtUnrestricted);
+		$markers = (new CheckInMarkerAggregator())->buildMarkers(
+			$events,
+			$dayClosedAtUnrestricted,
+			$dayClosedAtUnrestricted,
+		);
 
 		$leadingRows = [];
 		foreach ($markers as $marker)
@@ -726,16 +809,23 @@ class CheckInProvider
 			$currentUserId,
 		);
 
+		$isWebPresenceShown = $this->isWebPresenceFlagEnabled();
 		$normalizedMarkers = [];
 		foreach ($markers as $marker)
 		{
 			$leadingId = (int)($marker['event']['id'] ?? 0);
-			$normalizedMarkers[] = CheckInMarkerNormalizer::normalize(
+			$normalizedMarker = CheckInMarkerNormalizer::normalize(
 				$marker,
 				$rawRowsById,
 				$filesMap[$leadingId] ?? [],
 				$timezoneOffset,
 			);
+			if (!$isWebPresenceShown)
+			{
+				unset($normalizedMarker['sources'], $normalizedMarker['divergent']);
+			}
+
+			$normalizedMarkers[] = $normalizedMarker;
 		}
 
 		// The edges of the work day are printed in one clock, as the client reads one zone per day: the offset
@@ -788,6 +878,7 @@ class CheckInProvider
 				// to the employee's own timezone, and a reader hours away would go on growing the tail of a
 				// day the employee has already left.
 				isDayLive: $serverNow >= $dayWindowStart && $serverNow < $dayWindowEnd,
+				webStays: $isWebPresenceShown ? self::collectWebStayIntervals($markers) : [],
 			),
 		];
 	}
@@ -962,6 +1053,7 @@ class CheckInProvider
 	 * @param array<int, array{from: int, to: ?int}> $pauses
 	 * @param bool $isDayLive whether the day of the answer is being lived through by its own window;
 	 *        absent from older portals, and the client treats absence as "live" to keep their ribbon as it was
+	 * @param array<int, array{from: int, to: int}> $webStays
 	 * @return array{serverNow: int, isDayLive: bool, dayStartTimestamp: ?int, dayCloseTimestamp: ?int, headGapSec: int, headPausedSec: int, tailPausedSec: int, tailPauseOpen: bool, durationsSuppressed: bool}
 	 */
 	private static function buildDayTiming(
@@ -971,7 +1063,8 @@ class CheckInProvider
 		array $pauses,
 		int $serverNow,
 		bool $withDurations,
-		bool $isDayLive = true
+		bool $isDayLive = true,
+		array $webStays = []
 	): array
 	{
 		$timing = [
@@ -986,14 +1079,22 @@ class CheckInProvider
 			'durationsSuppressed' => !$withDurations,
 		];
 
-		if (empty($track) || !$withDurations)
+		$trackEdges = empty($track)
+			? []
+			: [(int)$track[array_key_first($track)]['time'], (int)$track[array_key_last($track)]['time']];
+		$pointStarts = [...$trackEdges, ...array_column($webStays, 'from')];
+		$pointEnds = [...$trackEdges, ...array_column($webStays, 'to')];
+
+		if ($pointStarts === [] || $pointEnds === [] || !$withDurations)
 		{
 			return $timing;
 		}
 
+		$firstPointTime = min($pointStarts);
+		$lastPointTime = max($pointEnds);
+
 		if ($dayStartTimestamp !== null)
 		{
-			$firstPointTime = (int)$track[array_key_first($track)]['time'];
 			$timing['headGapSec'] = self::silenceSeconds($dayStartTimestamp, $firstPointTime, $serverNow);
 			$timing['headPausedSec'] = self::pausedSecondsWithin(
 				$dayStartTimestamp,
@@ -1005,7 +1106,6 @@ class CheckInProvider
 
 		// the tail grows while the day is running, so its own length is left to the client; the server
 		// answers for what it alone knows - how much of the tail so far a break accounts for
-		$lastPointTime = (int)$track[array_key_last($track)]['time'];
 		$tailEnd = $dayCloseTimestamp ?? $serverNow;
 		$timing['tailPausedSec'] = self::pausedSecondsWithin($lastPointTime, $tailEnd, $pauses, $serverNow);
 		$timing['tailPauseOpen'] = $dayCloseTimestamp === null && self::hasOpenPause($pauses);
@@ -1092,6 +1192,11 @@ class CheckInProvider
 		return Feature::isGeoEncryptionAvailable();
 	}
 
+	protected function isWebPresenceFlagEnabled(): bool
+	{
+		return Feature::isWebPresenceFlagEnabled();
+	}
+
 	/**
 	 * Every point carries the id and the address of the check-in it stands on: the ends of the route are
 	 * technical moving points absent from `markers`, so this is the only path by which the address queue
@@ -1100,7 +1205,7 @@ class CheckInProvider
 	 * @param array<int, array> $rows
 	 * @param array<int, array{from: int, to: int}> $stayIntervals
 	 * @param array<int, array{from: int, to: ?int}> $pauses
-	 * @return array<int, array{id: int, lat: float, lon: float, time: int, gapBefore: bool, address: string, gapBeforeSec?: int, pausedBeforeSec?: int}>
+	 * @return array<int, TrackPoint>
 	 */
 	private static function buildTrack(
 		array $rows,
@@ -1112,9 +1217,10 @@ class CheckInProvider
 	{
 		$serverNow ??= time();
 
+		/** @var list<TrackPoint> $track */
 		$track = [];
-		$prev = null;
-		foreach ($rows as $row)
+		$prevTime = null;
+		foreach (self::phoneRows($rows) as $row)
 		{
 			$latitude = $row['LATITUDE'] ?? null;
 			$longitude = $row['LONGITUDE'] ?? null;
@@ -1130,12 +1236,12 @@ class CheckInProvider
 
 			$gapBefore = false;
 			$gapSec = 0;
-			if ($prev !== null)
+			if ($prevTime !== null)
 			{
-				$deltaSec = $timestamp - $prev['time'];
+				$deltaSec = $timestamp - $prevTime;
 				$gapBefore = $deltaSec > self::GAP_THRESHOLD_SEC
-					&& !self::isCoveredByStay($prev['time'], $timestamp, $stayIntervals);
-				$gapSec = self::silenceSeconds($prev['time'], $timestamp, $serverNow);
+					&& !self::isCoveredByStay($prevTime, $timestamp, $stayIntervals);
+				$gapSec = self::silenceSeconds($prevTime, $timestamp, $serverNow);
 			}
 
 			$point = [
@@ -1149,22 +1255,33 @@ class CheckInProvider
 
 			// only a gap carries a duration: the answer already grows by every point of the day, and
 			// silence the line draws as solid has nothing to sign
-			if ($prev !== null && $gapBefore && $gapSec > 0 && $withDurations)
+			if ($prevTime !== null && $gapBefore && $gapSec > 0 && $withDurations)
 			{
 				$point['gapBeforeSec'] = $gapSec;
 				$point['pausedBeforeSec'] = self::pausedSecondsWithin(
-					$prev['time'],
-					$prev['time'] + $gapSec,
+					$prevTime,
+					$prevTime + $gapSec,
 					$pauses,
 					$serverNow,
 				);
 			}
 
 			$track[] = $point;
-			$prev = $point;
+			$prevTime = $timestamp;
 		}
 
 		return $track;
+	}
+
+	/**
+	 * @param array<int, array> $rows
+	 * @return array<int, array>
+	 */
+	private static function phoneRows(array $rows): array
+	{
+		$web = CheckInSource::WEB->value;
+
+		return array_filter($rows, static fn (array $row): bool => (int)($row['SOURCE'] ?? 0) !== $web);
 	}
 
 	/**
@@ -1217,7 +1334,7 @@ class CheckInProvider
 	}
 
 	/**
-	 * @param array<int, array{kind: string, timestamp: int, endTimestamp: int, duration: ?int, auto: ?array}> $markers
+	 * @param array<int, array{kind: string, timestamp: int, endTimestamp: int, duration: ?int, auto: ?array, sources?: list<int>}> $markers
 	 * @return array<int, array{from: int, to: int}>
 	 */
 	private static function collectStayIntervals(array $markers): array
@@ -1225,6 +1342,35 @@ class CheckInProvider
 		$intervals = [];
 		foreach ($markers as $marker)
 		{
+			if (($marker['sources'] ?? null) === [CheckInSource::WEB->value])
+			{
+				continue;
+			}
+
+			$interval = self::stayIntervalOf($marker);
+			if ($interval !== null)
+			{
+				$intervals[] = $interval;
+			}
+		}
+
+		return $intervals;
+	}
+
+	/**
+	 * @param array<int, array{kind: string, timestamp: int, endTimestamp: int, duration: ?int, auto: ?array, sources?: list<int>}> $markers
+	 * @return array<int, array{from: int, to: int}>
+	 */
+	private static function collectWebStayIntervals(array $markers): array
+	{
+		$intervals = [];
+		foreach ($markers as $marker)
+		{
+			if (($marker['sources'] ?? null) !== [CheckInSource::WEB->value])
+			{
+				continue;
+			}
+
 			$interval = self::stayIntervalOf($marker);
 			if ($interval !== null)
 			{

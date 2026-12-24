@@ -16,6 +16,10 @@ use Bitrix\Main\Type\DateTime;
  * queue from the head the cursor is in; the length of the last one sets how long the deferrals of the source live.
  * A band of a threshold is read from its own position ({@see RunScanBandPosition}). A window is estimated as the most
  * costly of the last windows of the source.
+ *
+ * A subscription that lags behind the cursor is read from its own position ({@see RunScanLag}). The source catches up
+ * while its windows are stopped by the limits of the delivery or a subscription lags; a delivery is estimated by the
+ * cost kept from the passes before.
  */
 final class RunScanSourceState
 {
@@ -36,10 +40,15 @@ final class RunScanSourceState
 	/** @var list<int> the costs of the last windows of the source, ms, the oldest first */
 	public array $windowCosts;
 
+	/** @var array<int, RunScanLag> by id of the subscription */
+	public array $lags;
+
 	/**
 	 * @param array<int, RunScanBandPosition> $bandPositions
 	 * @param bool $isStored whether the state was read from its row
 	 * @param list<int> $windowCosts
+	 * @param array<int, RunScanLag> $lags
+	 * @param int $deliveryCostMs the estimate of a delivery, ms; 0 - none yet
 	 */
 	public function __construct(
 		public readonly string $triggerType,
@@ -52,6 +61,9 @@ final class RunScanSourceState
 		public int $circleSeconds = 0,
 		array $bandPositions = [],
 		array $windowCosts = [],
+		array $lags = [],
+		public bool $isCatchingUp = false,
+		public int $deliveryCostMs = 0,
 	)
 	{
 		$this->cursor = $cursor;
@@ -59,6 +71,7 @@ final class RunScanSourceState
 		$this->lastPassAt = $lastPassAt === null ? null : clone $lastPassAt;
 		$this->bandPositions = $bandPositions;
 		$this->windowCosts = array_slice(array_values($windowCosts), -self::WINDOW_COST_HISTORY);
+		$this->lags = $lags;
 	}
 
 	/**

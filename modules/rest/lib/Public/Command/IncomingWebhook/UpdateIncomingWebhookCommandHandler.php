@@ -131,7 +131,7 @@ class UpdateIncomingWebhookCommandHandler
 				],
 				ElementCodeType::IN_WEBHOOK->value,
 				$integration->getId(),
-				$user->getId(),
+				$integration->getUserId(),
 			);
 			$providerFailed = !($providerResult['status'] ?? false);
 
@@ -170,6 +170,11 @@ class UpdateIncomingWebhookCommandHandler
 				$this->describeFailure('Unable to update incoming webhook integration', $providerErrors),
 				errors: $providerErrors,
 			);
+		}
+
+		if ($updatedWebhook === null)
+		{
+			throw new IncomingWebhookNotFoundException();
 		}
 
 		return $updatedWebhook;

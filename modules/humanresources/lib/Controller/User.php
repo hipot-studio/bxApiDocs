@@ -35,6 +35,14 @@ final class User extends Controller
 		Item\NodeMember $nodeUserMember,
 	): array
 	{
+		// A fired employee keeps an inactive member row; the department card must not show it again
+		if ($nodeUserMember->active === false)
+		{
+			$this->addError(new Error('User not found'));
+
+			return [];
+		}
+
 		$user = Container::getUserRepository()->getById($nodeUserMember->entityId);
 
 		if (!$user)

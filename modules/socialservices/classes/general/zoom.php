@@ -12,6 +12,7 @@ use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\JWT;
 use Bitrix\Main\Web\Uri;
+use Bitrix\SocialServices\Integration\Zoom\JoinLink;
 use Bitrix\Socialservices\OAuth\StateService;
 use Bitrix\Socialservices\OAuth\OAuthErrorCode;
 use Bitrix\Socialservices\UserTable;
@@ -364,6 +365,12 @@ class CSocServZoom extends CSocServAuth
 		$startTimeStamp = \DateTime::createFromFormat(DATE_ATOM, $conferenceData['start_time'])->getTimestamp();
 		$startDateTime = DateTime::createFromTimestamp($startTimeStamp);
 
+		$shortLink = $this->getShortLink($conferenceData['id']);
+		if ($shortLink === null)
+		{
+			return $result->addError(new Error('Could not create join link'));
+		}
+
 		$params = [
 			'ENTITY_TYPE_ID' => ($entityTypeId ?? self::EMPTY_TYPE),
 			'ENTITY_ID' => ($entityId ?? 0),
@@ -374,7 +381,7 @@ class CSocServZoom extends CSocServAuth
 			'CONFERENCE_STARTED' => $startDateTime,
 			'DURATION' => $conferenceData['duration'],
 			'TITLE' => $conferenceData['topic'],
-			'SHORT_LINK' => $this->getShortLink($conferenceData['id']),
+			'SHORT_LINK' => $shortLink,
 		];
 
 		$addResult = ZoomMeetingTable::add($params);
@@ -387,15 +394,25 @@ class CSocServZoom extends CSocServAuth
 		return $result->setData($conferenceData);
 	}
 
-	private function getShortLink(int $conferenceId): string
+	private function getShortLink(int $conferenceId): ?string
 	{
-		$host = UrlManager::getInstance()->getHostUrl();
-		$controllerUrl = \Bitrix\Main\Engine\UrlManager::getInstance()->create(
-			'crm.api.zoomUser.registerJoinMeeting',
-			['conferenceId' => $conferenceId]
-		)->getUri();
+		$path = (new JoinLink())->register($conferenceId);
+		if ($path === null)
+		{
+			AddMessage2Log("Zoom: could not register join link for conference {$conferenceId}", 'socialservices');
 
-		return $host.\CBXShortUri::GetShortUri($controllerUrl);
+			return null;
+		}
+
+		$shortLink = UrlManager::getInstance()->getHostUrl() . $path;
+		if (mb_strlen($shortLink) > 255)
+		{
+			AddMessage2Log("Zoom: join link for conference {$conferenceId} exceeds 255 characters", 'socialservices');
+
+			return null;
+		}
+
+		return $shortLink;
 	}
 
 	/**
@@ -947,6 +964,7 @@ class CZoomInterface extends CSocServOAuthTransport
 		elseif ($cache->startDataCache())
 		{
 			$user = UserTable::getRow([
+					'select' => ['ID'],
 					'filter' => [
 						'=USER_ID' => $userId,
 						'=EXTERNAL_AUTH_ID' => self::SERVICE_ID

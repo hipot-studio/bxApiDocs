@@ -10,8 +10,6 @@ use DateTimeInterface;
 
 enum AuditRetentionPeriod: string
 {
-	public const DEFAULT_VALUE = 'P6M';
-
 	case OneMonth = 'P1M';
 	case ThreeMonths = 'P3M';
 	case SixMonths = 'P6M';
@@ -19,9 +17,9 @@ enum AuditRetentionPeriod: string
 	case TwoYears = 'P2Y';
 	case ThreeYears = 'P3Y';
 
-	public static function default(): self
+	public static function default(bool $isCloud): self
 	{
-		return self::SixMonths;
+		return $isCloud ? self::ThreeMonths : self::SixMonths;
 	}
 
 	public static function isValid(string $value): bool
@@ -29,9 +27,31 @@ enum AuditRetentionPeriod: string
 		return self::tryFrom($value) !== null;
 	}
 
-	public static function fromStored(?string $value): self
+	public static function fromStored(?string $value, bool $isCloud): self
 	{
-		return self::tryFrom($value ?? '') ?? self::default();
+		$period = self::tryFrom($value ?? '') ?? self::default($isCloud);
+
+		return $period->isAvailable($isCloud) ? $period : self::OneYear;
+	}
+
+	public function isAvailable(bool $isCloud): bool
+	{
+		return !$isCloud || !self::OneYear->isShorterThan($this);
+	}
+
+	/** @return list<string> */
+	public static function getAvailableValues(bool $isCloud): array
+	{
+		$values = [];
+		foreach (self::cases() as $period)
+		{
+			if ($period->isAvailable($isCloud))
+			{
+				$values[] = $period->value;
+			}
+		}
+
+		return $values;
 	}
 
 	public function toDateInterval(): DateInterval

@@ -9,8 +9,10 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\StaffTrack\Dictionary\EmployeeLocationBlockMode;
 use Bitrix\StaffTrack\Item\EmployeeLocationBlock;
+use Bitrix\StaffTrack\Item\EmployeeProfileBlock;
 use Bitrix\StaffTrack\Public\Provider\EmployeeLocationBlockProvider;
 use Bitrix\StaffTrack\Public\Provider\EmployeeOfficeProvider;
+use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficesOnboardingProvider;
 
 Loc::loadMessages(__FILE__);
@@ -40,22 +42,12 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 		$employeeId = (int)$this->arParams['USER_ID'];
 		$viewerId = (int)$this->arParams['VIEWER_ID'];
 
-		$block = $this->getBlock($viewerId, $employeeId);
-		if ($block === null)
-		{
-			return $this->getEmptyResult($employeeId);
-		}
+		$profileBlock = $this->getProfileBlock($viewerId, $employeeId);
 
-		$result = $block->mode === EmployeeLocationBlockMode::ROUTE
-			? $this->getRouteResult($block, $employeeId)
-			: $this->getOfficeResult($block, $employeeId)
-		;
-		$result['IS_ONBOARDING_PROFILE_POPUP'] = $result['IS_VISIBLE']
-			&& $viewerId !== $employeeId
-			&& $this->isOnboardingProfilePopupPossible($viewerId)
-		;
-
-		return $result;
+		return [
+			...$this->getBlockResult($profileBlock?->block, $viewerId, $employeeId),
+			...$this->getAssignResult($profileBlock, $viewerId, $employeeId),
+		];
 	}
 
 	protected function isOnboardingProfilePopupPossible(int $viewerId): bool
@@ -63,14 +55,14 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 		return (new OfficesOnboardingProvider())->isProfilePopupPossible($viewerId);
 	}
 
-	protected function getBlock(int $viewerId, int $employeeId): ?EmployeeLocationBlock
+	protected function getProfileBlock(int $viewerId, int $employeeId): ?EmployeeProfileBlock
 	{
 		if (!Loader::includeModule('stafftrack'))
 		{
 			return null;
 		}
 
-		return $this->getEmployeeLocationBlockProvider()->getBlock($viewerId, $employeeId, false);
+		return $this->getEmployeeLocationBlockProvider()->getProfileBlock($viewerId, $employeeId, false);
 	}
 
 	protected function getEmployeeLocationBlockProvider(): EmployeeLocationBlockProvider
@@ -83,6 +75,11 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 		return $this->getEmployeeOfficeProvider()->canCaptureSnapshot($officeId);
 	}
 
+	protected function getAvailabilityProvider(): OfficesAvailabilityProvider
+	{
+		return new OfficesAvailabilityProvider();
+	}
+
 	protected function getEmployeeOfficeProvider(): EmployeeOfficeProvider
 	{
 		return new EmployeeOfficeProvider();
@@ -93,6 +90,50 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 		return defined('SITE_DIR') ? SITE_DIR : '/';
 	}
 
+	private function getBlockResult(?EmployeeLocationBlock $block, int $viewerId, int $employeeId): array
+	{
+		if ($block === null)
+		{
+			$result = $this->getEmptyResult($employeeId);
+			$result['IS_TARIFF_LOCKED'] = $this->isTariffStubVisible($viewerId, $employeeId);
+
+			return $result;
+		}
+
+		$result = $block->mode === EmployeeLocationBlockMode::ROUTE
+			? $this->getRouteResult($block, $employeeId)
+			: $this->getOfficeResult($block, $employeeId)
+		;
+		$result['IS_TARIFF_LOCKED'] = false;
+		$result['IS_ONBOARDING_PROFILE_POPUP'] = $result['IS_VISIBLE']
+			&& $viewerId !== $employeeId
+			&& $this->isOnboardingProfilePopupPossible($viewerId)
+		;
+
+		return $result;
+	}
+
+	private function getAssignResult(?EmployeeProfileBlock $profileBlock, int $viewerId, int $employeeId): array
+	{
+		$canAssign = $profileBlock?->canAssign ?? false;
+
+		return [
+			'CAN_ASSIGN' => $canAssign,
+			'IS_ASSIGN_WIDGET' => $canAssign && $profileBlock?->block === null,
+			'IS_OWN_PROFILE' => $viewerId === $employeeId,
+			'CURRENT_OFFICE_ID' => $profileBlock?->currentOfficeId,
+			'CURRENT_OFFICE_TITLE' => $profileBlock?->currentOfficeTitle,
+		];
+	}
+
+	private function isTariffStubVisible(int $viewerId, int $employeeId): bool
+	{
+		return Loader::includeModule('stafftrack')
+			&& $this->getAvailabilityProvider()->isTariffLocked()
+			&& $this->getEmployeeLocationBlockProvider()->hasBlock($viewerId, $employeeId)
+		;
+	}
+
 	private function getRouteResult(EmployeeLocationBlock $block, int $employeeId): array
 	{
 		return [
@@ -101,6 +142,8 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 			'EMPLOYEE_ID' => $employeeId,
 			'SNAPSHOT_URL' => $block->snapshotUrl,
 			'SHOULD_REQUEST_SNAPSHOT' => $block->snapshotUrl === null,
+			'SHOULD_REQUEST_ADDRESS' => $block->address === null && $block->pointId !== null,
+			'POINT_ID' => $block->pointId,
 			'OFFICE_ID' => null,
 			'TITLE' => null,
 			'ADDRESS' => $block->address,
@@ -122,6 +165,7 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 			'EMPLOYEE_ID' => $employeeId,
 			'SNAPSHOT_URL' => $hasSnapshot ? $block->snapshotUrl : null,
 			'SHOULD_REQUEST_SNAPSHOT' => !$hasSnapshot && $this->canCaptureSnapshot($officeId),
+			'SHOULD_REQUEST_ADDRESS' => false,
 			'OFFICE_ID' => $officeId,
 			'TITLE' => $block->officeTitle,
 			'ADDRESS' => $block->address,
@@ -141,6 +185,7 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 			'EMPLOYEE_ID' => $employeeId,
 			'SNAPSHOT_URL' => null,
 			'SHOULD_REQUEST_SNAPSHOT' => false,
+			'SHOULD_REQUEST_ADDRESS' => false,
 			'OFFICE_ID' => null,
 			'TITLE' => null,
 			'ADDRESS' => null,

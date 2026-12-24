@@ -4,6 +4,7 @@ namespace Bitrix\Disk\Copy\Integration;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Service\Audit\AuditObjectEventProducer;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Main\Config\Option;
 use Bitrix\Socialnetwork\Copy\Integration\Feature;
@@ -50,15 +51,23 @@ class Group implements Feature
 			$rootFolder = $storage->getRootObject();
 			$targetRootFolder = $targetStorage->getRootObject();
 
-			$this->setRootRights($accessCodeMapper, $rootFolder, $targetRootFolder);
-
-			$mapFolderIds = [];
-			$this->copyFolders(
-				$accessCodeMapper,
-				$rootFolder,
+			(new AuditObjectEventProducer())->publishGroupCopyStarted(
 				$targetRootFolder,
-				$mapFolderIds
+				(int)$groupId,
+				(int)$copiedGroupId,
+				(int)$this->executiveUserId,
 			);
+
+			$mapFolderIds = AuditOperationContextStack::runWithoutAudit(function () use (
+				$accessCodeMapper, $rootFolder, $targetRootFolder,
+			): array {
+				$this->setRootRights($accessCodeMapper, $rootFolder, $targetRootFolder);
+
+				$mapFolderIds = [];
+				$this->copyFolders($accessCodeMapper, $rootFolder, $targetRootFolder, $mapFolderIds);
+
+				return $mapFolderIds;
+			});
 
 			if (!in_array("onlyFolders", $this->features))
 			{
@@ -68,7 +77,6 @@ class Group implements Feature
 					"groupId" => $groupId,
 					"copiedGroupId" => $copiedGroupId,
 					"executiveUserId" => $this->executiveUserId,
-					'auditOperationId' => AuditOperationContextStack::createOperationId(),
 					"mapFolderIds" => $mapFolderIds,
 					"roleIdMap" => $this->roleIdMap,
 				];

@@ -29,10 +29,11 @@ class RemoveCrmEmailActivityTool extends ToolContract
 	public function getDescription(): string
 	{
 		return
-			"Removes the CRM activity linked to a mail message. "
-			. "Unlinks the email from CRM entities (deals, leads, contacts, companies) "
-			. "and adds the sender to the CRM auto-binding exclusion list to prevent "
+			"Removes the CRM activities linked to a mail message that the user may delete. "
+			. "Unlinks the email from CRM entities (deals, leads, contacts, companies); once no activity "
+			. "is left, adds the sender to the CRM auto-binding exclusion list to prevent "
 			. "future auto-linking (same behavior as the 'Unlink from CRM' action in the mail UI). "
+			. "When activities of other users remain, the result has complete=false and the counts. "
 			. "Requires the message identifier obtained from the search_emails tool."
 		;
 	}
@@ -91,10 +92,21 @@ class RemoveCrmEmailActivityTool extends ToolContract
 			throw new McpException($errors[0]->getMessage());
 		}
 
-		return [
+		$data = $result->getData();
+		$response = [
 			'success' => true,
 			'messageId' => $messageId,
+			'complete' => ($data['complete'] ?? true) === true,
+			'deletedCount' => (int)($data['deletedCount'] ?? 0),
+			'totalCount' => (int)($data['totalCount'] ?? 0),
 		];
+		if (!$response['complete'])
+		{
+			$response['note'] = 'Only the CRM activities the user may delete were deleted; the others stay in CRM'
+				. ' and the message stays bound to them.';
+		}
+
+		return $response;
 	}
 }
 

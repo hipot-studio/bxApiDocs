@@ -27,12 +27,12 @@ use Bitrix\Main\SystemException;
  * check lived private in the editor controller, so the REST entry would have had to copy it - and a copy
  * of an access check is the kind that stops matching its original quietly.
  *
- * It holds no access logic of its own beyond the order: the feature gate is {@see Feature}, the rights are
- * {@see OperationAuthorizationGuard}, which in turn delegates to {@see DocumentAccessService}. What this
- * class owns is the ORDER of the three questions and the four-valued answer, and both are load-bearing.
- * The feature gate stands first so that a portal with the feature off never tells a caller whether a
- * template id exists; the lookup stands second so that a refusal by rights is only ever pronounced about a
- * template that was actually found.
+ * It holds no access logic of its own beyond the order: the feature gate is the tariff and region lock of
+ * {@see Feature}, the rights are {@see OperationAuthorizationGuard}, which in turn delegates to
+ * {@see DocumentAccessService}. What this class owns is the ORDER of the three questions and the four-valued
+ * answer, and both are load-bearing. The feature gate stands first so that a portal with the feature locked
+ * never tells a caller whether a template id exists; the lookup stands second so that a refusal by rights
+ * is only ever pronounced about a template that was actually found.
  */
 final class AgentEntryAuthorizationService
 {

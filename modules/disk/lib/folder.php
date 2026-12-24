@@ -3,6 +3,7 @@
 namespace Bitrix\Disk;
 
 use Bitrix\Disk\Analytics\DiskAnalytics;
+use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
 use Bitrix\Disk\Internals\FileHelper;
@@ -15,8 +16,10 @@ use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Internals\RightTable;
 use Bitrix\Disk\Internals\SharingTable;
 use Bitrix\Disk\Internals\SimpleRightTable;
+use Bitrix\Disk\Internals\StorageTable;
 use Bitrix\Disk\Internals\UniqueCode;
 use Bitrix\Disk\Internals\VersionTable;
+use Bitrix\Disk\Internal\Dto\TreeCopy\TreeCopyPortionResult;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditObjectEventProducer;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
@@ -38,11 +41,13 @@ use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeRecord;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\DescendantTombstonePublisher;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TombstoneReason;
+use Bitrix\Disk\Internal\Repository\TrashDeletionRunRepository;
 use Bitrix\Disk\ProxyType\Group;
 use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Entity\ExpressionField;
@@ -68,6 +73,10 @@ class Folder extends BaseObject
 	const ERROR_COULD_NOT_DELETE_WITH_CODE = 'DISK_FOLDER_22001';
 	const ERROR_COULD_NOT_SAVE_FILE        = 'DISK_FOLDER_22002';
 	const ERROR_MOVE_CLOSED_DESCENDANTS    = 'DISK_FOLDER_22003';
+	public const ERROR_COULD_NOT_DELETE_ROOT = 'DISK_FOLDER_22004';
+
+	/** @internal */
+	public const DOCKED_UPLOAD_DATA_KEY = 'DOCKED_UPLOAD';
 
 	const CODE_FOR_CREATED_FILES  = SpecificFolder::CODE_FOR_CREATED_FILES;
 	const CODE_FOR_SAVED_FILES    = SpecificFolder::CODE_FOR_SAVED_FILES;
@@ -288,6 +297,14 @@ class Folder extends BaseObject
 	 */
 	public function uploadFile(array $fileArray, array $data, array $rights = array(), $generateUniqueName = false, array $options = [])
 	{
+		$upload = $this->stageUpload($fileArray, $data, $options);
+
+		return $upload === null ? null : $this->addFile($upload, $rights, $generateUniqueName, $options);
+	}
+
+	/** @internal The caller owns the staged b_file entry until it is linked or cleaned up. */
+	public function stageUpload(array $fileArray, array $data, array $options = []): ?array
+	{
 		$this->errorCollection->clear();
 
 		$data['NAME'] = $this->resolveFileName($fileArray, $data);
@@ -357,7 +374,7 @@ class Folder extends BaseObject
 		$fileArray = CFile::getFileArray($fileId);
 
 		$data['NAME'] = Ui\Text::correctFilename($data['NAME']);
-		$fileModel = $this->addFile(array(
+		return [
 			'NAME' => $data['NAME'],
 			'FILE_ID' => $fileId,
 			'PREVIEW_ID' => isset($data['PREVIEW_ID'])? $data['PREVIEW_ID'] : null,
@@ -367,13 +384,7 @@ class Folder extends BaseObject
 			'UPDATE_TIME' => isset($data['UPDATE_TIME'])? $data['UPDATE_TIME'] : null,
 			'CODE' => isset($data['CODE'])? $data['CODE'] : null,
 			File::FILE_OWNERSHIP_DATA_KEY => File::FILE_OWNERSHIP_OWNED,
-		), $rights, $generateUniqueName, $options);
-
-		if(!$fileModel)
-		{
-			return null;
-		}
-		return $fileModel;
+		];
 	}
 
 	private function resolveFileName(array $fileArray, array $data)
@@ -493,8 +504,9 @@ class Folder extends BaseObject
 		?AuditTransaction $auditTransaction = null,
 	): ?File
 	{
+		$isDockedUpload = ($data[self::DOCKED_UPLOAD_DATA_KEY] ?? false) === true;
 		$fileOwnership = $data[File::FILE_OWNERSHIP_DATA_KEY] ?? File::FILE_OWNERSHIP_BORROWED;
-		unset($data[File::FILE_OWNERSHIP_DATA_KEY]);
+		unset($data[self::DOCKED_UPLOAD_DATA_KEY], $data[File::FILE_OWNERSHIP_DATA_KEY]);
 
 		if ($auditTransaction !== null && $fileOwnership === File::FILE_OWNERSHIP_OWNED)
 		{
@@ -554,15 +566,18 @@ class Folder extends BaseObject
 		// after the rights of the new object are written: they are what its audience is read from
 		$fileModel->publishToJournal(ChangeType::Created, $fileModel->getCreatedBy());
 
-		$auditResult = (new AuditObjectEventProducer())->publishCreated(
-			$fileModel,
-			(int)$fileModel->getCreatedBy(),
-		);
-		if (!$fileModel->applyAuditResult($auditResult))
+		if (!$isDockedUpload)
 		{
-			$this->errorCollection->add($fileModel->getErrors());
+			$auditResult = (new AuditObjectEventProducer())->publishCreated(
+				$fileModel,
+				(int)$fileModel->getCreatedBy(),
+			);
+			if (!$fileModel->applyAuditResult($auditResult))
+			{
+				$this->errorCollection->add($fileModel->getErrors());
 
-			return null;
+				return null;
+			}
 		}
 
 		$afterCommit = function () use ($fileModel): void {
@@ -943,64 +958,65 @@ class Folder extends BaseObject
 		$data['PARENT_ID'] = $this->id;
 		$data['STORAGE_ID'] = $this->storageId;
 
-		try
+		if ($auditTransaction !== null)
 		{
-			if ($auditTransaction !== null)
-			{
-				return $auditTransaction
-					->join(
-						fn(AuditTransaction $transaction) => $this->buildSubFolderCreateOutcome(
-							$data,
-							$rights,
-							$generateUniqueName,
-							$transaction,
-						),
-					)
-					->getValue()
-				;
-			}
+			return $auditTransaction
+				->join(
+					fn(AuditTransaction $transaction) => $this->addSubFolderInsideTransaction(
+						$data,
+						$rights,
+						$generateUniqueName,
+						$transaction,
+					),
+				)
+				->getValue()
+			;
+		}
 
-			if (AuditTransaction::isActive())
-			{
-				return AuditTransaction::run(
-					fn() => $this->addSubFolderInsideTransaction($data, $rights, $generateUniqueName),
-				);
-			}
-
-			$transaction = new AuditTransaction(Application::getConnection());
-			$result = $transaction->execute(
-				fn(AuditTransaction $transaction) => $this->buildSubFolderCreateOutcome(
+		if (AuditTransaction::isActive())
+		{
+			return AuditTransaction::run(
+				fn(AuditTransaction $owner) => $this->addSubFolderInsideTransaction(
 					$data,
 					$rights,
 					$generateUniqueName,
-					$transaction,
-				),
+					$owner,
+				)->getValue(),
 			);
-
-			return $this->unwrapCreateTransactionResult($result);
 		}
-		catch (DuplicateEntryException)
-		{
-			$this->errorCollection[] = $this->createNonUniqueNameError();
 
-			return null;
-		}
-	}
-
-	private function buildSubFolderCreateOutcome(
-		array $data,
-		array $rights,
-		bool $generateUniqueName,
-		AuditTransaction $auditTransaction,
-	): AuditTransactionOutcome
-	{
-		try
-		{
-			$folder = $this->addSubFolderInsideTransaction(
+		$transaction = new AuditTransaction(Application::getConnection());
+		$result = $transaction->execute(
+			fn(AuditTransaction $transaction) => $this->addSubFolderInsideTransaction(
 				$data,
 				$rights,
 				$generateUniqueName,
-				$auditTransaction,
+				$transaction,
+			),
+		);
+
+		return $this->unwrapCreateTransactionResult($result);
+	}
+
+	private function addSubFolderInsideTransaction(
+		array $data,
+		array $rights,
+		bool $generateUniqueName,
+		?AuditTransaction $auditTransaction = null,
+	): AuditTransactionOutcome
+	{
+		$isDockedUpload = ($data[self::DOCKED_UPLOAD_DATA_KEY] ?? false) === true;
+		unset($data[self::DOCKED_UPLOAD_DATA_KEY]);
+
+		try
+		{
+			/** @var Folder|null $folderModel */
+			$folderModel = $this->processAdd(
+				$data,
+				$this->errorCollection,
+				ObjectTable::TYPE_FOLDER,
+				$generateUniqueName,
+				auditTransaction: $auditTransaction,
 			);
 		}
 		catch (DuplicateEntryException)
@@ -1010,34 +1026,14 @@ class Folder extends BaseObject
 			return AuditTransactionOutcome::success();
 		}
 
-		return $folder instanceof Folder
-			? AuditTransactionOutcome::success($folder)
-			: AuditTransactionOutcome::failure();
-	}
-
-	private function addSubFolderInsideTransaction(
-		array $data,
-		array $rights,
-		bool $generateUniqueName,
-		?AuditTransaction $auditTransaction = null,
-	): ?Folder
-	{
-		/** @var Folder|null $folderModel */
-		$folderModel = $this->processAdd(
-			$data,
-			$this->errorCollection,
-			ObjectTable::TYPE_FOLDER,
-			$generateUniqueName,
-			auditTransaction: $auditTransaction,
-		);
 		if (!$folderModel)
 		{
-			return null;
+			return AuditTransactionOutcome::failure();
 		}
 
 		if (!$this->changeSelfUpdateTime())
 		{
-			return null;
+			return AuditTransactionOutcome::failure();
 		}
 
 		$rightsManager = Driver::getInstance()->getRightsManager();
@@ -1045,21 +1041,24 @@ class Folder extends BaseObject
 		{
 			$this->errorCollection->add($rightsManager->getErrors());
 
-			return null;
+			return AuditTransactionOutcome::failure();
 		}
 
 		// after the rights of the new object are written: they are what its audience is read from
 		$folderModel->publishToJournal(ChangeType::Created, $folderModel->getCreatedBy());
 
-		$auditResult = (new AuditObjectEventProducer())->publishCreated(
-			$folderModel,
-			(int)$folderModel->getCreatedBy(),
-		);
-		if (!$folderModel->applyAuditResult($auditResult))
+		if (!$isDockedUpload)
 		{
-			$this->errorCollection->add($folderModel->getErrors());
+			$auditResult = (new AuditObjectEventProducer())->publishCreated(
+				$folderModel,
+				(int)$folderModel->getCreatedBy(),
+			);
+			if (!$folderModel->applyAuditResult($auditResult))
+			{
+				$this->errorCollection->add($folderModel->getErrors());
 
-			return null;
+				return AuditTransactionOutcome::failure();
+			}
 		}
 
 		$afterCommit = function () use ($folderModel): void {
@@ -1088,7 +1087,7 @@ class Folder extends BaseObject
 			$afterCommit();
 		}
 
-		return $folderModel;
+		return AuditTransactionOutcome::success($folderModel);
 	}
 
 	/**
@@ -1513,58 +1512,197 @@ class Folder extends BaseObject
 		}
 
 		$notVerifiedCount = 0;
-		$rows = $this->queryOwnFilesUnder()->exec();
-		foreach ($this->readRowsInChunks($rows, self::CONTENT_CHECK_CHUNK_SIZE) as $chunk)
+		$query = $this->queryOwnFilesUnder();
+		foreach ($this->readRowsInChunks($query->exec(), self::CONTENT_CHECK_CHUNK_SIZE) as $chunk)
 		{
-			foreach ($chunk as $row)
+			$error = $this->judgeFileRowsByFormatPolicy(
+				$chunk,
+				$policyService,
+				$actorId,
+				$contentHeadReader,
+				$checkedFileIds,
+				$notVerifiedCount,
+			);
+			if ($error)
 			{
-				$name = Ui\Text::cleanTrashCanSuffix((string)$row['NAME']);
-				if (!$policyService->isAllowed($name, $context, $policyActorId)->isSuccess())
-				{
-					return $this->findFormatPolicyErrorForDescendant($row, $actorId);
-				}
+				return $error;
 			}
+		}
 
-			if ($contentHeadReader === null)
+		return $notVerifiedCount > 0 ? self::createFormatNotVerifiedError($notVerifiedCount) : null;
+	}
+
+	private static function createFormatNotVerifiedError(int $notVerifiedCount): Error
+	{
+		return new Error(
+			Loc::getMessage('DISK_FOLDER_MODEL_ERROR_FORMAT_NOT_VERIFIED'),
+			File::ERROR_FORMAT_NOT_VERIFIED,
+			['notVerifiedCount' => $notVerifiedCount],
+		);
+	}
+
+	/**
+	 * The format policy over the files of a portion of a tree copy, read for all of them at once: the rows
+	 * of the files in a query per chunk, the rows of their content in b_file preloaded together. A file is
+	 * judged by judgeFileOfPortionByFormatPolicy() when its turn comes, and its content is read only then.
+	 *
+	 * @param BaseObject[] $items
+	 * @return array{rows: array<int, array>, reader: ContentHeadReader|null}|null Rows of the files by id
+	 * and the reader of their content, null when the policy needs no content; null when the policy is not applied.
+	 */
+	private function prepareFormatPolicyOfPortion(
+		array $items,
+		FormatPolicyService $policyService,
+		int $actorId,
+	): ?array
+	{
+		$policyActorId = $actorId > 0 ? $actorId : null;
+		$context = WriteOperationContext::StoredContentMove;
+		if (!$policyService->isPolicyApplied($context, $policyActorId))
+		{
+			return null;
+		}
+
+		$reader = $policyService->needsContentHead($context, $policyActorId) ? new ContentHeadReader() : null;
+		$fileIds = [];
+		foreach ($items as $item)
+		{
+			if ($item instanceof File)
 			{
-				continue;
+				$fileIds[] = (int)$item->getId();
 			}
+		}
 
+		$rows = [];
+		foreach (array_chunk($fileIds, self::CONTENT_CHECK_CHUNK_SIZE) as $chunk)
+		{
+			$result = $this->queryOwnFilesUnder()->whereIn('ID', $chunk)->exec();
+			while ($row = $result->fetch())
+			{
+				$rows[(int)$row['ID']] = $row;
+			}
+		}
+
+		$reader?->preloadFileRows(array_column(
+			array_filter(
+				$rows,
+				static fn (array $row): bool => !$reader->isStopped(
+					ContentHeadReader::isCloudHandler($row['HANDLER_ID']),
+				),
+			),
+			'FILE_ID',
+		));
+
+		return ['rows' => $rows, 'reader' => $reader];
+	}
+
+	/**
+	 * Judges one file of a portion by the policy prepared for the portion: the name, then the content.
+	 *
+	 * @param array|null $policy @see self::prepareFormatPolicyOfPortion()
+	 * @param array<int, int>|null $checkedFileIds Receives the file when its content was judged and found allowed;
+	 * null when the content is not judged.
+	 */
+	private function judgeFileOfPortionByFormatPolicy(
+		File $file,
+		?array $policy,
+		FormatPolicyService $policyService,
+		int $actorId,
+		?array &$checkedFileIds,
+	): ?Error
+	{
+		$checkedFileIds = null;
+		if ($policy === null)
+		{
+			return null;
+		}
+
+		$checkedFileIds = $policy['reader'] ? [] : null;
+		$row = $policy['rows'][(int)$file->getId()] ?? null;
+		if ($row === null)
+		{
+			return null;
+		}
+
+		$notVerifiedCount = 0;
+		$error = $this->judgeFileRowsByFormatPolicy(
+			[$row],
+			$policyService,
+			$actorId,
+			$policy['reader'],
+			$checkedFileIds,
+			$notVerifiedCount,
+			false,
+		);
+		if ($error)
+		{
+			return $error;
+		}
+
+		return $notVerifiedCount > 0 ? self::createFormatNotVerifiedError($notVerifiedCount) : null;
+	}
+
+	/**
+	 * Judges one chunk of rows of files: the names first, then the content when the reader is given.
+	 * Content left unread by the spent budget is counted into $notVerifiedCount and does not refuse here.
+	 *
+	 * @param array<int, int>|null $checkedFileIds Receives the files whose content was found allowed.
+	 * @param bool $preload Whether the rows of their content in b_file are loaded here: false when loaded before.
+	 */
+	private function judgeFileRowsByFormatPolicy(
+		array $rows,
+		FormatPolicyService $policyService,
+		int $actorId,
+		?ContentHeadReader $contentHeadReader,
+		?array &$checkedFileIds,
+		int &$notVerifiedCount,
+		bool $preload = true,
+	): ?Error
+	{
+		$policyActorId = $actorId > 0 ? $actorId : null;
+		$context = WriteOperationContext::StoredContentMove;
+		foreach ($rows as $row)
+		{
+			$name = Ui\Text::cleanTrashCanSuffix((string)$row['NAME']);
+			if (!$policyService->isAllowed($name, $context, $policyActorId)->isSuccess())
+			{
+				return $this->findFormatPolicyErrorForDescendant($row, $actorId);
+			}
+		}
+
+		if ($contentHeadReader === null)
+		{
+			return null;
+		}
+
+		if ($preload)
+		{
 			$contentHeadReader->preloadFileRows(array_column(
 				array_filter(
-					$chunk,
+					$rows,
 					static fn (array $row): bool => !$contentHeadReader->isStopped(
 						ContentHeadReader::isCloudHandler($row['HANDLER_ID']),
 					),
 				),
 				'FILE_ID',
 			));
-			foreach ($chunk as $row)
-			{
-				$error = $this->findFormatPolicyErrorForDescendant($row, $actorId, $contentHeadReader);
-				if ($error === null)
-				{
-					$checkedFileIds[(int)$row['ID']] = (int)$row['FILE_ID'];
-
-					continue;
-				}
-
-				if ($error->getCode() !== File::ERROR_FORMAT_NOT_VERIFIED)
-				{
-					return $error;
-				}
-
-				$notVerifiedCount++;
-			}
 		}
-
-		if ($notVerifiedCount > 0)
+		foreach ($rows as $row)
 		{
-			return new Error(
-				Loc::getMessage('DISK_FOLDER_MODEL_ERROR_FORMAT_NOT_VERIFIED'),
-				File::ERROR_FORMAT_NOT_VERIFIED,
-				['notVerifiedCount' => $notVerifiedCount],
-			);
+			$error = $this->findFormatPolicyErrorForDescendant($row, $actorId, $contentHeadReader);
+			if ($error === null)
+			{
+				$checkedFileIds[(int)$row['ID']] = (int)$row['FILE_ID'];
+
+				continue;
+			}
+
+			if ($error->getCode() !== File::ERROR_FORMAT_NOT_VERIFIED)
+			{
+				return $error;
+			}
+
+			$notVerifiedCount++;
 		}
 
 		return null;
@@ -1668,70 +1806,32 @@ class Folder extends BaseObject
 			$this->getId() => $newRoot,
 		);
 		$closedObjectIds = [];
+		$orphansSkipped = 0;
 
 		// a file left behind is still asked whether it is readable, to be counted
 		foreach ($this->iterateDescendantsToCopyCheckedBy($readContext, $closedObjectIds, true) as $item)
 		{
-			if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
-			{
-				$closedObjectIds[$item->getId()] = true;
-				if ($item instanceof File && $readContext && $item->canRead($readContext))
-				{
-					$this->filesSkippedOnCopy++;
-				}
-
-				continue;
-			}
-
-			if(!isset($mapParentToNewParent[$item->getParentId()]))
+			$isHandled = $this->copyDescendantInsideAuditTransaction(
+				$item,
+				$mapParentToNewParent,
+				$closedObjectIds,
+				$updatedBy,
+				$generateUniqueName,
+				$auditTransaction,
+				$options,
+				$readContext,
+				false,
+				$orphansSkipped,
+			);
+			if (!$isHandled)
 			{
 				return null;
-			}
-
-			/** @var Folder $newParentFolder */
-			$newParentFolder = $mapParentToNewParent[$item->getParentId()];
-			if($item instanceof File)
-			{
-				$newFile = $item->copyToInsideAuditTransaction(
-					$newParentFolder,
-					$updatedBy,
-					$generateUniqueName,
-					$auditTransaction,
-					false,
-					self::resolveCopyOptionsOfFile($options, $item),
-				);
-				if(!$newFile)
-				{
-					$this->errorCollection->add($item->getErrors());
-
-					return null;
-				}
-			}
-			elseif ($item instanceof Folder)
-			{
-				$newFolder = $item->copyFolderNodeInsideAuditTransaction(
-					$newParentFolder,
-					$updatedBy,
-					$generateUniqueName,
-					$auditTransaction,
-				);
-				if(!$newFolder)
-				{
-					$this->errorCollection->add($item->getErrors());
-
-					return null;
-				}
-				$mapParentToNewParent[$item->getId()] = $newFolder;
 			}
 		}
 
-		if ($publishRootAudit)
+		if ($publishRootAudit && !$this->publishCopiedTreeInsideAuditTransaction($newRoot, (int)$updatedBy))
 		{
-			$auditResult = (new AuditObjectEventProducer())->publishCopied($this, $newRoot, (int)$updatedBy);
-			if (!$this->applyAuditResult($auditResult))
-			{
-				return null;
-			}
+			return null;
 		}
 
 		return $newRoot;
@@ -1935,6 +2035,282 @@ class Folder extends BaseObject
 	public function getFilesSkippedOnCopy(): int
 	{
 		return $this->filesSkippedOnCopy;
+	}
+
+	/**
+	 * Copies one descendant of the tree under the copy of its parent, or leaves it behind with what is
+	 * closed. An object whose parent has no copy fails the tree, or is skipped and counted with $skipOrphan.
+	 *
+	 * @param array<int, Folder> $mapParentToNewParent Source folder id => its copy; receives the copied folder.
+	 * @param array<int, bool> $closedObjectIds Objects left behind so far; receives the item left behind.
+	 * @param BaseObject|null $copy Receives the copy of the item, null when nothing was copied.
+	 * @return bool False on an error of the copy, given in the errors of this folder.
+	 */
+	private function copyDescendantInsideAuditTransaction(
+		BaseObject $item,
+		array &$mapParentToNewParent,
+		array &$closedObjectIds,
+		$updatedBy,
+		bool $generateUniqueName,
+		AuditTransaction $auditTransaction,
+		array $options,
+		?SecurityContext $readContext,
+		bool $skipOrphan,
+		int &$orphansSkipped,
+		?BaseObject &$copy = null,
+	): bool
+	{
+		$copy = null;
+		if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
+		{
+			$closedObjectIds[$item->getId()] = true;
+			if ($item instanceof File && $readContext && $item->canRead($readContext))
+			{
+				$this->filesSkippedOnCopy++;
+			}
+
+			return true;
+		}
+
+		if (!isset($mapParentToNewParent[$item->getParentId()]))
+		{
+			if ($skipOrphan)
+			{
+				$orphansSkipped++;
+			}
+
+			return $skipOrphan;
+		}
+
+		$newParentFolder = $mapParentToNewParent[$item->getParentId()];
+		if ($item instanceof File)
+		{
+			$copy = $item->copyToInsideAuditTransaction(
+				$newParentFolder,
+				$updatedBy,
+				$generateUniqueName,
+				$auditTransaction,
+				false,
+				self::resolveCopyOptionsOfFile($options, $item),
+			);
+		}
+		elseif ($item instanceof Folder)
+		{
+			$copy = $item->copyFolderNodeInsideAuditTransaction(
+				$newParentFolder,
+				$updatedBy,
+				$generateUniqueName,
+				$auditTransaction,
+			);
+			if ($copy)
+			{
+				$mapParentToNewParent[$item->getId()] = $copy;
+			}
+		}
+		else
+		{
+			return true;
+		}
+
+		if (!$copy)
+		{
+			$this->errorCollection->add($item->getErrors());
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Copies a portion of the descendants of this folder by the rules of copyTo(): every object goes under
+	 * the copy of its parent, a file judged by the format policy right before it is written. A refused file
+	 * refuses the portion, and the transaction of the caller takes back what was written ahead of it.
+	 * An object whose parent has no copy - moved inside the tree after it was passed - is skipped and
+	 * counted instead of failing the portion.
+	 *
+	 * Every call reads the content of its files with a budget of its own (a ContentHeadReader shared by its
+	 * files), so the budget of a tree copy goes to each sub-portion handed here
+	 * (TreeCopyJobService::SUB_BATCH_SIZE objects), not to the step nor to the whole tree. A file is read
+	 * only when its turn comes, so a portion stopped by $shouldStop reads no content of the objects after it.
+	 * The rows the policy judges the files by and the rows of their content are read for all the files of the
+	 * call at once, when the first file comes.
+	 *
+	 * @internal
+	 * @param BaseObject[] $items Objects of this tree without links, ordered by (DEPTH_LEVEL, ID).
+	 * @param array<int, int> $mapParentToNewParent Source folder id => id of its copy, the root included.
+	 * @param int[] $closedObjectIds Source objects left behind by the portions before, which the accounting
+	 * of the job keeps with no copy (TARGET_OBJECT_ID = 0): folders, whose subtrees stay behind with them,
+	 * and files as well, which are no parents and change nothing here.
+	 * @param (\Closure(): bool)|null $shouldStop Asked before each object: true stops the portion ahead of it,
+	 * the object is told in stoppedBeforeId of the result and the ones after it are not handled either.
+	 * @return TreeCopyPortionResult|null Null on a refusal or an error, given in getErrors().
+	 */
+	public function copyDescendantsPortionInsideAuditTransaction(
+		array $items,
+		array $mapParentToNewParent,
+		array $closedObjectIds,
+		int $updatedBy,
+		bool $generateUniqueName,
+		AuditTransaction $auditTransaction,
+		SecurityContext $readContext,
+		?\Closure $shouldStop = null,
+	): ?TreeCopyPortionResult
+	{
+		$policyService = null;
+		$policy = null;
+		$isPolicyPrepared = false;
+		$newParents = $this->loadCopiesOfParents($mapParentToNewParent);
+		$closed = array_fill_keys($closedObjectIds, true);
+		$result = new TreeCopyPortionResult();
+		$this->filesSkippedOnCopy = 0;
+
+		foreach ($items as $item)
+		{
+			if ($shouldStop !== null && $shouldStop())
+			{
+				$result->stoppedBeforeId = (int)$item->getId();
+
+				break;
+			}
+
+			$options = [];
+			if ($item instanceof File && !$this->isLink())
+			{
+				$policyService ??= File::getFormatPolicyService();
+				if (!$isPolicyPrepared)
+				{
+					// on the first file met: a portion stopped before any file reads nothing of the policy
+					$policy = $this->prepareFormatPolicyOfPortion($items, $policyService, $updatedBy);
+					$isPolicyPrepared = true;
+				}
+				$formatPolicyError = $this->judgeFileOfPortionByFormatPolicy(
+					$item,
+					$policy,
+					$policyService,
+					$updatedBy,
+					$checkedFileIds,
+				);
+				if ($formatPolicyError)
+				{
+					$this->errorCollection->addOne($formatPolicyError);
+
+					return null;
+				}
+
+				$options = self::createSignatureCheckOptions($checkedFileIds);
+			}
+
+			$isHandled = $this->copyDescendantInsideAuditTransaction(
+				$item,
+				$newParents,
+				$closed,
+				$updatedBy,
+				$generateUniqueName,
+				$auditTransaction,
+				$options,
+				$readContext,
+				true,
+				$result->orphansSkipped,
+				$copy,
+			);
+			if (!$isHandled)
+			{
+				return null;
+			}
+
+			if ($copy)
+			{
+				$result->copied[(int)$item->getId()] = (int)$copy->getId();
+			}
+			elseif (isset($closed[$item->getId()]))
+			{
+				$result->leftBehind[] = (int)$item->getId();
+			}
+		}
+
+		$result->filesSkippedOnCopy = $this->filesSkippedOnCopy;
+
+		return $result;
+	}
+
+	/**
+	 * @param array<int, int> $mapParentToNewParent Source folder id => id of its copy.
+	 * @return array<int, Folder> Source folder id => its copy; a copy no longer there is left out.
+	 */
+	private function loadCopiesOfParents(array $mapParentToNewParent): array
+	{
+		if (!$mapParentToNewParent)
+		{
+			return [];
+		}
+
+		$copies = [];
+		$folders = self::getModelList([
+			'filter' => [
+				'@ID' => array_values(array_unique($mapParentToNewParent)),
+				'=TYPE' => ObjectTable::TYPE_FOLDER,
+				'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
+			],
+		]);
+		foreach ($folders as $folder)
+		{
+			$copies[(int)$folder->getId()] = $folder;
+		}
+
+		$newParents = [];
+		foreach ($mapParentToNewParent as $sourceId => $copyId)
+		{
+			if (isset($copies[(int)$copyId]))
+			{
+				$newParents[(int)$sourceId] = $copies[(int)$copyId];
+			}
+		}
+
+		return $newParents;
+	}
+
+	/**
+	 * Creates the root of the copy of this tree in the target, the way copyTo() does.
+	 *
+	 * @internal
+	 */
+	public function createCopyRootInsideAuditTransaction(
+		Folder $targetFolder,
+		int $updatedBy,
+		bool $generateUniqueName,
+		AuditTransaction $auditTransaction,
+	): ?Folder
+	{
+		return $this->copyFolderNodeInsideAuditTransaction(
+			$targetFolder,
+			$updatedBy,
+			$generateUniqueName,
+			$auditTransaction,
+		);
+	}
+
+	/**
+	 * The refusal of the personal quota for the copy of this tree, as copyTo() asks it.
+	 *
+	 * @internal
+	 */
+	public function findCopyRefusalOfTree(Folder $targetFolder, SecurityContext $readContext): ?Error
+	{
+		return $this->findPersonalQuotaErrorForCopy($targetFolder, $readContext);
+	}
+
+	/**
+	 * Publishes the audit event of the copied tree, once for its root.
+	 *
+	 * @internal
+	 * @return bool False when the event is refused, the reason in getErrors().
+	 */
+	public function publishCopiedTreeInsideAuditTransaction(Folder $newRoot, int $updatedBy): bool
+	{
+		$auditResult = (new AuditObjectEventProducer())->publishCopied($this, $newRoot, $updatedBy);
+
+		return $this->applyAuditResult($auditResult);
 	}
 
 	private function copyFolderNodeInsideAuditTransaction(
@@ -2290,12 +2666,17 @@ class Folder extends BaseObject
 		?AuditTransaction $auditTransaction = null,
 	): bool
 	{
+		$this->errorCollection->clear();
+
+		if ($this->refuseStorageRootDeletion($deletedBy, 'markDeleted'))
+		{
+			return false;
+		}
+
 		if ($this->deletedType == ObjectTable::DELETED_TYPE_ROOT)
 		{
 			return true;
 		}
-
-		$this->errorCollection->clear();
 
 		$restrictedFolder = $this->findDeletionRestrictedFolderInTree($this->normalizeDeletedBy($deletedBy));
 		if ($restrictedFolder !== null)
@@ -2317,14 +2698,22 @@ class Folder extends BaseObject
 		{
 			$driver->getSubscriberManager()->preloadSharingsForSubtree($this);
 
-			//the root goes to the trash can first: a failure below never leaves descendants without a root
-			$success = $this->markDeletedNonRecursiveInternal(
+			$deletionRun = null;
+			$writeRoot = fn() => $this->markDeletedNonRecursiveInternal(
 				$deletedBy,
 				ObjectTable::DELETED_TYPE_ROOT,
 				$auditTransaction,
 			);
+			//the root goes to the trash can first: a failure below never leaves descendants without a root
+			$success = $this->isDeleted() ? $writeRoot() : $this->writeToTrashInOrder($writeRoot, $deletionRun);
 			if ($success)
 			{
+				//a failed cascade is not a reason to skip it: without an audit transaction the part of the subtree
+				//marked so far stays in the trash can
+				if ($deletionRun !== null)
+				{
+					$this->scheduleSessionTerminationAfterTrash((int)$deletedBy, $auditTransaction, $deletionRun);
+				}
 				$success = $this->markDeletedDescendants($deletedBy, $auditTransaction);
 			}
 
@@ -2477,6 +2866,137 @@ class Folder extends BaseObject
 	}
 
 	/**
+	 * The first part of markDeleted() done in portions: this folder goes to the trash can as the root of its
+	 * cascade, the descendants are left for markDeletedDescendantsOfCascade(). Together they leave the tree in the
+	 * trash can the way markDeleted() does: one entry, the root marked as the root and the rest as its children.
+	 *
+	 * Unlike markDeleted(), the descendants are not read here: the tree is not checked for a restricted folder
+	 * (each folder is checked as it is marked) and no shared deletion is captured. The caller is the cleanup
+	 * of a tree copy job, whose copy holds no object of another creator and no folder of a restricted code.
+	 *
+	 * @internal
+	 */
+	public function markDeletedAsCascadeRootInsideAuditTransaction(
+		int $deletedBy,
+		AuditTransaction $auditTransaction,
+	): bool
+	{
+		$this->errorCollection->clear();
+
+		if ($this->refuseStorageRootDeletion($deletedBy, 'markDeleted'))
+		{
+			return false;
+		}
+
+		return AuditOperationContextStack::runWithContext(
+			$this->createCascadeOperationContext(),
+			function () use ($deletedBy, $auditTransaction): bool {
+				$driver = Driver::getInstance();
+				$driver->getSubscriberManager()->preloadSharingsForObjects([(int)$this->getId()]);
+				$success = (bool)$this->markDeletedNonRecursiveInternal(
+					$deletedBy,
+					ObjectTable::DELETED_TYPE_ROOT,
+					$auditTransaction,
+				);
+				if ($success)
+				{
+					$auditTransaction->addAfterCommit(static function () use ($driver): void {
+						$driver->getDeletedLogManager()->finalize();
+						$driver->getDeletionNotifyManager()->send();
+					});
+				}
+
+				return $success;
+			},
+		);
+	}
+
+	/**
+	 * A portion of the descendants of this folder, the root of a cascade in the trash can already, marked
+	 * deleted the way markDeleted() marks them: each object on its own, parents ahead of children, one broken
+	 * object not stopping the rest. An object marked before is left as it is, so a portion is repeated safely.
+	 *
+	 * Inside a transaction, the objects are marked in it: one refused takes the transaction back.
+	 *
+	 * @internal
+	 * @param BaseObject[] $descendants Objects of this tree, ordered by (DEPTH_LEVEL, ID).
+	 * @return bool False when any of them is not marked, the reasons in getErrors().
+	 */
+	public function markDeletedDescendantsOfCascade(
+		array $descendants,
+		int $deletedBy,
+		?AuditTransaction $auditTransaction = null,
+	): bool
+	{
+		$this->errorCollection->clear();
+
+		return AuditOperationContextStack::runWithContext(
+			$this->createCascadeOperationContext(),
+			function () use ($descendants, $deletedBy, $auditTransaction): bool {
+				$driver = Driver::getInstance();
+				$driver->getSubscriberManager()->preloadSharingsForObjects(array_map(
+					static fn(BaseObject $object): int => (int)$object->getId(),
+					$descendants,
+				));
+
+				$success = true;
+				foreach ($descendants as $object)
+				{
+					if ($object instanceof self)
+					{
+						$isMarked = $object->markDeletedNonRecursiveInternal(
+							$deletedBy,
+							ObjectTable::DELETED_TYPE_CHILD,
+							$auditTransaction,
+						);
+					}
+					elseif ($object instanceof File)
+					{
+						$isMarked = $object->markDeletedInternal(
+							$deletedBy,
+							ObjectTable::DELETED_TYPE_CHILD,
+							$auditTransaction,
+						);
+					}
+					else
+					{
+						continue;
+					}
+
+					if (!$isMarked)
+					{
+						$this->addDistinctErrors($object->getErrors());
+						$success = false;
+					}
+				}
+
+				$flush = static function () use ($driver): void {
+					$driver->getDeletedLogManager()->finalize();
+					$driver->getDeletionNotifyManager()->send();
+				};
+				if ($auditTransaction !== null)
+				{
+					$auditTransaction->addAfterCommit($flush);
+				}
+				else
+				{
+					$flush();
+				}
+
+				return $success;
+			},
+		);
+	}
+
+	private function createCascadeOperationContext(): AuditOperationContext
+	{
+		return AuditOperationContext::create(
+			actionKind: AuditOperationContext::ACTION_CASCADE_OPERATION,
+			cascadeRootTargetId: (string)$this->getId(),
+		);
+	}
+
+	/**
 	 * Restores object from trash can.
 	 * @param int $restoredBy Id of user (or SystemUser::SYSTEM_USER_ID).
 	 * @return bool
@@ -2513,6 +3033,7 @@ class Folder extends BaseObject
 				$objectIterator = FolderTable::getList(static::prepareGetListParameters($parameters));
 				$formatPolicyErrors = [];
 				$notVerifiedCount = 0;
+				$rootIdsLeftInTrash = [];
 				$contentHeadReader = $this->createContentHeadReaderForRestore((int)$restoredBy);
 				foreach ($this->readRowsInChunks($objectIterator, self::CONTENT_CHECK_CHUNK_SIZE) as $objectRows)
 				{
@@ -2528,6 +3049,14 @@ class Folder extends BaseObject
 						'FILE_ID',
 					));
 
+					$dropPendingFileIds = DocumentSessionTable::findObjectsWithDropPendingKeepingSave(array_column(
+						array_filter(
+							$objectRows,
+							static fn (array $row): bool => (int)$row['TYPE'] === ObjectTable::TYPE_FILE,
+						),
+						'ID',
+					));
+					$restoredWithoutWaitIds = [];
 					foreach ($objectRows as $objectRow)
 					{
 						$this->restoreDescendantRow(
@@ -2536,7 +3065,16 @@ class Folder extends BaseObject
 							$contentHeadReader,
 							$formatPolicyErrors,
 							$notVerifiedCount,
+							$rootIdsLeftInTrash,
+							$dropPendingFileIds,
+							$restoredWithoutWaitIds,
 						);
+					}
+					// a pass of the trash still going may have left a wait after the portion was read
+					$lateWaitIds = DocumentSessionTable::findObjectsWithDropPendingKeepingSave($restoredWithoutWaitIds);
+					foreach (array_keys($lateWaitIds) as $fileId)
+					{
+						$this->reactivateLateWaitOfLiveFile($fileId);
 					}
 				}
 
@@ -2550,7 +3088,15 @@ class Folder extends BaseObject
 				}
 
 				$needRecalculate = $this->deletedType == ObjectTable::DELETED_TYPE_CHILD;
+				// asked while the folder is still in the trash: its agent stops once it is back
+				$isTerminatingSessions = $rootIdsLeftInTrash !== []
+					&& $this->isTrashSessionTerminationPendingFor($this->collectFoldersRestoredWithIt($needRecalculate))
+				;
 				$statusRestoreNonRecursive = $this->restoreInternal($restoredBy);
+				if ($statusRestoreNonRecursive && $isTerminatingSessions)
+				{
+					$this->handTrashSessionTerminationOver([], $rootIdsLeftInTrash);
+				}
 				if($statusRestoreNonRecursive && $needRecalculate)
 				{
 					$this->recalculateDeletedTypeAfterRestore($restoredBy);
@@ -2583,6 +3129,9 @@ class Folder extends BaseObject
 		?ContentHeadReader $contentHeadReader,
 		array &$formatPolicyErrors,
 		int &$notVerifiedCount,
+		array &$rootIdsLeftInTrash,
+		array $dropPendingFileIds,
+		array &$restoredWithoutWaitIds,
 	): void
 	{
 		if ($objectRow['ID'] == $this->id)
@@ -2628,12 +3177,80 @@ class Folder extends BaseObject
 				{
 					array_push($formatPolicyErrors, ...$object->getErrors());
 				}
+				else
+				{
+					$rootIdsLeftInTrash[] = (int)$object->getId();
+				}
 
 				return;
 			}
 
-			$object->restoreInternal($restoredBy);
+			$object->hasDropPendingSessions = isset($dropPendingFileIds[(int)$object->getId()]);
+			if ($object->restoreInternal($restoredBy) && !$object->hasDropPendingSessions && !$object->isLink())
+			{
+				$restoredWithoutWaitIds[] = (int)$object->getId();
+			}
 		}
+	}
+
+	/**
+	 * The wait found after the portion is given back only while the file is still out of the trash: the row of the
+	 * file is locked, so a deletion of it again either is seen here or comes after and goes over the session itself.
+	 */
+	private function reactivateLateWaitOfLiveFile(int $fileId): void
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$liveRow = $connection->query(
+				'SELECT ID FROM ' . ObjectTable::getTableName()
+				. ' WHERE ID = ' . $fileId
+				. ' AND DELETED_TYPE = ' . ObjectTable::DELETED_TYPE_NONE
+				. ' FOR UPDATE'
+			)->fetch();
+			if ($liveRow)
+			{
+				DocumentSessionTable::reactivateDropPendingKeepingSave($fileId);
+			}
+			$connection->commitTransaction();
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+	}
+
+	/**
+	 * The folder and the deleted folders above it, which the restore of a folder trashed with its parent brings back
+	 * as well.
+	 *
+	 * @return int[]
+	 */
+	private function collectFoldersRestoredWithIt(bool $isTrashedWithParent): array
+	{
+		$folderIds = [(int)$this->id];
+		if (!$isTrashedWithParent)
+		{
+			return $folderIds;
+		}
+
+		$parents = $this->getParents(
+			Storage::getFakeSecurityContext(),
+			['filter' => ['MIXED_SHOW_DELETED' => true]],
+			SORT_ASC,
+		);
+		foreach ($parents as $parent)
+		{
+			if ($parent instanceof Folder && $parent->isDeleted())
+			{
+				$folderIds[] = (int)$parent->getId();
+			}
+		}
+
+		return $folderIds;
 	}
 
 	/**
@@ -2710,7 +3327,10 @@ class Folder extends BaseObject
 			actionKind: AuditOperationContext::ACTION_CASCADE_OPERATION,
 			cascadeRootTargetId: (string)$this->getId(),
 		);
-		$rootSnapshot = (new AuditSnapshotBuilder())->buildObjectSnapshot($this);
+		$rootSnapshot = AuditOperationContextStack::isAuditSkipped()
+			? null
+			: (new AuditSnapshotBuilder())->buildObjectSnapshot($this)
+		;
 
 		return AuditOperationContextStack::runWithContext(
 			$context,
@@ -2929,7 +3549,10 @@ class Folder extends BaseObject
 			: []
 		;
 
-		$rootSnapshot ??= (new AuditSnapshotBuilder())->buildObjectSnapshot($this);
+		if (!AuditOperationContextStack::isAuditSkipped())
+		{
+			$rootSnapshot ??= (new AuditSnapshotBuilder())->buildObjectSnapshot($this);
+		}
 		$deleted = $this->runAuditCoveredMutation(function () use (
 			$deletedBy,
 			$bypassDeletionRestriction,
@@ -2953,6 +3576,8 @@ class Folder extends BaseObject
 			}
 
 			SimpleRightTable::deleteBatch(array('OBJECT_ID' => $this->id));
+			// deleted for good, the folder is never deleted to the trash can again
+			(new TrashDeletionRunRepository())->deleteOf([(int)$this->id]);
 
 			$success = RightTable::deleteByFilter(array(
 				'OBJECT_ID' => $this->id,
@@ -3079,6 +3704,49 @@ class Folder extends BaseObject
 		}
 
 		return (int)$deletedBy;
+	}
+
+	/**
+	 * Refuses to send the root of a storage to the trash can: the whole storage would go with it.
+	 *
+	 * Does not clear the error collection, the caller does.
+	 *
+	 * @internal
+	 * @param int|string|null $deletedBy Id of user (or SystemUser::SYSTEM_USER_ID).
+	 * @param string $operation Name of the refused operation, for the log: 'markDeleted' or 'deleteTree'.
+	 * @return bool True if the folder is a storage root and the deletion has to stop.
+	 */
+	public function refuseStorageRootDeletion($deletedBy, string $operation): bool
+	{
+		if (!$this->isRoot())
+		{
+			return false;
+		}
+
+		$this->errorCollection[] = new Error(
+			Loc::getMessage('DISK_FOLDER_MODEL_ERROR_COULD_NOT_DELETE_ROOT'),
+			self::ERROR_COULD_NOT_DELETE_ROOT,
+		);
+
+		try
+		{
+			// the stack trace shows which entry point asked for it
+			Application::getInstance()->getExceptionHandler()->writeToLog(
+				new SystemException(sprintf(
+					'Refused to %s the root of storage %s: object %s, user %s',
+					$operation,
+					$this->getStorageId(),
+					$this->getId(),
+					is_scalar($deletedBy) ? (string)$deletedBy : 'unknown',
+				)),
+			);
+		}
+		catch (\Throwable)
+		{
+			// the refusal does not depend on the log
+		}
+
+		return true;
 	}
 
 	private function addDeletionRestrictedError(self $folder): void
@@ -3224,7 +3892,66 @@ final class SpecificFolder
 			return $folder;
 		}
 
+		if ($code === self::CODE_FOR_UPLOADED_FILES)
+		{
+			return self::createUploadedFolder($storage);
+		}
+
 		return static::createFolder($storage, $code);
+	}
+
+	private static function createUploadedFolder(Storage $storage): ?Folder
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return AuditTransaction::run(static function (AuditTransaction $owner) use ($storage): ?Folder {
+				$connection = $owner->getConnection();
+				$helper = $connection->getSqlHelper();
+				$table = $helper->quote(StorageTable::getTableName());
+				$id = $helper->quote('ID');
+				$storageId = (int)$storage->getId();
+				// PostgreSQL repeatable read must detect a creator committed after its snapshot.
+				$sql = $connection->getType() === 'pgsql'
+					? "UPDATE {$table} SET {$id} = {$id} WHERE {$id} = {$storageId} RETURNING {$id}"
+					: "SELECT {$id} FROM {$table} WHERE {$id} = {$storageId} FOR UPDATE"
+				;
+				if (!$connection->query($sql)->fetch())
+				{
+					return null;
+				}
+
+				return self::loadUploadedFolderForUpdate($storageId, $connection)
+					?? static::createFolder($storage, self::CODE_FOR_UPLOADED_FILES);
+			});
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private static function loadUploadedFolderForUpdate(int $storageId, Connection $connection): ?Folder
+	{
+		$query = ObjectTable::query()
+			->setSelect(['*'])
+			->setFilter([
+				'=CODE' => self::CODE_FOR_UPLOADED_FILES,
+				'=STORAGE_ID' => $storageId,
+				'=TYPE' => ObjectTable::TYPE_FOLDER,
+			])
+			->setLimit(1)
+		;
+		$result = $connection->query($query->getQuery() . ' FOR UPDATE');
+		$result->setReplacedAliases($query->getReplacedAliases());
+		if ($query->isFetchModificationRequired())
+		{
+			$result->addFetchDataModifier([$query, 'fetchDataModificationCallback']);
+		}
+		$row = $result->fetch();
+
+		return $row ? Folder::buildFromRow($row) : null;
 	}
 
 	protected static function createFolder(Storage $storage, $code)

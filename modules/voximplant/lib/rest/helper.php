@@ -678,6 +678,13 @@ class Helper
 			return $result;
 		}
 
+		if (is_numeric($fields['DURATION'] ?? null) && $fields['DURATION'] < 0)
+		{
+			$result->addError(new Error('DURATION must be non-negative', 'INVALID_ARGUMENT'));
+
+			return $result;
+		}
+
 		$call = Call::load($fields['CALL_ID']);
 
 		/*$call = CallTable::getRow(array(

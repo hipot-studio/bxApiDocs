@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\VisualEditor\Internal\Service\Editor;
 
-use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\VisualEditor\Public\Adapter\EditorCapabilities;
+use Bitrix\VisualEditor\Public\Adapter\EditorRefusal;
 
 final class ChangeSetValidator
 {
@@ -61,12 +61,21 @@ final class ChangeSetValidator
 		?callable $unchangedMarkup = null,
 		EditorCapabilities $capabilities = new EditorCapabilities(),
 		?callable $slideChanges = null,
+		?string $sourceHtml = null,
 	): Result
 	{
 		$envelope = $this->validateEnvelope($changeSet, $capabilities);
 		if (!$envelope->isSuccess())
 		{
 			return $envelope;
+		}
+
+		if (array_key_exists('linkEdit', $changeSet))
+		{
+			return $sourceHtml === null
+				? $this->invalid()
+				: (new LinkChanges($this->parser))->validate($sourceHtml, $changeSet)
+			;
 		}
 
 		$operations = [];
@@ -301,11 +310,9 @@ final class ChangeSetValidator
 	private function invalid(): Result
 	{
 		Loc::loadMessages(__DIR__ . '/ChangeSetApplier.php');
+		$message = (string)Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED');
 
-		return (new Result())->addError(new Error(
-			Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'),
-			'write-rejected',
-		));
+		return (new Result())->addError(new EditorRefusal($message, 'write-rejected', $message));
 	}
 
 }

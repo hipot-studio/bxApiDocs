@@ -8,6 +8,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Data\AddResult;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
@@ -16,6 +17,7 @@ use Bitrix\Main\UserUtils;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
 use Bitrix\StaffTrack\Internal\Model\OfficeEmployeeTable;
 use Bitrix\StaffTrack\Internal\Model\OfficeTable;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeNetworkMatcher;
 use Bitrix\StaffTrack\Internal\Service\Office\UnassignedEmployeesCache;
 
 /**
@@ -76,6 +78,54 @@ class OfficeEmployeeRepository
 			$pageQuery->setFilter($this->moveOntoUser($searchFilter));
 		}
 
+		return $this->readUserIdsPage($pageQuery, $afterUserId, $limit);
+	}
+
+	/**
+	 * The working staff of an office as a subquery for another module: one column of user identifiers,
+	 * without order and limit, so it can be embedded as IN (...).
+	 */
+	public function getWorkingUserIdsQuery(int $officeId): Query
+	{
+		$query = OfficeEmployeeTable::query()
+			->setSelect(['USER_ID'])
+			->where('OFFICE_ID', $officeId)
+		;
+
+		return $this->onlyWorkingEmployees($query);
+	}
+
+	/**
+	 * A keyset page of the working staff narrowed by a condition the caller builds over the page query
+	 * itself, so a correlated condition can name its alias. The page follows the rules of getUserIdsPage.
+	 *
+	 * @param \Closure(Query): ConditionTree $condition
+	 * @return array{userIds: int[], nextAfterUserId: int, hasMore: bool}
+	 */
+	public function getWorkingUserIdsPageWhere(
+		int $officeId,
+		\Closure $condition,
+		int $afterUserId,
+		int $limit,
+	): array
+	{
+		$pageQuery = OfficeEmployeeTable::query()
+			->setSelect(['USER_ID'])
+			->where('OFFICE_ID', $officeId)
+			->where('USER_ID', '>', $afterUserId)
+			->setOrder(['USER_ID' => 'ASC'])
+			->setLimit($limit + 1)
+		;
+		$pageQuery->where($condition($pageQuery));
+
+		return $this->readUserIdsPage($pageQuery, $afterUserId, $limit);
+	}
+
+	/**
+	 * @return array{userIds: int[], nextAfterUserId: int, hasMore: bool}
+	 */
+	private function readUserIdsPage(Query $pageQuery, int $afterUserId, int $limit): array
+	{
 		$rows = $this->onlyWorkingEmployees($pageQuery)->fetchAll();
 
 		$hasMore = count($rows) > $limit;
@@ -156,6 +206,38 @@ class OfficeEmployeeRepository
 	public function hasUnassignedUsers(): bool
 	{
 		return $this->buildUnassignedUsersQuery()->setLimit(1)->fetch() !== false;
+	}
+
+	public function countUnassignedUsers(): int
+	{
+		return (int)$this->buildUnassignedUsersQuery()->queryCountTotal();
+	}
+
+	public function getAnyOfficeUserIdsSql(): string
+	{
+		return OfficeEmployeeTable::query()->setSelect(['USER_ID'])->getQuery();
+	}
+
+	/**
+	 * @param int[] $officeIds
+	 */
+	public function getAssignedUserIdsSql(array $officeIds): ?string
+	{
+		$officeIds = array_values(array_unique(array_filter(
+			array_map('intval', $officeIds),
+			static fn (int $officeId): bool => $officeId > 0,
+		)));
+
+		if ($officeIds === [])
+		{
+			return null;
+		}
+
+		return OfficeEmployeeTable::query()
+			->setSelect(['USER_ID'])
+			->whereIn('OFFICE_ID', $officeIds)
+			->getQuery()
+		;
 	}
 
 	private function buildUnassignedUsersQuery(): Query
@@ -251,6 +333,31 @@ class OfficeEmployeeRepository
 		return $officeIds;
 	}
 
+	/**
+	 * @param int[] $userIds
+	 * @return array<int, int>
+	 */
+	public function getWorkingOfficeIdsByUserIds(array $userIds): array
+	{
+		if ($userIds === [])
+		{
+			return [];
+		}
+
+		$query = OfficeEmployeeTable::query()
+			->setSelect(['USER_ID', 'OFFICE_ID'])
+			->whereIn('USER_ID', $userIds)
+		;
+
+		$officeIds = [];
+		foreach ($this->onlyWorkingEmployees($query)->fetchAll() as $row)
+		{
+			$officeIds[(int)$row['USER_ID']] = (int)$row['OFFICE_ID'];
+		}
+
+		return $officeIds;
+	}
+
 	public function getWorkingOfficeIdByUserId(int $userId): ?int
 	{
 		$query = OfficeEmployeeTable::query()
@@ -277,7 +384,14 @@ class OfficeEmployeeRepository
 	 * working is not asked either: this read stands behind a point of their own being written, the same
 	 * as {@see self::getOfficeIdsByUserIds()}.
 	 *
-	 * @return array{id: int, latitude: float, longitude: float, geoRadius: int}|null
+	 * @return array{
+	 *     id: int,
+	 *     latitude: float,
+	 *     longitude: float,
+	 *     geoRadius: int,
+	 *     address: string,
+	 *     networks: list<string>,
+	 * }|null
 	 */
 	public function getOfficeZoneByUserId(int $userId): ?array
 	{
@@ -296,6 +410,8 @@ class OfficeEmployeeRepository
 				'LATITUDE' => 'OFFICE.LATITUDE',
 				'LONGITUDE' => 'OFFICE.LONGITUDE',
 				'GEO_RADIUS' => 'OFFICE.GEO_RADIUS',
+				'ADDRESS' => 'OFFICE.ADDRESS',
+				'NETWORKS' => 'OFFICE.NETWORKS',
 			])
 			->where('USER_ID', $userId)
 			->setLimit(1)
@@ -312,6 +428,8 @@ class OfficeEmployeeRepository
 			'latitude' => (float)$row['LATITUDE'],
 			'longitude' => (float)$row['LONGITUDE'],
 			'geoRadius' => (int)$row['GEO_RADIUS'],
+			'address' => (string)($row['ADDRESS'] ?? ''),
+			'networks' => (new OfficeNetworkMatcher())->normalizeNetworks($row['NETWORKS'] ?? null),
 		];
 	}
 
@@ -400,6 +518,7 @@ class OfficeEmployeeRepository
 	 * every pair, and only the outer set of people keeps the statement on the unique key of a person.
 	 *
 	 * @param array<int, int> $moves user id => the office their row is taken from; at most WRITE_CHUNK_SIZE
+	 * @return Result Data of a success: {deleted: int}
 	 * @throws ArgumentException when the chunk is larger than one statement carries
 	 */
 	public function deleteByPairs(array $moves): Result
@@ -498,6 +617,7 @@ class OfficeEmployeeRepository
 		try
 		{
 			OfficeEmployeeTable::deleteByFilter($filter);
+			$result->setData(['deleted' => OfficeEmployeeTable::getEntity()->getConnection()->getAffectedRowsCount()]);
 		}
 		catch (\Throwable $exception)
 		{
@@ -595,6 +715,7 @@ class OfficeEmployeeRepository
 	{
 		preg_match('/^(\W*)(.*)$/s', $key, $parts);
 
+		// @phpstan-ignore offsetAccess.notFound, offsetAccess.notFound (the pattern matches any string)
 		return [$parts[1], $parts[2]];
 	}
 

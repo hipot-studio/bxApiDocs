@@ -1,6 +1,8 @@
 <?
 namespace Bitrix\Mail\Integration\Main\UISelector;
 
+use Bitrix\Mail\Public\Service\AddressBook\ContactSearchService;
+use Bitrix\Mail\Public\Service\AddressBook\ContactVisibility;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Text\Emoji;
 
@@ -117,11 +119,12 @@ class MailContacts extends \Bitrix\Main\UI\Selector\EntityBase
 
 		if (!empty($mailContactsIdList))
 		{
-			$filter['ID'] = $mailContactsIdList;
+			$filter[] = self::buildIdListFilter($mailContactsIdList, $selectedMailContactsIdList);
 			$limit = false;
 		}
 		else
 		{
+			$filter = array_merge($filter, ContactVisibility::listFilter());
 			$order = [
 				'ID' => 'DESC'
 			];
@@ -168,6 +171,34 @@ class MailContacts extends \Bitrix\Main\UI\Selector\EntityBase
 		return $result;
 	}
 
+	/**
+	 * The selected contacts are restored as they are, while a hidden contact stays out of the last ones:
+	 * choosing it without sending is not a touch.
+	 */
+	private static function buildIdListFilter(array $idList, array $selectedIdList): array
+	{
+		$visibilityFilter = ContactVisibility::listFilter();
+		if (empty($visibilityFilter))
+		{
+			return ['ID' => $idList];
+		}
+
+		$selectedIdList = array_values(array_intersect($idList, $selectedIdList));
+		$lastIdList = array_values(array_diff($idList, $selectedIdList));
+
+		$idFilter = ['LOGIC' => 'OR'];
+		if (!empty($selectedIdList))
+		{
+			$idFilter[] = ['ID' => $selectedIdList];
+		}
+		if (!empty($lastIdList))
+		{
+			$idFilter[] = array_merge(['ID' => $lastIdList], $visibilityFilter);
+		}
+
+		return $idFilter;
+	}
+
 	public function getTabList($params = [])
 	{
 		$result = [];
@@ -209,36 +240,7 @@ class MailContacts extends \Bitrix\Main\UI\Selector\EntityBase
 			{
 				$searchWords = preg_split('/\s+/', trim($search), ($wordsLimit = 10) + 1);
 				$searchWords = array_splice($searchWords, 0, $wordsLimit);
-				$sortExpr = '0';
-				$sqlHelper = \Bitrix\Main\Application::getConnection()->getSqlHelper();
-				foreach ($searchWords as $word)
-				{
-					$word = str_replace('%', '%%', $word);
-					$word = $sqlHelper->forSql($word);
-					$sortExpr .= sprintf(
-						'+(CASE WHEN %s THEN 2 WHEN %s THEN 1 ELSE 0 END)',
-						"(%1\$s LIKE '%%" . $word . "%%')",
-						"(%2\$s LIKE '%%" . $word . "%%')"
-					);
-				}
-				$sortWeight = new \Bitrix\Main\Entity\ExpressionField('SORT_WEIGHT', $sortExpr, ['NAME', 'EMAIL']);
-				$queryFilter = [
-					[
-						'LOGIC' => 'OR',
-						'%NAME' => $searchWords,
-						'%EMAIL' => $searchWords,
-					],
-				];
-				$queryFilter[] = ['=USER_ID' => $currentUser->getId()];
-				$mailContacts = \Bitrix\Mail\Internals\MailContactTable::getList([
-					'order' => [
-						'SORT_WEIGHT' => 'DESC',
-						'NAME' => 'ASC',
-					],
-					'filter' => $queryFilter,
-					'select' => ['ID', 'NAME', 'EMAIL', 'ICON', $sortWeight],
-					'limit' => 10,
-				])->fetchAll();
+				$mailContacts = (new ContactSearchService())->search((int)$currentUser->getId(), $searchWords, 10);
 
 				foreach ($mailContacts as $mailContact)
 				{

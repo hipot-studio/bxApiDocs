@@ -12,6 +12,7 @@ final class OpenAppLayoutDto
 		public readonly string $errorCode,
 		public readonly ?string $iconUrl,
 		public readonly ?string $color,
+		public readonly ?string $viewUrl = null,
 	) {}
 
 	public function toArray(): array
@@ -22,6 +23,7 @@ final class OpenAppLayoutDto
 			'errorCode' => $this->errorCode,
 			'iconUrl' => $this->iconUrl,
 			'color' => $this->color,
+			'viewUrl' => $this->viewUrl,
 		];
 	}
 }

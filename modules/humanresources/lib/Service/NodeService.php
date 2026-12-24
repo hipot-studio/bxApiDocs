@@ -153,6 +153,11 @@ class NodeService implements Contract\Service\NodeService
 
 		$node = $this->structureWalkerService->moveNode($direction, $node, $targetNode);
 
+		// the walker moves the paths only, the update recalculates what depends on the parent
+		if ($targetNode)
+		{
+			$node->parentId = $targetNode->id;
+		}
 		$node->sort = $lastSiblingSort + NodeOrderCommand::ORDER_STEP;
 
 		return $this->nodeRepository->update($node);
@@ -229,6 +234,9 @@ class NodeService implements Contract\Service\NodeService
 			}
 
 			$this->moveNode($nodeEntity, $targetNode);
+
+			// the move has saved the global activity under the new parent: do not write back the former one
+			$node->globalActive = $nodeEntity->globalActive;
 		}
 
 		if ($node->sort !== $nodeEntity->sort)

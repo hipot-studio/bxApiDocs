@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Timeman\Integration\Humanresources;
 
 use Bitrix\HumanResources\Config\Feature;
+use Bitrix\HumanResources\Builder\Structure\Filter\Column\EntityIdFilter;
 use Bitrix\HumanResources\Builder\Structure\Filter\Column\IdFilter;
 use Bitrix\HumanResources\Builder\Structure\Filter\Column\Node\NodeTypeFilter;
 use Bitrix\HumanResources\Builder\Structure\Filter\NodeFilter;
@@ -41,24 +42,33 @@ final class SubordinateAccessUsersResolver
 	/**
 	 * Returns user IDs that current user can access as head/deputy: team subtree + department subtree (merged).
 	 * Used for READ/WRITE access and full-report subordinate read-side.
+	 *
+	 * @param list<int>|null $candidateIds limit the lookup when the full scope is not cached
+	 * @return list<int>
 	 */
-	public function getSubordinateAccessUsers(int $userId): array
+	public function getSubordinateAccessUsers(int $userId, ?array $candidateIds = null): array
 	{
-		if ($userId <= 0)
+		if ($userId <= 0 || $candidateIds === [])
 		{
 			return [];
 		}
 
 		if (isset(self::$cache[$userId]))
 		{
-			return self::$cache[$userId];
+			return $candidateIds === null
+				? self::$cache[$userId]
+				: array_values(array_intersect(self::$cache[$userId], $candidateIds))
+			;
 		}
 
-		self::$cache[$userId] = [];
+		if ($candidateIds === null)
+		{
+			self::$cache[$userId] = [];
+		}
 
 		if (!Loader::includeModule('humanresources'))
 		{
-			return self::$cache[$userId];
+			return [];
 		}
 
 		try
@@ -70,6 +80,7 @@ final class SubordinateAccessUsersResolver
 				[NodeEntityType::TEAM],
 				false,
 				true,
+				$candidateIds,
 			);
 			$departmentUsers = $this->getAccessUsersForHeadNodes(
 				$userId,
@@ -78,19 +89,25 @@ final class SubordinateAccessUsersResolver
 				[NodeEntityType::DEPARTMENT, NodeEntityType::TEAM],
 				true,
 				false,
+				$candidateIds,
 			);
 
 			$merged = array_merge($teamUsers, $departmentUsers);
 			$excludedManagerIds = array_map('intval', \CTimeMan::GetUserManagers($userId));
 
-			self::$cache[$userId] = $this->logic->filterMemberIds($merged, $userId, $excludedManagerIds);
+			$subordinates = $this->logic->filterMemberIds($merged, $userId, $excludedManagerIds);
 		}
 		catch (\Throwable)
 		{
-			self::$cache[$userId] = [];
+			$subordinates = [];
 		}
 
-		return self::$cache[$userId];
+		if ($candidateIds === null)
+		{
+			self::$cache[$userId] = $subordinates;
+		}
+
+		return $subordinates;
 	}
 
 	/**
@@ -154,6 +171,7 @@ final class SubordinateAccessUsersResolver
 	 * @param array<StructureRole> $headRoles
 	 * @param array<NodeEntityType> $childNodeTypes types to include in subtree (fromNodeTypes)
 	 * @param bool $includeRootNodes if true, head node IDs are included in node list (for department)
+	 * @param list<int>|null $candidateIds
 	 * @param bool $filterByReportsAuthority if true, filter nodes by team/department ReportsAuthority before collecting members
 	 * @return list<int>
 	 */
@@ -164,6 +182,7 @@ final class SubordinateAccessUsersResolver
 		array $childNodeTypes,
 		bool $includeRootNodes,
 		bool $filterByReportsAuthority,
+		?array $candidateIds,
 	): array
 	{
 		[$rootNodeIds, $deputyRootNodeIds] = $this->getRootNodeIdsWithAccessToReports($userId, $nodeType, $headRoles);
@@ -201,6 +220,7 @@ final class SubordinateAccessUsersResolver
 		$membersIds = (new NodeMemberDataBuilder())
 			->addFilter(
 				new NodeMemberFilter(
+					entityIdFilter: $candidateIds === null ? null : EntityIdFilter::fromEntityIds($candidateIds),
 					entityType: MemberEntityType::USER,
 					nodeFilter: new NodeFilter(
 						idFilter: IdFilter::fromIds($nodeIds),

@@ -7,12 +7,19 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Main\Context;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\StaffTrack\Infrastructure\Component\OfficesTariffStub;
 use Bitrix\StaffTrack\Public\Provider\CheckInFocusProvider;
 use Bitrix\StaffTrack\Public\Provider\CheckInSectionUrlProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficesMapProvider;
 use Bitrix\StaffTrack\Public\Services\EmployeeRouteAccessService;
+use Bitrix\UI\Buttons\CreateButton;
+use Bitrix\UI\Buttons\Icon;
+use Bitrix\UI\Buttons\JsCode;
+use Bitrix\UI\Toolbar\ButtonLocation;
+use Bitrix\UI\Toolbar\Facade\Toolbar;
 
 Loc::loadMessages(__FILE__);
 
@@ -29,6 +36,8 @@ class StaffTrackCheckInComponent extends \CBitrixComponent
 		self::PAGE_EMPLOYEE => 'USER_ID',
 	];
 	private const BLOCK_ID_MAX_LENGTH = 255;
+	private const CREATE_BUTTON_ID = 'stafftrack-check-in-create-button';
+	private const SEARCH_CONTAINER_ID = 'stafftrack-check-in-search';
 
 	public function onPrepareComponentParams($arParams): array
 	{
@@ -77,6 +86,21 @@ class StaffTrackCheckInComponent extends \CBitrixComponent
 
 	protected function prepareResult(string $page, int $entityId): array
 	{
+		if ($this->getAvailabilityProvider()->isTariffLocked())
+		{
+			return [
+				'PAGE' => $page,
+				'PAGE_TITLE' => Loc::getMessage('STAFFTRACK_CHECK_IN_PAGE_TITLE'),
+				'IS_TARIFF_LOCKED' => true,
+				'IS_MAP_AVAILABLE' => false,
+				'MAP_PARAMS' => [
+					'route' => null,
+					'focusOfficeId' => null,
+				],
+				'LOCKED_HEADER' => $this->prepareLockedHeader(),
+			];
+		}
+
 		$mapProvider = $this->getMapProvider();
 		$isMapAvailable = $mapProvider->isMapAvailable();
 		$isPointPage = $page === self::PAGE_POINT;
@@ -99,9 +123,36 @@ class StaffTrackCheckInComponent extends \CBitrixComponent
 		return [
 			'PAGE' => $page,
 			'PAGE_TITLE' => Loc::getMessage('STAFFTRACK_CHECK_IN_PAGE_TITLE'),
+			'IS_TARIFF_LOCKED' => false,
 			'IS_MAP_AVAILABLE' => $isMapAvailable,
 			'MAP_PARAMS' => $mapParams,
 		];
+	}
+
+	/**
+	 * @return array{searchContainerId?: string}
+	 */
+	private function prepareLockedHeader(): array
+	{
+		if ($this->getCurrentUserId() <= 0 || !Loader::includeModule('ui'))
+		{
+			return [];
+		}
+
+		Toolbar::addButton(
+			new CreateButton([
+				'id' => self::CREATE_BUTTON_ID,
+				'text' => Loc::getMessage('STAFFTRACK_CHECK_IN_CREATE_BUTTON'),
+				'icon' => Icon::LOCK,
+				'dataset' => [
+					'testid' => self::CREATE_BUTTON_ID,
+				],
+				'click' => new JsCode(OfficesTariffStub::OFFER_JS),
+			]),
+			ButtonLocation::AFTER_TITLE,
+		);
+
+		return ['searchContainerId' => self::SEARCH_CONTAINER_ID];
 	}
 
 	protected function redirect(string $url): void

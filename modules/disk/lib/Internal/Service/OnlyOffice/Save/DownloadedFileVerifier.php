@@ -13,6 +13,8 @@ use Bitrix\Main\Result;
  * A document cut short by a broken connection still looks like a file: the checks go from the cheapest
  * evidence to the strongest one the format allows, and the first failure stops them. The contents are
  * never unpacked and never checksummed - the point is the integrity of the transfer, not of the document.
+ * A document protected with a password in the editor is an encrypted package instead of a zip archive,
+ * and its container is checked by EncryptedPackageVerifier.
  */
 final class DownloadedFileVerifier
 {
@@ -32,6 +34,19 @@ final class DownloadedFileVerifier
 		'odt',
 		'ods',
 		'odp',
+	];
+
+	private const OOXML_EXTENSIONS = [
+		'docx',
+		'docm',
+		'dotx',
+		'xlsx',
+		'xlsm',
+		'xltx',
+		'pptx',
+		'pptm',
+		'potx',
+		'ppsx',
 	];
 
 	/**
@@ -66,6 +81,20 @@ final class DownloadedFileVerifier
 			return $this->succeed(skippedContainerCheck: false);
 		}
 
+		if (
+			$this->isOfficeOpenXml($callbackFileType, $objectExtension)
+			&& EncryptedPackageVerifier::isCompoundFile($filePath)
+		)
+		{
+			$defect = (new EncryptedPackageVerifier())->findDefect($filePath, $actualSize);
+			if ($defect !== null)
+			{
+				return $this->fail("Downloaded document is a broken encrypted package: {$defect}.");
+			}
+
+			return $this->succeed(skippedContainerCheck: false);
+		}
+
 		if (!extension_loaded('zip'))
 		{
 			return $this->succeed(skippedContainerCheck: true);
@@ -85,13 +114,27 @@ final class DownloadedFileVerifier
 
 	private function isContainerFormat(?string $callbackFileType, ?string $objectExtension): bool
 	{
+		return in_array($this->resolveExtension($callbackFileType, $objectExtension), self::CONTAINER_EXTENSIONS, true);
+	}
+
+	/**
+	 * An Office Open XML document protected with a password is a compound file instead of a zip archive.
+	 * An OpenDocument one stays a zip archive and encrypts its parts inside it.
+	 */
+	private function isOfficeOpenXml(?string $callbackFileType, ?string $objectExtension): bool
+	{
+		return in_array($this->resolveExtension($callbackFileType, $objectExtension), self::OOXML_EXTENSIONS, true);
+	}
+
+	private function resolveExtension(?string $callbackFileType, ?string $objectExtension): string
+	{
 		$extension = trim((string)$callbackFileType);
 		if ($extension === '')
 		{
 			$extension = trim((string)$objectExtension);
 		}
 
-		return in_array(strtolower($extension), self::CONTAINER_EXTENSIONS, true);
+		return strtolower($extension);
 	}
 
 	private function succeed(bool $skippedContainerCheck): Result

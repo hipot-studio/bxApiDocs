@@ -4,12 +4,14 @@ namespace Bitrix\StaffTrack\Internal\Model;
 
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
+use Bitrix\Main\ORM\Fields\BooleanField;
 use Bitrix\Main\ORM\Fields\CryptoField;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\JsonField;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 
 /**
  * Class CheckInTable
@@ -44,7 +46,7 @@ class CheckInTable extends DataManager
 		return CheckInCollection::class;
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))
@@ -83,6 +85,17 @@ class CheckInTable extends DataManager
 			(new JsonField('FILE_IDS'))
 				->configureNullable()
 				->configureDefaultValue('')
+			,
+			(new IntegerField('SOURCE'))
+				->configureDefaultValue(CheckInSource::MOBILE->value)
+			,
+			(new BooleanField('DIVERGENT'))
+				->configureValues(0, 1)
+				->configureDefaultValue(0)
+			,
+			(new CryptoField('OFFICE_ID', ['crypto_enabled' => CryptoField::cryptoAvailable()]))
+				->configureNullable()
+				->addFetchDataModifier(static fn ($value): ?int => $value === null || $value === '' ? null : (int)$value)
 			,
 		];
 	}

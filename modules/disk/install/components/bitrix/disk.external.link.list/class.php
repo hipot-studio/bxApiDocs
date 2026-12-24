@@ -1,10 +1,13 @@
 <?php
 
+use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\ExternalLink;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkAccessService;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Disk\Security\DiskSecurityContext;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Grid;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\Collection;
@@ -21,6 +24,8 @@ class CDiskExternalLinkListComponent extends DiskComponent
 	/** @var  array */
 	protected $breadcrumbs;
 
+	private const DELETE_BATCH_SIZE = 100;
+
 	private function processGridActions($gridId)
 	{
 		$buttonName = 'action_button_' . $gridId;
@@ -29,36 +34,77 @@ class CDiskExternalLinkListComponent extends DiskComponent
 			return;
 		}
 
-		$buttonValue = $this->getActionButtonValue($buttonName);
-		foreach ($this->request->getPost('rows') as $rowId)
+		if ($this->getActionButtonValue($buttonName) !== 'delete')
 		{
-			if ($buttonValue === 'delete')
-			{
-				$this->deleteExternalLink($rowId);
-			}
+			return;
+		}
+
+		$rowIds = array_unique(array_filter(array_map('intval', (array)$this->request->getPost('rows'))));
+		foreach (array_chunk($rowIds, self::DELETE_BATCH_SIZE) as $chunk)
+		{
+			$this->deleteExternalLinks($chunk);
 		}
 	}
 
-	protected function deleteExternalLink($id)
+	/**
+	 * Deletes the links by one portion: the links and the options of their files are loaded at once,
+	 * so the check of the right does not query the database for every row.
+	 *
+	 * @param int[] $ids
+	 * @return int The number of deleted links.
+	 */
+	protected function deleteExternalLinks(array $ids): int
 	{
-		/** @var ExternalLink $externalLink */
-		$externalLink = ExternalLink::loadById($id, ['OBJECT.STORAGE']);
-		if (!$externalLink)
+		if (empty($ids))
+		{
+			return 0;
+		}
+
+		/** @var ExternalLink[] $externalLinks */
+		$externalLinks = ExternalLink::getModelList([
+			'filter' => ['@ID' => $ids],
+			'with' => ['OBJECT.STORAGE'],
+		]);
+
+		$files = [];
+		foreach ($externalLinks as $externalLink)
+		{
+			$file = $externalLink->getFile();
+			if ($file)
+			{
+				$files[] = $file;
+			}
+		}
+		BaseObject::preloadObjectOptions($files);
+
+		$deleted = 0;
+		foreach ($externalLinks as $externalLink)
+		{
+			if ($this->deleteExternalLink($externalLink))
+			{
+				$deleted++;
+			}
+		}
+
+		return $deleted;
+	}
+
+	protected function deleteExternalLink(ExternalLink $externalLink): bool
+	{
+		$file = $externalLink->getFile();
+		if (!$file)
 		{
 			return false;
 		}
 
-		//todo perf we can use getModelList and filter by SimpleRights with ID in (...). Also at once we make so quickly
-		if (
-			!$externalLink->getFile()->canRead(
-				$externalLink->getFile()->getStorage()->getCurrentUserSecurityContext(),
-			)
-		)
+		// the same right as the single disabling in ajax.php: reading alone does not let manage the link
+		$externalLinkAccessService = ServiceLocator::getInstance()->get(ExternalLinkAccessService::class);
+		if (!$externalLinkAccessService->canManageExternalLink($file))
 		{
 			return false;
 		}
 
-		return $externalLink->delete();
+		return (bool)$externalLink->delete();
 	}
 
 	protected function existActionButton($buttonName)

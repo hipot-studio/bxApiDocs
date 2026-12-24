@@ -15,7 +15,7 @@ class SetSortTypeAction extends Action
 {
 	use PublicErrorsTrait;
 
-	public function run(string $type, int $entityTypeId, ?int $categoryId = 0)
+	public function run(string $type, int $entityTypeId, ?int $categoryId = 0): ?array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -34,22 +34,24 @@ class SetSortTypeAction extends Action
 			$errors = $this->markErrorsAsPublic($result->getErrors());
 			$this->addErrors($errors);
 		}
+
+		return null;
 	}
 
 	private function setSortType(string $type, int $entityTypeId, int $categoryId): Result
 	{
 		$factory = Container::getInstance()->getFactory($entityTypeId);
-		if (!$factory->isLastActivityEnabled())
+		$instance = $factory?->isLastActivityEnabled() ? Entity::getInstance($factory->getEntityName()) : null;
+		if (!$instance)
 		{
+			$entityName = $factory?->getEntityName() ?? \CCrmOwnerType::ResolveName($entityTypeId);
 			$result = new Result();
 			$result->addError(
-				new Error('Sort in ' . $factory->getEntityName() . ' not supported')
+				new Error('Sort in ' . $entityName . ' not supported')
 			);
 
 			return $result;
 		}
-
-		$instance = Entity::getInstance($factory->getEntityName());
 
 		return $instance
 			->setCategoryId($categoryId)

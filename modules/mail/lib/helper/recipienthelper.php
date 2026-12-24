@@ -6,6 +6,7 @@ namespace Bitrix\Mail\Helper;
 
 use Bitrix\HumanResources\Public\Service\NodeMemberService;
 use Bitrix\Mail\Internals\MailContactTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactVisibility;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter;
@@ -62,13 +63,10 @@ class RecipientHelper
 			'=USER_ID' => $userId,
 		];
 
-		if ($query !== '')
+		$visibilityFilter = ContactVisibility::searchFilter($query);
+		if (!empty($visibilityFilter))
 		{
-			$filter[] = [
-				'LOGIC' => 'OR',
-				'%NAME' => $query,
-				'%EMAIL' => $query,
-			];
+			$filter[] = $visibilityFilter;
 		}
 
 		$contacts = MailContactTable::getList([

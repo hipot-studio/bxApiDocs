@@ -12,6 +12,7 @@ use Bitrix\Rest\V3\Exception\InvalidFilterException;
 use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
 use Bitrix\Rest\V3\Structure\Filtering\Condition;
 use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
+use Bitrix\Rest\V3\Structure\Filtering\Logic;
 use Bitrix\Rest\V3\Structure\Filtering\Operator;
 use Bitrix\Rest\V3\Structure\Ordering\OrderStructure;
 use Bitrix\Rest\V3\Structure\SelectStructure;
@@ -19,6 +20,7 @@ use Bitrix\Timeman\V2\Infrastructure\Rest\Request\Record\ListRequest;
 use Bitrix\Timeman\V2\Public\Provider\Params\ListParams;
 use Bitrix\Timeman\V2\Public\Provider\Params\Record\FieldsEnum;
 use Bitrix\Timeman\V2\Public\Provider\Params\Record\Filter;
+use Bitrix\Timeman\V2\Public\Provider\Params\Record\FilterGroup;
 use Bitrix\Timeman\V2\Public\Provider\Params\Record\Select;
 use Bitrix\Timeman\V2\Public\Provider\Params\Record\Sort;
 
@@ -30,9 +32,7 @@ final class RecordListRequestMapper
 	 */
 	public static function extractUserId(ListRequest $request): int
 	{
-		[$userId, $dateFrom, $dateTo] = self::resolveFilter($request->filter);
-
-		return $userId;
+		return self::resolveUserId($request->filter);
 	}
 
 	/**
@@ -42,7 +42,7 @@ final class RecordListRequestMapper
 	 */
 	public static function mapToListParams(ListRequest $request): ListParams
 	{
-		[$userId, $dateFrom, $dateTo] = self::resolveFilter($request->filter);
+		$userId = self::extractUserId($request);
 
 		$pager = $request->pagination !== null
 			? new Pager($request->pagination->getLimit(), $request->pagination->getOffset())
@@ -52,8 +52,7 @@ final class RecordListRequestMapper
 			pager: $pager,
 			filter: new Filter(
 				userId: $userId,
-				dateFrom: $dateFrom,
-				dateTo: $dateTo,
+				filterGroup: self::mapFilterGroup($request->filter),
 			),
 			sort: self::mapOrder($request->order),
 			select: self::mapSelect($request->select),
@@ -114,79 +113,27 @@ final class RecordListRequestMapper
 	}
 
 	/**
-	 * @return array{0: int, 1: ?int, 2: ?int}
 	 * @throws InvalidFilterException
 	 * @throws RequiredFieldInRequestException
 	 */
-	private static function resolveFilter(?FilterStructure $filter): array
+	private static function resolveUserId(?FilterStructure $filter): int
 	{
 		$userId = null;
-		$dateFrom = null;
-		$dateTo = null;
 
 		foreach (self::getFlatConditions($filter) as $condition)
 		{
-			$field = (string)$condition->getLeftOperand();
-			$value = $condition->getRightOperand();
-
-			if ($field === 'userId' && $condition->getOperator() === Operator::Equal)
-			{
-				$currentUserId = (int)$value;
-				if ($userId !== null && $userId !== $currentUserId)
-				{
-					throw new InvalidFilterException('Multiple different values for filter.userId are not allowed.');
-				}
-
-				$userId = $currentUserId;
-
-				continue;
-			}
-
-			if ($field !== 'startTime')
+			if ($condition->getLeftOperand() !== 'userId' || $condition->getOperator() !== Operator::Equal)
 			{
 				continue;
 			}
 
-			if ($condition->getOperator() === Operator::Between && is_array($value))
+			$currentUserId = (int)$condition->getRightOperand();
+			if ($userId !== null && $userId !== $currentUserId)
 			{
-				$dateFrom = self::convertDateTimeToTimestamp($value[0] ?? null);
-				$dateTo = self::convertDateTimeToTimestamp($value[1] ?? null);
-
-				continue;
+				throw new InvalidFilterException('Multiple different values for filter.userId are not allowed.');
 			}
 
-			$timestamp = self::convertDateTimeToTimestamp($value);
-			if ($timestamp === null)
-			{
-				continue;
-			}
-
-			switch ($condition->getOperator())
-			{
-				case Operator::Equal:
-					$dateFrom = $timestamp;
-					$dateTo = $timestamp;
-					break;
-
-				case Operator::Greater:
-					$dateFrom = $timestamp + 1;
-					break;
-
-				case Operator::GreaterOrEqual:
-					$dateFrom = $timestamp;
-					break;
-
-				case Operator::Less:
-					$dateTo = $timestamp - 1;
-					break;
-
-				case Operator::LessOrEqual:
-					$dateTo = $timestamp;
-					break;
-
-				default:
-					break;
-			}
+			$userId = $currentUserId;
 		}
 
 		if (!$userId)
@@ -194,7 +141,94 @@ final class RecordListRequestMapper
 			throw new RequiredFieldInRequestException('filter.userId');
 		}
 
-		return [$userId, $dateFrom, $dateTo];
+		return $userId;
+	}
+
+	private static function mapFilterGroup(?FilterStructure $filter): ?FilterGroup
+	{
+		if ($filter === null)
+		{
+			return null;
+		}
+
+		$conditions = [];
+		foreach ($filter->getConditions() as $condition)
+		{
+			if ($condition instanceof FilterStructure)
+			{
+				$group = self::mapFilterGroup($condition);
+				if ($group !== null)
+				{
+					$conditions[] = $group;
+				}
+
+				continue;
+			}
+
+			$field = $condition->getLeftOperand();
+			$operator = $condition->getOperator();
+			$value = $condition->getRightOperand();
+			if ($field === 'userId' && $operator === Operator::Equal)
+			{
+				$conditions[] = [FieldsEnum::UserId, (int)$value, (int)$value];
+			}
+			elseif ($field === 'startTime')
+			{
+				if ($operator === Operator::NotEqual && $value instanceof DateTime)
+				{
+					$timestamp = $value->getTimestamp();
+					$conditions[] = new FilterGroup(
+						[[FieldsEnum::RecordedStartTimestamp, $timestamp, $timestamp]],
+						matchAny: false,
+						negative: true,
+					);
+
+					continue;
+				}
+
+				[$from, $to] = self::mapStartTimeBounds($operator, $value);
+				if ($from !== null || $to !== null)
+				{
+					$conditions[] = [FieldsEnum::RecordedStartTimestamp, $from, $to];
+				}
+			}
+		}
+
+		return $conditions === [] ? null : new FilterGroup(
+			$conditions,
+			$filter->logic() === Logic::Or,
+			$filter->isNegative(),
+		);
+	}
+
+	/**
+	 * @return array{?int, ?int}
+	 */
+	private static function mapStartTimeBounds(Operator $operator, mixed $value): array
+	{
+		if ($operator === Operator::Between && is_array($value))
+		{
+			return [
+				self::convertDateTimeToTimestamp($value[0] ?? null),
+				self::convertDateTimeToTimestamp($value[1] ?? null),
+			];
+		}
+
+		$timestamp = self::convertDateTimeToTimestamp($value);
+		if ($timestamp === null)
+		{
+			return [null, null];
+		}
+
+		return match ($operator)
+		{
+			Operator::Equal => [$timestamp, $timestamp],
+			Operator::Greater => [$timestamp + 1, null],
+			Operator::GreaterOrEqual => [$timestamp, null],
+			Operator::Less => [null, $timestamp - 1],
+			Operator::LessOrEqual => [null, $timestamp],
+			default => [null, null],
+		};
 	}
 
 	/**

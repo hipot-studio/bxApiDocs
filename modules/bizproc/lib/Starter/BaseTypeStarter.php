@@ -5,6 +5,7 @@ namespace Bitrix\Bizproc\Starter;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
 use Bitrix\Bizproc\Internal\Service\LastValues\CaptureService;
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\Starter\Dto\ParentWorkflowDto;
 use Bitrix\Bizproc\Starter\Dto\StarterConfigDto;
@@ -32,6 +33,9 @@ abstract class BaseTypeStarter
 	protected int $userId = 0;
 	protected ?int $delay = null;
 	protected bool $isTriggerApplied = false;
+	protected array $systemParameters = [];
+	// set while the values of a manual trigger event, which come from the user, are validated
+	protected bool $validatesUserEvent = false;
 
 	protected array $startedWorkflows = [];
 	protected array $startedTemplateWorkflows = [];
@@ -102,6 +106,21 @@ abstract class BaseTypeStarter
 	public function setDelay(?int $delay = null): self
 	{
 		$this->delay = $delay;
+
+		return $this;
+	}
+
+	/**
+	 * Server-side values of the system start parameters. Unlike the values of setParameters()
+	 * they are never shielded, so only trusted server code may pass them.
+	 */
+	public function setSystemParameters(array $values): self
+	{
+		$this->systemParameters = array_filter(
+			$values,
+			static fn($name): bool => SystemParameters::isSystem($name),
+			ARRAY_FILTER_USE_KEY,
+		);
 
 		return $this;
 	}
@@ -206,7 +225,12 @@ abstract class BaseTypeStarter
 			return [];
 		}
 
-		$result = $this->parameters->getValidatedValues($templateId, $templateParameters, $complexDocumentType);
+		$result = $this->parameters->getValidatedValues(
+			$templateId,
+			$templateParameters,
+			$complexDocumentType,
+			excludeSystemParameters: $this->validatesUserEvent || $this->isUserInputScenario(),
+		);
 		if ($result->isSuccess())
 		{
 			return $result->getData()['values'];
@@ -215,6 +239,28 @@ abstract class BaseTypeStarter
 		$this->errorCollection->add($result->getErrors());
 
 		return null;
+	}
+
+	protected function isUserInputScenario(): bool
+	{
+		return in_array($this->config->scenario, [Scenario::onManual, Scenario::onRest], true);
+	}
+
+	/**
+	 * User values lose the system keys, then the trusted server values and the scenario values take over.
+	 */
+	protected function composeStartParameters(
+		array $values,
+		array $templateParameters,
+		array $startParameters,
+		bool $isUserInput,
+	): array
+	{
+		return array_merge(
+			$isUserInput ? SystemParameters::shield($values, $templateParameters) : $values,
+			$this->systemParameters,
+			$startParameters,
+		);
 	}
 
 	protected function runMultiWorkflows(array $startParameters = []): bool
@@ -255,7 +301,12 @@ abstract class BaseTypeStarter
 			return null;
 		}
 
-		$parameters = array_merge($parameters, $startParameters);
+		$parameters = $this->composeStartParameters(
+			$parameters,
+			$templateParameters,
+			$startParameters,
+			$this->isUserInputScenario(),
+		);
 
 		return $this->startWorkflow($templateId, $this->document->complexId, $parameters);
 	}

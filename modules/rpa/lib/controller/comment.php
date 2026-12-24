@@ -81,10 +81,7 @@ class Comment extends Base
 		}
 
 		$userPermissions = Driver::getInstance()->getUserPermissions();
-		if (
-			!$userPermissions->canAddComment($item)
-			|| (!empty($fields['files']) && !$userPermissions->canModifyItem($item))
-		)
+		if (!$userPermissions->canAddComment($item))
 		{
 			$this->addError(new Error(Loc::getMessage('RPA_ADD_COMMENT_ACCESS_DENIED')));
 			return null;
@@ -162,31 +159,6 @@ class Comment extends Base
 			return null;
 		}
 
-		$files = null;
-		if (
-			!empty($fields['files'])
-			&& (!$timeline->getItem() || !$userPermissions->canModifyItem($timeline->getItem()))
-		)
-		{
-			$currentFiles = static::getUiComment()->getFileUserFields($id)[static::USER_FIELD_FILES]['VALUE'] ?? [];
-			$currentFiles = array_map('strval', (array)$currentFiles);
-			$files = is_array($fields['files']) ? $fields['files'] : [$fields['files']];
-			foreach ($files as $file)
-			{
-				if (
-					!is_array($fields['files'])
-					|| (!is_int($file) && !is_string($file))
-					|| preg_match('/^[0-9]+$/D', (string)$file) !== 1
-					|| !in_array((string)$file, $currentFiles, true)
-				)
-				{
-					$this->addError(new Error(Loc::getMessage('RPA_MODIFY_COMMENT_ACCESS_DENIED')));
-
-					return null;
-				}
-			}
-		}
-
 		$emptyFields = $this->getEmptyRequiredParameterNames($fields, ['description']);
 		if(!empty($emptyFields))
 		{
@@ -198,7 +170,7 @@ class Comment extends Base
 		$previouslyMentionedUserIds = static::getCommentParser()->getMentionedUserIds($timeline->getDescription());
 
 		$timeline->setDescription($fields['description']);
-		$files = $files ?? $this->processFiles($fields);
+		$files = $this->processFiles($fields, $id);
 		$result = $timeline->save();
 		if($result->isSuccess())
 		{
@@ -214,7 +186,7 @@ class Comment extends Base
 		return null;
 	}
 
-	protected function processFiles(array $fields): array
+	protected function processFiles(array $fields, int $commentId = 0): array
 	{
 		$files = is_array($fields['files'] ?? null) ? $fields['files'] : [];
 		$uiComment = static::getUiComment();
@@ -222,6 +194,12 @@ class Comment extends Base
 		if (!$userField)
 		{
 			return [];
+		}
+		$attachedIds = [];
+		if ($commentId > 0 && $files)
+		{
+			$attachedIds = (array)($uiComment->getFileUserFields($commentId)[static::USER_FIELD_FILES]['VALUE'] ?? []);
+			$attachedIds = array_map('strval', $attachedIds);
 		}
 		$userId = Driver::getInstance()->getUserId();
 		$storage = \Bitrix\Disk\Driver::getInstance()->addUserStorage($userId);
@@ -232,7 +210,16 @@ class Comment extends Base
 		$securityContext = $storage->getSecurityContext($userId);
 		foreach ($files as &$file)
 		{
-			if ($this->getScope() === self::SCOPE_REST)
+			// Values already attached to the comment are attached object ids, not Disk object ids.
+			if (
+				(is_int($file) || is_string($file))
+				&& preg_match('/^[0-9]+$/D', (string)$file) === 1
+				&& in_array((string)$file, $attachedIds, true)
+			)
+			{
+				$file = (int)$file;
+			}
+			elseif ($this->getScope() === self::SCOPE_REST)
 			{
 				if (
 					isset($file['id'])
@@ -240,7 +227,8 @@ class Comment extends Base
 					&& $securityContext->canRead((int)$file['id'])
 				)
 				{
-					$file = (int)$file['id'];
+					// A plain number is an attached object id for the Disk user field: mark it as a Disk object.
+					$file = 'n' . (int)$file['id'];
 				}
 				else
 				{
@@ -251,9 +239,13 @@ class Comment extends Base
 					}
 				}
 			}
+			elseif (!is_int($file) && !is_string($file))
+			{
+				$file = null;
+			}
 			else
 			{
-				$fileId = $file;
+				$fileId = (string)$file;
 				if (mb_substr($fileId, 0, 1) === 'n')
 				{
 					$fileId = (int)mb_substr($fileId, 1);

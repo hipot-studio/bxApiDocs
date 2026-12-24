@@ -6,6 +6,7 @@ use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Document\Vibeoffice\AccessRevocation;
 use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
 use Bitrix\Disk\Document\Vibeoffice\SqlDeadlineScope;
+use Bitrix\Disk\Infrastructure\Agent\ExternalLinkExpirySessionTerminationAgent;
 use Bitrix\Disk\Internal\Enum\ExternalLinkScenario;
 use Bitrix\Disk\Internal\Service\Audit\AuditPublicLinkEventProducer;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
@@ -677,6 +678,7 @@ final class ExternalLink extends Internals\Model
 			if ($updated)
 			{
 				$this->publishLifetimeChange($deathTimeBefore, null);
+				ExternalLinkExpirySessionTerminationAgent::unschedule((int)$this->getId());
 			}
 
 			return $updated;
@@ -754,6 +756,7 @@ final class ExternalLink extends Internals\Model
 			if ($updated)
 			{
 				$this->publishLifetimeChange($deathTimeBefore, $dateTime);
+				ExternalLinkExpirySessionTerminationAgent::reschedule((int)$this->getId(), $dateTime);
 			}
 
 			return $updated;
@@ -943,6 +946,7 @@ final class ExternalLink extends Internals\Model
 			{
 				// the object may have left the sight of whoever held it by this link and by nothing else
 				(new LinkAccessPublisher())->publishExternalLinkRevoked((int)$this->getObjectId());
+				ExternalLinkExpirySessionTerminationAgent::runSoon((int)$this->getId());
 			}
 			if ($deleted && $this->getType() === self::TYPE_MANUAL)
 			{

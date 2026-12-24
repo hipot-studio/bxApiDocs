@@ -2,9 +2,11 @@
 
 namespace Bitrix\Bizproc\Api\Service;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Api\Data\WorkflowTemplateService\WorkflowTemplate;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Api\Enum\Template\CreationMethod;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Api\Enum\Template\TemplatePublicationType;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordChangeRequest;
@@ -14,8 +16,9 @@ use Bitrix\Bizproc\Api\Response\Error;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\RecordPublicationResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateService as WorkflowTemplateResponse;
 use Bitrix\Bizproc\FieldType;
-use Bitrix\Bizproc\Internal\Config\TemplateHistory;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\WorkflowTemplateRepository;
 use Bitrix\Bizproc\Workflow\Template\AgentOwnedMetadata;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
@@ -29,8 +32,12 @@ use Bitrix\Bizproc\Internal\Service\Pilot\StartFormParameters;
 use Bitrix\Bizproc\Internal\Service\ProcessControl\SubscriptionRegistry;
 use Bitrix\Bizproc\Internal\Service\Template\PublicationKind;
 use Bitrix\Bizproc\Internal\Service\TemplateBlock\TemplateBlockErrorLocator;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\CanvasBaseStateProvider;
+use Bitrix\Bizproc\Internal\Service\TemplateBlock\WriteBoundary;
 use Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduledTriggerSyncService;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\PublishTemplateConstantsAccessPolicy;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateActivationOutcome;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateActivationWriter;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateConstantsAccessPolicyInterface;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplatePersistAccessService;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateTrackingService;
@@ -44,6 +51,7 @@ use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\TemplatePublicationNotifier;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Repository\Exception\PersistenceException;
@@ -53,14 +61,6 @@ class WorkflowTemplateService
 	// A draft born of the editor counts from one: zero is reserved for the drafts written past it, where
 	// there is nothing to compare a revision against.
 	private const FIRST_DRAFT_REVISION = 1;
-	private const JOURNALED_STATE_FIELDS = [
-		'TEMPLATE',
-		'NAME',
-		'DESCRIPTION',
-		'PARAMETERS',
-		'VARIABLES',
-		'CONSTANTS',
-	];
 	private WorkflowAccessService $accessService;
 	private TemplateAccessService $templateAccessService;
 	private TemplateAccessProvider $templateAccessProvider;
@@ -72,6 +72,7 @@ class WorkflowTemplateService
 	private TemplatePersistAccessService $templatePersistAccessService;
 	private TemplateConstantsAccessPolicyInterface $templateConstantsAccessPolicy;
 	private TemplatePublicationNotifier $publicationNotifier;
+	private CanvasBaseStateProvider $canvasBaseState;
 
 	public function __construct(
 		?WorkflowAccessService $accessService = null,
@@ -85,6 +86,7 @@ class WorkflowTemplateService
 		?TemplatePersistAccessService $templatePersistAccessService = null,
 		?TemplateConstantsAccessPolicyInterface $templateConstantsAccessPolicy = null,
 		?TemplatePublicationNotifier $publicationNotifier = null,
+		?CanvasBaseStateProvider $canvasBaseState = null,
 	)
 	{
 		$this->accessService = $accessService ?? new WorkflowAccessService();
@@ -104,6 +106,7 @@ class WorkflowTemplateService
 		$this->templateConstantsAccessPolicy = $templateConstantsAccessPolicy
 			?? new PublishTemplateConstantsAccessPolicy($this->templatePersistAccessService);
 		$this->publicationNotifier = $publicationNotifier ?? new TemplatePublicationNotifier();
+		$this->canvasBaseState = $canvasBaseState ?? new CanvasBaseStateProvider();
 	}
 
 	/**
@@ -117,9 +120,12 @@ class WorkflowTemplateService
 		int $userId,
 		bool $publish,
 		array $fields = [],
+		?ErrorCollection $accessErrors = null,
 	): bool
 	{
-		return $this->templatePersistAccessService->canPersist($templateId, $documentType, $userId, $publish, $fields);
+		return $this->templatePersistAccessService->canPersist(
+			$templateId, $documentType, $userId, $publish, $fields, $accessErrors,
+		);
 	}
 
 	/**
@@ -308,8 +314,13 @@ class WorkflowTemplateService
 			);
 		}
 
+		$templateParameters = $request->shieldSystemParameters
+			? SystemParameters::withoutSystem($request->templateParameters)
+			: $request->templateParameters
+		;
+
 		$parameters = [];
-		foreach ($request->templateParameters as $key => $property)
+		foreach ($templateParameters as $key => $property)
 		{
 			$value = $request->requestParameters[$key] ?? null;
 
@@ -336,14 +347,20 @@ class WorkflowTemplateService
 		}
 
 		$errors = [];
+		$checkedParameters = \CBPWorkflowTemplateLoader::checkWorkflowParameters(
+			$templateParameters, $parameters, $request->complexDocumentType, $errors,
+		);
+
+		if ($request->shieldSystemParameters)
+		{
+			$parameters = SystemParameters::shield($parameters, $request->templateParameters);
+			$checkedParameters = SystemParameters::shield($checkedParameters, $request->templateParameters);
+		}
+
 		$response
 			= (new WorkflowTemplateResponse\PrepareParametersResponse())
 				->setRawParameters($parameters)
-				->setParameters(
-					\CBPWorkflowTemplateLoader::checkWorkflowParameters(
-						$request->templateParameters, $parameters, $request->complexDocumentType, $errors,
-					),
-				)
+				->setParameters($checkedParameters)
 		;
 
 		if ($errors)
@@ -421,6 +438,7 @@ class WorkflowTemplateService
 				templateParameters: $constants,
 				requestParameters: $request->requestConstants,
 				complexDocumentType: $request->complexDocumentType,
+				shieldSystemParameters: false,
 			),
 		);
 
@@ -446,6 +464,10 @@ class WorkflowTemplateService
 					'MODIFIER_USER' => $user,
 				],
 				actorId: $user->getId(),
+				changeAttribution: TemplateChangeAttribution::forUser(
+					(int)$user->getId(),
+					TemplateChangeRequestSource::StartParameters,
+				),
 			);
 		}
 		catch (\CBPWorkflowTemplateValidationException $exception)
@@ -666,6 +688,7 @@ class WorkflowTemplateService
 					&& $this->isNewNodesTemplate($template->getFields(), $documentType);
 				$canPublishNewNodesTemplate = $isNewNodesTemplate
 					&& $this->templateAccessService->canPublish(0, $request->user->getId(), $documentType);
+				$accessErrors = $request->reportAccessErrors ? new ErrorCollection() : null;
 				$hasAccess = $isNewNodesTemplate
 					? $this->templateAccessService->canCreate($request->user->getId(), $documentType)
 					: $this->canPersist(
@@ -674,12 +697,13 @@ class WorkflowTemplateService
 						$request->user->getId(),
 						publish: true,
 						fields: $template->getFields(),
+						accessErrors: $accessErrors,
 					);
 
 				if (!$hasAccess)
 				{
 					$response->addError(
-						ErrorMessage::ACCESS_DENIED->getError(),
+						$accessErrors[0] ?? ErrorMessage::ACCESS_DENIED->getError(),
 					);
 
 					return $response;
@@ -687,7 +711,11 @@ class WorkflowTemplateService
 			}
 
 			$templateId = $template->getTemplateId();
-			$fields = $this->applyProcessDataMarker($templateId, $template);
+			$fields = $this->applyRestoredTemplateLevelFields(
+				$templateId,
+				$request->draftId,
+				$this->applyProcessDataMarker($templateId, $template),
+			);
 			if ($isNewNodesTemplate && !$canPublishNewNodesTemplate)
 			{
 				$fields['TEMPLATE'] = [];
@@ -729,9 +757,10 @@ class WorkflowTemplateService
 				->setTemplateId($writeResponse->getTemplateId())
 				->setPublicationFacts($writeResponse->getPublicationFacts())
 				->setPublication($writeResponse->getPublication())
+				->setActivation($writeResponse->isActive(), $writeResponse->getActivationBlock())
 			;
 
-			$this->handleTrackOnOption($response->getTemplateId(), $template->getFields());
+			$this->handleTrackOnOption($response->getTemplateId(), $fields);
 		}
 		catch (\Throwable $exception)
 		{
@@ -808,6 +837,7 @@ class WorkflowTemplateService
 					$request->user->getId(),
 					rowLocked: true,
 					takeVerdict: $publicationIntent !== null,
+					attribution: $request->attribution,
 				);
 				$publicationFacts = $publicationResponse->getPublicationFacts();
 			}
@@ -825,6 +855,7 @@ class WorkflowTemplateService
 					actorId: $request->user->getId(),
 					markFirstPublication: !$withoutCommonVersion,
 					creationMethod: CreationMethod::Scratch,
+					journalChange: false,
 				);
 				$publicationResponse = new RecordPublicationResponse();
 				if (
@@ -862,6 +893,29 @@ class WorkflowTemplateService
 			return $response;
 		}
 
+		$activation = null;
+		if ($isUpdate && $request->activate)
+		{
+			try
+			{
+				$activation = $this->activateOnPublication($templateId, $request);
+			}
+			catch (\Throwable $exception)
+			{
+				self::rollback($connection);
+
+				throw $exception;
+			}
+
+			if ($activation->error !== null)
+			{
+				self::rollback($connection);
+				$response->addError($activation->error);
+
+				return $response;
+			}
+		}
+
 		// A creation without a common version publishes nothing, whatever the request intends.
 		if ($publicationIntent !== null && ($isUpdate || !$withoutCommonVersion))
 		{
@@ -896,7 +950,46 @@ class WorkflowTemplateService
 				->setTemplateId($templateId)
 				->setPublicationFacts($publicationFacts)
 				->setPublication($publication)
+				->setActivation($activation?->isActive, $activation?->block)
 		;
+	}
+
+	/**
+	 * Puts the template to work as a step of its publication, under the row lock the publication holds. An active
+	 * template is left as it is: neither the guard nor the writer is asked, and the triggers are synchronized by the
+	 * write of the publication alone.
+	 */
+	private function activateOnPublication(
+		int $templateId,
+		WorkflowTemplateRequest\SaveTemplateRequest $request,
+	): TemplateActivationOutcome
+	{
+		$row = WorkflowTemplateTable::query()
+			->setSelect(['ACTIVE'])
+			->where('ID', $templateId)
+			->setLimit(1)
+			->fetch()
+		;
+		if (!is_array($row))
+		{
+			throw new PersistenceException("Workflow template {$templateId} was not found");
+		}
+
+		if ($row['ACTIVE'] === 'Y')
+		{
+			return new TemplateActivationOutcome(changed: false, isActive: true);
+		}
+
+		return ServiceLocator::getInstance()->get(TemplateActivationWriter::class)->write(
+			$templateId,
+			true,
+			$request->attribution ?? TemplateChangeAttribution::forUser(
+				(int)$request->user->getId(),
+				TemplateChangeRequestSource::Editor,
+			),
+			rowLocked: true,
+			currentActive: 'N',
+		);
 	}
 
 	/**
@@ -1030,15 +1123,26 @@ class WorkflowTemplateService
 	 * previous author running a graph he never published. Otherwise the import stays a transfer: it marks no
 	 * first publication and is still refused by the guard of frozen settings, as before.
 	 *
-	 * A system import is not a publication and does not come here.
+	 * A system import replaces the common version as well, and its publication is one of «System».
 	 */
-	public function importCommonVersion(int $templateId, array $fields, int $userId): RecordPublicationResponse
+	public function importCommonVersion(
+		int $templateId,
+		array $fields,
+		int $userId,
+		bool $systemImport = false,
+	): RecordPublicationResponse
 	{
 		$connection = \Bitrix\Main\Application::getConnection();
 		$connection->startTransaction();
 		try
 		{
-			$response = $this->writeCommonVersion($templateId, $fields, $userId, isTransfer: true);
+			$response = $this->writeCommonVersion(
+				$templateId,
+				$fields,
+				$systemImport ? 0 : $userId,
+				isTransfer: true,
+				systemImport: $systemImport,
+			);
 		}
 		catch (\Throwable $exception)
 		{
@@ -1076,6 +1180,8 @@ class WorkflowTemplateService
 		bool $isTransfer = false,
 		bool $rowLocked = false,
 		bool $takeVerdict = false,
+		bool $systemImport = false,
+		?TemplateChangeAttribution $attribution = null,
 	): RecordPublicationResponse
 	{
 		// The decision, the initial version and the facts of the publication are taken before the overwrite:
@@ -1105,23 +1211,64 @@ class WorkflowTemplateService
 			{
 				throw new \RuntimeException("Workflow template {$templateId} was not found");
 			}
+			$rowLocked = true;
 			$publicationFacts = TemplatePublicationFacts::forUpdate($templateId, $fields);
 		}
 
+		$publicationBase = null;
+		$pilotRepository = new PilotVersionRepository();
+		$hadPilot = false;
+
 		// Authorship comes from the user this write was authorized for, not from the global one: it decides
 		// the "own templates" scope, so the two must be the same person by construction.
-		try
-		{
+		$update = static function (bool $rowLocked) use (
+			$templateId, $fields, $systemImport, $isTransfer, $userId, $pilotPromotion, $publicationFacts,
+		): void {
 			\CBPWorkflowTemplateLoader::update(
 				$templateId,
 				$fields,
+				systemImport: $systemImport,
 				deferCacheInvalidation: true,
 				publishesCommonVersion: !$isTransfer,
 				actorId: $userId,
 				publishesPilotVersion: $pilotPromotion,
 				publicationKind: $publicationFacts?->kind(),
 				rowLocked: $rowLocked,
+				journalChange: false,
 			);
+		};
+		try
+		{
+			if ($isVersionedSave)
+			{
+				// The base of the journal is taken from the latest draft read under the row lock, and the write
+				// reuses that draft instead of reading it once more.
+				$boundary = new WriteBoundary();
+				$locked = $boundary->withinLockedTemplate(
+					$templateId,
+					function () use ($boundary, $templateId, $pilotRepository, $update, &$publicationBase, &$hadPilot) {
+						$publicationBase = $this->historyService->capturePublicationBaseFromDraft(
+							$templateId,
+							$boundary->readDraft($templateId),
+						);
+						$hadPilot = $pilotRepository->hasPilot($templateId);
+						$update(true);
+
+						return new \Bitrix\Main\Result();
+					},
+					rowLocked: $rowLocked,
+					keepsBody: true,
+					sharesDraft: true,
+				);
+				if (!$locked->isSuccess())
+				{
+					throw new PersistenceException("Workflow template {$templateId} was not found");
+				}
+			}
+			else
+			{
+				$update($rowLocked);
+			}
 		}
 		catch (\CBPWorkflowTemplateValidationException $exception)
 		{
@@ -1145,7 +1292,17 @@ class WorkflowTemplateService
 		$this->templatePersistAccessService->resetTemplateAccessInfo($templateId);
 
 		$response = $isVersionedSave || $this->returnsIntoHistory($templateId, $fields)
-			? $this->recordPublication($templateId, $fields, $userId)
+			? $this->recordPublication(
+				$templateId,
+				$fields,
+				$userId,
+				$attribution ?? TemplateChangeAttribution::forUser(
+					$userId,
+					$isTransfer ? TemplateChangeRequestSource::Import : TemplateChangeRequestSource::Editor,
+				),
+				$publicationBase,
+				$hadPilot && !$pilotRepository->hasPilot($templateId),
+			)
 			: new RecordPublicationResponse()
 		;
 
@@ -1174,12 +1331,11 @@ class WorkflowTemplateService
 		WorkflowTemplateRequest\SaveTemplateRequest $request,
 	): bool
 	{
-		if (!TemplateHistory::isEnabled())
-		{
-			return true;
-		}
-
-		return $this->historyService->recordCreation($templateId, $request->user->getId());
+		return $this->historyService->recordCreation(
+			$templateId,
+			$request->attribution
+				?? TemplateChangeAttribution::forUser((int)$request->user->getId(), TemplateChangeRequestSource::Editor),
+		);
 	}
 
 	/**
@@ -1196,15 +1352,16 @@ class WorkflowTemplateService
 
 	private function isJournaledTemplate(int $templateId): bool
 	{
-		return TemplateHistory::isEnabled()
-			&& ($this->getTemplateAccessInfo($templateId)['inHistory'] ?? false)
-		;
+		return $this->getTemplateAccessInfo($templateId)['inHistory'] ?? false;
 	}
 
 	private function recordPublication(
 		int $templateId,
 		array $fields,
 		int $userId,
+		TemplateChangeAttribution $attribution,
+		?array $baseState,
+		bool $endsPilot,
 	): RecordPublicationResponse
 	{
 		return $this->historyService->recordPublication(
@@ -1213,8 +1370,37 @@ class WorkflowTemplateService
 				userId: $userId,
 				publicationType: TemplatePublicationType::Common,
 				templateFields: $fields,
+				attribution: $attribution,
+				baseState: $baseState,
+				endsPilot: $endsPilot,
 			),
 		);
+	}
+
+	/**
+	 * A restored version brings back the start mode and the journaling it was published with. The editor
+	 * shows neither of them and sends the live ones, so the publication of the restored draft takes them
+	 * from the draft.
+	 */
+	private function applyRestoredTemplateLevelFields(int $templateId, int $draftId, array $fields): array
+	{
+		if ($templateId <= 0 || $draftId <= 0)
+		{
+			return $fields;
+		}
+
+		$draft = WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId);
+		if (
+			$draft === null
+			|| (int)$draft['ID'] !== $draftId
+			|| !WorkflowTemplateDraftTable::hasRestoredMetadata($draft)
+			|| !is_array($draft['TEMPLATE_DATA'] ?? null)
+		)
+		{
+			return $fields;
+		}
+
+		return array_intersect_key($draft['TEMPLATE_DATA'], array_flip(['AUTO_EXECUTE', 'TRACK_ON'])) + $fields;
 	}
 
 	private function handleTrackOnOption(int $templateId, array $fields): void
@@ -1480,7 +1666,9 @@ class WorkflowTemplateService
 			$tpl->setDocumentType($documentType);
 
 			$isJournaled = $this->isJournaledTemplate($request->templateId);
+			$previousDraft = (new WriteBoundary())->readDraft($request->templateId);
 			$prevState = [];
+			$restoredFields = [];
 
 			$latestDraft = $templateId
 				? WorkflowTemplateDraftTable::getLatestDraftByTemplateId($templateId)
@@ -1488,8 +1676,12 @@ class WorkflowTemplateService
 
 			if ($request->draftId)
 			{
-				$draft = WorkflowTemplateDraftTable::getByPrimary($request->draftId)->fetchObject();
-				if (!$draft || $draft->getTemplateId() !== $templateId)
+				$isLatestDraft = $previousDraft !== null && (int)$previousDraft['ID'] === $request->draftId;
+				$boundDraft = $isLatestDraft
+					? null
+					: WorkflowTemplateDraftTable::getByPrimary($request->draftId)->fetchObject()
+				;
+				if (!$isLatestDraft && (!$boundDraft || $boundDraft->getTemplateId() !== $templateId))
 				{
 					$response->addError(
 						$request->useEditConflictGuard
@@ -1500,8 +1692,10 @@ class WorkflowTemplateService
 					return $response;
 				}
 
+				$draftCreated = $isLatestDraft ? $previousDraft['CREATED'] : $boundDraft->getCreated();
+
 				if (
-					$this->isDraftNewerThanSave($draft->getCreated(), $saveStartedAt)
+					$this->isDraftNewerThanSave($draftCreated, $saveStartedAt)
 					|| $this->isDraftNewerThanSave($latestDraft['CREATED'] ?? null, $saveStartedAt)
 				)
 				{
@@ -1510,14 +1704,21 @@ class WorkflowTemplateService
 					return $response;
 				}
 
-				$boundDraftData = is_array($draft->getTemplateData()) ? $draft->getTemplateData() : [];
+				$draftData = $isLatestDraft ? $previousDraft['TEMPLATE_DATA'] : $boundDraft->getTemplateData();
+				$boundDraftData = is_array($draftData) ? $draftData : [];
+				$restoredFields = $this->keepRestoredTemplateLevelFields(
+					$request->templateId,
+					$isLatestDraft ? $previousDraft : $boundDraft->collectValues(),
+					$boundDraftData,
+					$fields,
+				);
 
 				// The journal diff starts from the template's freshest draft, which this save may not target.
 				if ($isJournaled)
 				{
 					$prevState = (int)($latestDraft['ID'] ?? 0) === $request->draftId
 						? AgentOwnedMetadata::stripFrom($boundDraftData)
-						: $this->getDraftBaseState($request->templateId)
+						: $this->canvasBaseState->getFromDraftSnapshot($request->templateId, $previousDraft)
 					;
 				}
 
@@ -1527,7 +1728,7 @@ class WorkflowTemplateService
 					'DOCUMENT_TYPE' => $tpl->getDocumentType(),
 					'TEMPLATE_ID' => $templateId,
 					'TEMPLATE_DATA' => self::toDraftTemplateData(
-						$tpl->collectValues(),
+						$restoredFields + $tpl->collectValues(),
 						$boundDraftData,
 						$request->fieldsToClaim,
 					),
@@ -1589,7 +1790,7 @@ class WorkflowTemplateService
 				// Read before the write: the draft being added becomes the freshest one of the template.
 				if ($isJournaled)
 				{
-					$prevState = $this->getDraftBaseState($request->templateId);
+					$prevState = $this->canvasBaseState->getFromDraftSnapshot($request->templateId, $previousDraft);
 				}
 
 				$draftFields = [
@@ -1635,7 +1836,7 @@ class WorkflowTemplateService
 						templateId: $request->templateId,
 						attribution: $request->attribution,
 						prevState: $prevState,
-						nextState: $tpl->collectValues(),
+						nextState: $restoredFields + $tpl->collectValues(),
 						isTemplateJournaled: true,
 					),
 				);
@@ -1647,6 +1848,39 @@ class WorkflowTemplateService
 		}
 
 		return $response;
+	}
+
+	/**
+	 * A restored draft keeps the start mode and the journaling of its version until it is published. The editor
+	 * never sends the journaling and echoes the live start mode, so only a start mode other than the live one
+	 * is a change of the writer.
+	 */
+	private function keepRestoredTemplateLevelFields(
+		int $templateId,
+		array $draftRow,
+		array $boundDraftData,
+		array $fields,
+	): array
+	{
+		if (!WorkflowTemplateDraftTable::hasRestoredMetadata($draftRow))
+		{
+			return [];
+		}
+
+		$kept = array_intersect_key($boundDraftData, array_flip(['AUTO_EXECUTE', 'TRACK_ON']));
+		if (isset($fields['AUTO_EXECUTE']) && (int)$fields['AUTO_EXECUTE'] !== $this->readLiveAutoExecute($templateId))
+		{
+			unset($kept['AUTO_EXECUTE']);
+		}
+
+		return $kept;
+	}
+
+	private function readLiveAutoExecute(int $templateId): int
+	{
+		$row = WorkflowTemplateTable::getByPrimary($templateId, ['select' => ['AUTO_EXECUTE']])->fetch();
+
+		return (int)($row['AUTO_EXECUTE'] ?? 0);
 	}
 
 	/**
@@ -1668,27 +1902,6 @@ class WorkflowTemplateService
 			$request->attribution->requestSource->value,
 			(int)$request->user->getId(),
 		);
-	}
-
-	private function getDraftBaseState(int $templateId): array
-	{
-		$draft = (new \Bitrix\Bizproc\Internal\Service\TemplateBlock\WriteBoundary())->readDraft($templateId);
-		if ($draft !== null)
-		{
-			return is_array($draft['TEMPLATE_DATA'])
-				? AgentOwnedMetadata::stripFrom($draft['TEMPLATE_DATA'])
-				: []
-			;
-		}
-
-		$live = WorkflowTemplateTable::query()
-			->setSelect(self::JOURNALED_STATE_FIELDS)
-			->where('ID', $templateId)
-			->setLimit(1)
-			->fetch()
-		;
-
-		return $live ?: [];
 	}
 
 	/**

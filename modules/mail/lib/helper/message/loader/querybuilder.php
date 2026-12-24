@@ -2,6 +2,7 @@
 
 namespace Bitrix\Mail\Helper\Message\Loader;
 
+use Bitrix\Mail\Internal\Service\MessageList\FlatPageCursor;
 use Bitrix\Mail\Internal\Service\SourceGeneration\GenerationScope;
 use Bitrix\Mail\Internals\MailboxDirectoryTable;
 use Bitrix\Mail\Internals\MailMessageMarkTable;
@@ -18,6 +19,7 @@ use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\ORM;
+use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Query;
@@ -101,6 +103,8 @@ class QueryBuilder
 	 *                      reply of the mailbox in their thread (true) or only answered ones (false).
 	 * @param int $limit
 	 * @param int $offset
+	 * @param FlatPageCursor|null $after Continuation of the same filter, overriding the offset.
+	 * @param bool $includeSortDate Expose the aggregated date of each id as SORT_DATE.
 	 * @return Query
 	 * @throws ArgumentException
 	 * @throws SystemException
@@ -108,29 +112,98 @@ class QueryBuilder
 	public static function buildMailMessageListQuery(
 		array $filter,
 		int $limit = self::DEFAULT_LIMIT,
-		int $offset = self::DEFAULT_OFFSET
+		int $offset = self::DEFAULT_OFFSET,
+		?FlatPageCursor $after = null,
+		bool $includeSortDate = false,
 	): Query
 	{
-		if (self::isUidOnlyFilter($filter))
+		$uidOnly = self::isUidOnlyFilter($filter);
+		$query = $uidOnly
+			? self::buildListQueryFromUid($filter, $limit, $offset)
+			: self::buildListQueryFromMessage($filter, $limit, $offset)
+		;
+		$dateField = $uidOnly ? 'MAX_INTERNALDATE' : 'FIELD_MAX_SORT';
+		if ($after !== null)
 		{
-			return self::buildListQueryFromUid($filter, $limit, $offset);
+			$query
+				->addSelect($dateField, 'AGGREGATED_DATE')
+				->setOrder([])
+				->setLimit(null)
+				->setOffset(null)
+			;
+			// An outer LIMIT lets the database bound the sort after grouping every visible copy.
+			$query = (new Query(ORM\Entity::getInstanceByQuery($query)))
+				->registerRuntimeField(
+					(new ExpressionField('PAGE_SORT_DATE', '%s', ['AGGREGATED_DATE']))
+						->configureValueType(DatetimeField::class),
+				)
+				->addSelect('DISTINCT_ID')
+				->addOrder('PAGE_SORT_DATE', 'DESC')
+				->addOrder('DISTINCT_ID', 'DESC')
+				->setLimit($limit)
+			;
+			self::applyFlatPageBoundary($query, $after);
+			$dateField = 'PAGE_SORT_DATE';
 		}
 
-		return self::buildListQueryFromMessage($filter, $limit, $offset);
+		if ($includeSortDate)
+		{
+			$query->addSelect($dateField, 'SORT_DATE');
+		}
+
+		return $query;
 	}
 
-	private static function isUidOnlyFilter(array $filter): bool
+	private static function applyFlatPageBoundary(Query $query, FlatPageCursor $after): void
 	{
-		foreach (array_keys($filter) as $key)
+		if ($after->date === null)
 		{
-			// The classification pseudo-key does not take the filter off the uid driver: it narrows the
-			// letters by MESSAGE_ID, and that is a field of the driver itself.
-			if ($key === self::FILTER_KEY_CLASSIFICATION)
+			$query->whereNull('PAGE_SORT_DATE')->where('DISTINCT_ID', '<', $after->id);
+
+			return;
+		}
+
+		$query->where(
+			Query::filter()
+				->logic('or')
+				->where('PAGE_SORT_DATE', '<', $after->date)
+				->where(Query::filter()->where('PAGE_SORT_DATE', $after->date)->where('DISTINCT_ID', '<', $after->id))
+				->whereNull('PAGE_SORT_DATE'),
+		);
+	}
+
+	private static function isUidOnlyFilter(array $filter, bool $inGroup = false): bool
+	{
+		foreach ($filter as $key => $value)
+		{
+			if (is_int($key) && is_array($value))
+			{
+				if (!self::isUidOnlyFilter($value, true))
+				{
+					return false;
+				}
+
+				continue;
+			}
+
+			if ($inGroup && $key === 'LOGIC')
+			{
+				continue;
+			}
+
+			// Marks narrow the uid driver by message id without joining the message table.
+			if (!$inGroup && ($key === self::FILTER_KEY_CLASSIFICATION || $key === self::FILTER_KEY_LABEL))
 			{
 				continue;
 			}
 
 			$cleanKey = ltrim((string)$key, "@!*<=>");
+			// An unqualified ID inside a group may refer to the message rather than its placement.
+			if ($inGroup && !str_starts_with($cleanKey, 'MESSAGE_UID.'))
+			{
+				return false;
+			}
+
 			$cleanKey = preg_replace('/^MESSAGE_UID\./', '', $cleanKey);
 
 			if (!in_array($cleanKey, self::UID_DRIVER_FIELDS, true))
@@ -481,6 +554,13 @@ class QueryBuilder
 		$result = [];
 		foreach ($filter as $key => $value)
 		{
+			if (is_int($key) && is_array($value))
+			{
+				$result[$key] = self::stripUidPrefix($value);
+
+				continue;
+			}
+
 			$newKey = preg_replace(
 				'/^([!=<>@*]*)MESSAGE_UID\.(.+)$/',
 				'$1$2',
@@ -502,17 +582,18 @@ class QueryBuilder
 		int $offset,
 	): Query
 	{
+		$label = self::extractLabel($filter);
 		$classificationCodes = self::extractClassificationCodes($filter);
 		$driverFilter = self::stripUidPrefix($filter);
 
 		$query = MailMessageUidTable::query()
 			->registerRuntimeField(
 				'MAX_INTERNALDATE',
-				new ExpressionField(
+				(new ExpressionField(
 					'MAX_INTERNALDATE',
 					'MAX(%s)',
 					['INTERNALDATE'],
-				),
+				))->configureValueType(DatetimeField::class),
 			)
 			->addSelect('MESSAGE_ID', 'DISTINCT_ID')
 			->setFilter(array_merge(
@@ -534,6 +615,8 @@ class QueryBuilder
 				self::classifiedMessageIdsQuery($classificationCodes, self::mailboxIdsFromFilter($driverFilter)),
 			);
 		}
+
+		self::addLabelBindingFilter($query, $label, self::mailboxIdsFromFilter($driverFilter), 'MESSAGE_ID');
 
 		return $query;
 	}
@@ -597,6 +680,52 @@ class QueryBuilder
 		}
 
 		return $query;
+	}
+
+	/**
+	 * DISTINCT keeps MySQL 5.6 from merging the binding set into a per-placement lookup.
+	 *
+	 * @param int[] $mailboxIds
+	 */
+	private static function addLabelBindingFilter(
+		Query $query,
+		?array $label,
+		array $mailboxIds,
+		string $messageIdField,
+	): void
+	{
+		if ($label === null)
+		{
+			return;
+		}
+
+		$bindings = MessageLabelTable::query()
+			->setDistinct()
+			->addSelect('MAILBOX_ID')
+			->addSelect('MESSAGE_ID')
+			->registerRuntimeField(new Reference(
+				'USER_LABEL',
+				UserLabelTable::class,
+				['=this.LABEL_ID' => 'ref.ID'],
+				['join_type' => 'INNER'],
+			))
+			->where('LABEL_ID', $label['id'])
+			->where('USER_LABEL.USER_ID', $label['userId'])
+		;
+		if ($mailboxIds !== [])
+		{
+			$bindings->whereIn('MAILBOX_ID', $mailboxIds);
+		}
+
+		$query->registerRuntimeField(new Reference(
+			'LABEL_BINDING',
+			ORM\Entity::getInstanceByQuery($bindings),
+			[
+				'=this.MAILBOX_ID' => 'ref.MAILBOX_ID',
+				'=this.' . $messageIdField => 'ref.MESSAGE_ID',
+			],
+			['join_type' => 'INNER'],
+		));
 	}
 
 	/**
@@ -666,11 +795,11 @@ class QueryBuilder
 			)
 			->registerRuntimeField(
 				'FIELD_MAX_SORT',
-				new ExpressionField(
+				(new ExpressionField(
 					'FIELD_MAX_SORT',
 					'MAX(%s)',
-					['MESSAGE_UID.INTERNALDATE']
-				),
+					['MESSAGE_UID.INTERNALDATE'],
+				))->configureValueType(DatetimeField::class),
 			)
 			->addSelect('ID', 'DISTINCT_ID')
 		;
@@ -728,36 +857,7 @@ class QueryBuilder
 			$finalFilter['==EXCLUDED_BINDING_EXISTS'] = false;
 		}
 
-		if ($label !== null)
-		{
-			$labelSubquery = (new Query(MessageLabelTable::getEntity()))
-				->registerRuntimeField(
-					new Reference(
-						'USER_LABEL',
-						UserLabelTable::class,
-						[
-							'=this.LABEL_ID' => 'ref.ID',
-						],
-						['join_type' => 'INNER'],
-					),
-				)
-				->addFilter('=MAILBOX_ID', new SqlExpression('%s'))
-				->addFilter('=MESSAGE_ID', new SqlExpression('%s'))
-				->addFilter('=LABEL_ID', $label['id'])
-				->addFilter('=USER_LABEL.USER_ID', $label['userId'])
-			;
-
-			$query->registerRuntimeField(
-				'LABEL_BINDING_EXISTS',
-				new ExpressionField(
-					'LABEL_BINDING_EXISTS',
-					"EXISTS(" . $labelSubquery->getQuery() . ")",
-					['MAILBOX_ID', 'ID'],
-				),
-			);
-
-			$finalFilter['==LABEL_BINDING_EXISTS'] = true;
-		}
+		self::addLabelBindingFilter($query, $label, self::mailboxIdsFromFilter($filter), 'ID');
 
 		if ($favoriteUserId > 0)
 		{

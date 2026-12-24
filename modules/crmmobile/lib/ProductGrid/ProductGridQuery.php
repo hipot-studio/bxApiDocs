@@ -6,6 +6,7 @@ namespace Bitrix\CrmMobile\ProductGrid;
 
 use Bitrix\Catalog\Config\State;
 use Bitrix\Catalog\Store\EnableWizard;
+use Bitrix\Crm\Currency;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Accounting;
 use Bitrix\Crm\Service\Container;
@@ -99,8 +100,9 @@ class ProductGridQuery extends Query
 
 	private function fetchItems(): array
 	{
+		$currencyId = $this->entity->getCurrencyId() ?? Currency::getBaseCurrencyId();
 		$items = array_map(
-			fn ($row) => new ProductRowViewModel($row, $this->entity->getCurrencyId()),
+			fn ($row) => new ProductRowViewModel($row, $currencyId),
 			$this->getEntityProductRows()
 		);
 

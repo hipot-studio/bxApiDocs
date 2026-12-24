@@ -23,6 +23,7 @@ final class EmployeeLocationBlock implements Arrayable
 		public string $mapUrl,
 		public ?OfficePresence $presence = null,
 		public ?string $avatarUrl = null,
+		public ?int $pointId = null,
 	) {}
 
 	public static function route(
@@ -33,6 +34,7 @@ final class EmployeeLocationBlock implements Arrayable
 		?string $snapshotUrl,
 		string $mapUrl,
 		?string $avatarUrl = null,
+		?int $pointId = null,
 	): self
 	{
 		return new self(
@@ -48,6 +50,7 @@ final class EmployeeLocationBlock implements Arrayable
 			$mapUrl,
 			null,
 			$avatarUrl,
+			$pointId,
 		);
 	}
 
@@ -91,6 +94,7 @@ final class EmployeeLocationBlock implements Arrayable
 			'mapUrl' => $this->mapUrl,
 			'presence' => $this->presence?->value,
 			'avatarUrl' => $this->avatarUrl,
+			'pointId' => $this->pointId,
 		];
 	}
 }

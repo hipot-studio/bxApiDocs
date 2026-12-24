@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Integration\Main\Sender;
 
+use Bitrix\Mail\Internal\Exception\SignaturePreparationException;
 use Bitrix\Mail\Service\SharedSignature\SignatureChoiceStorage;
 use Bitrix\Mail\Service\SharedSignature\SignatureContextService;
+use Bitrix\Main\AccessDeniedException;
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventResult;
 
@@ -22,6 +25,8 @@ class SignatureHandler
 		'senders' => [],
 	];
 
+	private static ?\stdClass $readPreparation = null;
+
 	public static function onMailSenderListBuild(Event $event): EventResult
 	{
 		try
@@ -31,17 +36,108 @@ class SignatureHandler
 				(array)($event->getParameter('senders') ?? []),
 			);
 		}
-		catch (\Throwable)
+		catch (\Throwable $exception)
 		{
+			if (
+				self::$readPreparation !== null
+				&& self::$readPreparation->userId === (int)$event->getParameter('userId')
+			)
+			{
+				self::$readPreparation->error = $exception;
+			}
 			$parameters = self::EMPTY_CONTEXT;
 		}
 
 		return new EventResult(EventResult::SUCCESS, $parameters);
 	}
 
+	/**
+	 * Captures mail preparation while the core dispatches and merges all signature subscribers.
+	 *
+	 * @return array{core: array, prepared: array}
+	 */
+	public static function prepareRead(int $userId, SignatureContextService $service, callable $loadCore): array
+	{
+		$previous = self::$readPreparation;
+		$frame = (object)[
+			'userId' => $userId,
+			'service' => $service,
+			'prepared' => null,
+			'error' => null,
+		];
+		self::$readPreparation = $frame;
+		try
+		{
+			$core = $loadCore($userId);
+			try
+			{
+				if ($frame->error !== null)
+				{
+					throw $frame->error;
+				}
+				// A core cache hit, an empty list or an older main may not dispatch the event.
+				$prepared = $frame->prepared ?? $service->prepareRead($userId, (array)($core['senders'] ?? []));
+			}
+			catch (AccessDeniedException | ArgumentException | \InvalidArgumentException $exception)
+			{
+				throw $exception;
+			}
+			catch (\Throwable $exception)
+			{
+				throw new SignaturePreparationException('Signature preparation failed.', 0, $exception);
+			}
+
+			return ['core' => $core, 'prepared' => $prepared];
+		}
+		finally
+		{
+			self::$readPreparation = $previous;
+		}
+	}
+
 	protected static function createContextService(\Closure $senderProvider): SignatureContextService
 	{
 		return new SignatureContextService(senderProvider: $senderProvider);
+	}
+
+	/** Captures all core subscribers without eagerly converting the mobile HTML. */
+	public static function prepareReadSnapshot(int $userId, SignatureContextService $service, callable $loadCore): array
+	{
+		$previous = self::$readPreparation;
+		$frame = (object)[
+			'userId' => $userId,
+			'service' => $service,
+			'snapshot' => true,
+			'prepared' => null,
+			'error' => null,
+		];
+		self::$readPreparation = $frame;
+		try
+		{
+			$core = $loadCore($userId);
+			try
+			{
+				if ($frame->error !== null)
+				{
+					throw $frame->error;
+				}
+				$prepared = $frame->prepared ?? $service->prepareReadSnapshot($userId, (array)($core['senders'] ?? []));
+			}
+			catch (AccessDeniedException | ArgumentException | \InvalidArgumentException $exception)
+			{
+				throw $exception;
+			}
+			catch (\Throwable $exception)
+			{
+				throw new SignaturePreparationException('Signature preparation failed.', 0, $exception);
+			}
+
+			return ['core' => $core, 'prepared' => $prepared];
+		}
+		finally
+		{
+			self::$readPreparation = $previous;
+		}
 	}
 
 	/**
@@ -56,8 +152,28 @@ class SignatureHandler
 			return self::EMPTY_CONTEXT;
 		}
 
-		$service = static::createContextService(static fn(int $contextUserId): array => $callerSenders);
-		$context = $service->getResolvedContext($userId);
+		if (self::$readPreparation !== null && self::$readPreparation->userId === $userId)
+		{
+			$frame = self::$readPreparation;
+			if ($frame->snapshot ?? false)
+			{
+				$frame->prepared ??= $frame->service->prepareReadSnapshot($userId, $callerSenders);
+				$context = $frame->prepared['mode'] === 'snapshot'
+					? $frame->prepared['snapshot']['resolvedContext']
+					: $frame->prepared['prepared']['resolvedContext']
+				;
+			}
+			else
+			{
+				$frame->prepared ??= $frame->service->prepareRead($userId, $callerSenders);
+				$context = $frame->prepared['resolvedContext'];
+			}
+		}
+		else
+		{
+			$service = static::createContextService(static fn(int $contextUserId): array => $callerSenders);
+			$context = $service->getResolvedContext($userId);
+		}
 		$mailKeyToCallerKeys = self::mapMailKeysToCallerKeys($callerSenders);
 
 		return [

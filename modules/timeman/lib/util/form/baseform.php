@@ -179,7 +179,7 @@ class BaseForm
 	# errors
 
 	/**
-	 * @param null $fieldName
+	 * @param string|null $fieldName
 	 * @return array|FormError[]
 	 */
 	public function getErrors($fieldName = null)

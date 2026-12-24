@@ -69,7 +69,7 @@ final class TrashCan extends Engine\Controller
 		$this->acceptTaskWithAudit(
 			$task,
 			new AuditTrashcanEventProducer(),
-			(int)$storage->getId(),
+			$storage,
 			(int)$this->getCurrentUser()->getId(),
 		);
 	}
@@ -77,14 +77,14 @@ final class TrashCan extends Engine\Controller
 	private function acceptTaskWithAudit(
 		Disk\Volume\Task $task,
 		AuditTrashcanEventProducer $producer,
-		int $storageId,
+		Disk\Storage $storage,
 		int $userId,
 	): bool
 	{
 		return AuditTransaction::run(function (AuditTransaction $transaction) use (
 			$task,
 			$producer,
-			$storageId,
+			$storage,
 			$userId,
 		): bool {
 			$task->setStatus(Disk\Volume\Task::TASK_STATUS_WAIT);
@@ -97,7 +97,7 @@ final class TrashCan extends Engine\Controller
 				return false;
 			}
 
-			$auditResult = $producer->publishEmptied($storageId, $userId);
+			$auditResult = $producer->publishEmptied($storage, $userId);
 			if (!$auditResult->isSuccess())
 			{
 				$this->addErrors($auditResult->getErrors());

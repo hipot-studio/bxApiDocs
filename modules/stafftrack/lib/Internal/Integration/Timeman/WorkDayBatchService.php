@@ -137,6 +137,7 @@ class WorkDayBatchService
 	 */
 	protected function isTeamRightCheckAvailable(): bool
 	{
+		// @phpstan-ignore function.alreadyNarrowedType (the timeman of the portal may predate the method)
 		return method_exists(RecordProvider::class, 'filterReadableWorktimeUserIds');
 	}
 
@@ -206,7 +207,7 @@ class WorkDayBatchService
 	 * One query for the whole chunk over its widest local day plus the margin. A failed read and a read that
 	 * filled its page, dropping the earliest records, both leave the chunk unread.
 	 *
-	 * @param array<int, array{0: int, 1: int}> $boundsByUserId
+	 * @param non-empty-array<int, array{0: int, 1: int}> $boundsByUserId
 	 * @return array{records: array<int, array<int, Record>>|null, truncated: bool} records are null when the
 	 *     chunk could not be read whole
 	 */
@@ -299,7 +300,7 @@ class WorkDayBatchService
 	}
 
 	/**
-	 * @param array<int, Record> $dayRecords not empty
+	 * @param non-empty-array<int, Record> $dayRecords
 	 */
 	private static function earliestStart(array $dayRecords): int
 	{

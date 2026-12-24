@@ -6,6 +6,7 @@ use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupConstantDec
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnectionCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplateMetadata;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\Draft;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -30,6 +31,7 @@ class AgentWorkflowValidationResult extends Result
 		public readonly array $setupConstantDeclarations = [],
 		public readonly array $warnings = [],
 		public readonly AgentTemplateMetadata $templateMetadata = new AgentTemplateMetadata(),
+		public readonly ?Draft $convertedDraft = null,
 	)
 	{
 		parent::__construct();
@@ -43,6 +45,31 @@ class AgentWorkflowValidationResult extends Result
 			$this->setupConstantDeclarations,
 			$this->warnings,
 			$templateMetadata,
+			$this->convertedDraft,
+		);
+	}
+
+	public function withWarnings(array $warnings): self
+	{
+		return new self(
+			$this->connections,
+			$this->blocks,
+			$this->setupConstantDeclarations,
+			$warnings,
+			$this->templateMetadata,
+			$this->convertedDraft,
+		);
+	}
+
+	public function withConvertedDraft(Draft $convertedDraft): self
+	{
+		return new self(
+			$this->connections,
+			$this->blocks,
+			$this->setupConstantDeclarations,
+			$this->warnings,
+			$this->templateMetadata,
+			$convertedDraft,
 		);
 	}
 }

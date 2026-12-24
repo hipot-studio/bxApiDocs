@@ -3,19 +3,31 @@
 namespace Bitrix\Bizproc\Activity;
 
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Config\FieldsFrameworkFeature;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDeclarations;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Service\RequiredSettingsService;
 use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\IO\File;
 use Bitrix\Main\IO\Path;
 use Bitrix\Main\Loader;
-use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 
 abstract class BaseActivity extends \CBPActivity
 {
 	protected static $requiredModules = [];
 	protected $preparedProperties = [];
+
+	/**
+	 * How the check of required settings reads the values while the save of a settings form checks them, by the class
+	 * of the activity: `hiddenKeys` are the keys of the settings the save hid, the only hidden ones, their values are
+	 * already cleared; `missingKeys` are the inputs of `RequiredWhen` the form did not send, read with no value;
+	 * `emptyKeys` are those the form sent as the empty string the input allows, read as that string.
+	 *
+	 * @var array<class-string, array{hiddenKeys: array, missingKeys: array, emptyKeys: array}>
+	 */
+	private static array $formRequiredCheckContexts = [];
 
 	public function __get($name)
 	{
@@ -275,7 +287,25 @@ abstract class BaseActivity extends \CBPActivity
 			'currentValues' => $currentValues,
 		]);
 
-		$extractingResult = static::extractPropertiesValues($dialog, static::getPropertiesDialogMap($dialog));
+		$propertiesMap = static::getPropertiesDialogMap($dialog);
+		$dependentSettingsErrors = [];
+		$hiddenSettingKeys = [];
+		if (is_array($currentValues) && FieldsFrameworkFeature::isEnabled())
+		{
+			$dialog->setCurrentValues(
+				static::applyDependentSettings(
+					$propertiesMap,
+					$currentValues,
+					$dependentSettingsErrors,
+					$hiddenSettingKeys,
+				)
+			);
+		}
+
+		$extractingResult = static::extractPropertiesValues(
+			$dialog,
+			self::withoutRequiredWhileExtracting($propertiesMap, $hiddenSettingKeys),
+		);
 		if (!$extractingResult->isSuccess())
 		{
 			foreach ($extractingResult->getErrors() as $error)
@@ -289,11 +319,27 @@ abstract class BaseActivity extends \CBPActivity
 		}
 		else
 		{
-			$errors = static::ValidateProperties(
-				$extractingResult->getData(),
-				new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser)
-			);
+			self::$formRequiredCheckContexts[static::class] = [
+				'hiddenKeys' => $hiddenSettingKeys,
+				...self::readRequiredWhenInputsOfForm(
+					$propertiesMap,
+					$extractingResult->getData(),
+					(array)$dialog->getCurrentValues(),
+				),
+			];
+			try
+			{
+				$errors = static::ValidateProperties(
+					$extractingResult->getData(),
+					new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser)
+				);
+			}
+			finally
+			{
+				unset(self::$formRequiredCheckContexts[static::class]);
+			}
 		}
+		array_push($errors, ...$dependentSettingsErrors);
 
 		if ($errors)
 		{
@@ -307,6 +353,78 @@ abstract class BaseActivity extends \CBPActivity
 		$currentActivity['Properties'] = $extractingResult->getData();
 
 		return true;
+	}
+
+	/**
+	 * The map the form is extracted by: a setting with `RequiredWhen` or hidden by the save is not required while
+	 * extracted, since a type may refuse an empty required value before the common check judges it by the extracted
+	 * values. Other settings keep `Required` as declared.
+	 */
+	private static function withoutRequiredWhileExtracting(array $propertiesMap, array $hiddenKeys): array
+	{
+		$hidden = array_fill_keys($hiddenKeys, true);
+		foreach ($propertiesMap as $key => $property)
+		{
+			if (is_array($property) && (isset($hidden[$key]) || array_key_exists('RequiredWhen', $property)))
+			{
+				$propertiesMap[$key]['Required'] = false;
+			}
+		}
+
+		return $propertiesMap;
+	}
+
+	/**
+	 * Inputs of `RequiredWhen` as the form sent them, for the check of required settings only: an input the form did
+	 * not send, neither its field nor `<FieldName>_text`, has no value and takes its `Default`; the empty string the
+	 * form sent and the input allows stays that string, though a select extracts its empty option as no value: an enum
+	 * allows it when `Allowed` lists it, an input without `Allowed` (id, string) always allows it.
+	 * A multiple setting with nothing marked sends nothing either: it keeps the empty list it is extracted as.
+	 *
+	 * @return array{missingKeys: array, emptyKeys: array}
+	 */
+	private static function readRequiredWhenInputsOfForm(
+		array $propertiesMap,
+		array $extractedValues,
+		array $currentValues,
+	): array
+	{
+		$missingKeys = [];
+		$emptyKeys = [];
+		foreach ($propertiesMap as $property)
+		{
+			$requiredWhen = is_array($property) ? SettingDeclarations::fromProperty($property)->requiredWhen : null;
+			foreach ($requiredWhen?->inputs ?? [] as $key => $input)
+			{
+				$fieldName = $input->fieldName;
+				$textName = $fieldName . '_text';
+				$text = $currentValues[$textName] ?? null;
+				if (
+					!array_key_exists($fieldName, $currentValues)
+					&& !array_key_exists($textName, $currentValues)
+					&& !self::isMultipleProperty($propertiesMap[$key] ?? null)
+				)
+				{
+					$missingKeys[$key] = $key;
+				}
+				elseif (
+					($currentValues[$fieldName] ?? null) === ''
+					&& ($text === null || $text === '')
+					&& ($extractedValues[$key] ?? null) === null
+					&& $input->allowsEmptyString()
+				)
+				{
+					$emptyKeys[$key] = $key;
+				}
+			}
+		}
+
+		return ['missingKeys' => array_values($missingKeys), 'emptyKeys' => array_values($emptyKeys)];
+	}
+
+	private static function isMultipleProperty(mixed $property): bool
+	{
+		return is_array($property) && \CBPHelper::getBool($property['Multiple'] ?? null);
 	}
 
 	protected static function extractPropertiesValues(PropertiesDialog $dialog, array $fieldsMap): Result
@@ -373,22 +491,32 @@ abstract class BaseActivity extends \CBPActivity
 			return $errors;
 		}
 
-		foreach (static::getPropertiesDialogMap() as $propertyKey => $fieldProperties)
+		$values = is_array($testProperties) ? $testProperties : [];
+		$formContext = self::$formRequiredCheckContexts[static::class] ?? null;
+		foreach ($formContext['missingKeys'] ?? [] as $key)
 		{
-			if(
-				\CBPHelper::getBool($fieldProperties['Required'] ?? null)
-				&& \CBPHelper::isEmptyValue($testProperties[$propertyKey] ?? null)
-			)
+			unset($values[$key]);
+		}
+		foreach ($formContext['emptyKeys'] ?? [] as $key)
+		{
+			if (array_key_exists($key, $values) && $values[$key] === null)
 			{
-				$errors[] = [
-					'code' => 'NotExist',
-					'parameter' => 'FieldValue',
-					'message' => Loc::getMessage('BIZPROC_BA_EMPTY_PROP', ['#PROPERTY#' => $fieldProperties['Name']]),
-				];
+				$values[$key] = '';
 			}
 		}
 
+		$errors = static::createRequiredSettingsService()->validate(
+			static::getPropertiesDialogMap(),
+			$values,
+			$formContext['hiddenKeys'] ?? null,
+		);
+
 		return array_merge($errors, parent::ValidateProperties($testProperties, $user));
+	}
+
+	protected static function createRequiredSettingsService(): RequiredSettingsService
+	{
+		return new RequiredSettingsService();
 	}
 
 	protected static function checkModules(): bool

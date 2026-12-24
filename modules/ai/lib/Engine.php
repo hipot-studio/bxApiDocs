@@ -15,7 +15,9 @@ use Bitrix\AI\Facade\Bitrix24;
 use Bitrix\AI\Facade\Portal;
 use Bitrix\AI\Facade\User;
 use Bitrix\AI\Limiter\Enums\ErrorLimit;
+use Bitrix\AI\Limiter\Enums\TypeLimit;
 use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolLimitExceededException;
+use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolUnavailableException;
 use Bitrix\AI\Public\Exception\CompanyQuotaUnavailableException;
 use Bitrix\AI\Limiter\LimitControlService;
 use Bitrix\AI\Limiter\ReserveRequest;
@@ -66,6 +68,8 @@ class Engine
 		'CURRENT_PROVIDER_IS_EXPIRED' => 'CURRENT_PROVIDER_IS_EXPIRED',
 		'LIMIT_IS_EXCEEDED' => 'LIMIT_IS_EXCEEDED',
 		'IMAGES_SIZE_LIMIT_EXCEEDED' => 'IMAGES_SIZE_LIMIT_EXCEEDED',
+		// Not prefixed with LIMIT_IS_EXCEEDED: clients take that prefix for an exceeded limit.
+		'ACCOUNTING_UNAVAILABLE' => 'ACCOUNTING_UNAVAILABLE',
 	];
 
 	private const ERROR_PHRASES = [
@@ -846,6 +850,7 @@ class Engine
 	 *   `translate_picture_request` prompt. Cloud Engines always use the queue.
 	 * @return void
 	 * @throws \RuntimeException If the shared monthly pool cannot be charged (not reported to onError()).
+	 *   Under the West AI tariff policy the failure is reported to onError() as ACCOUNTING_UNAVAILABLE.
 	 */
 	public function completions(bool $queue = false): void
 	{
@@ -942,6 +947,12 @@ class Engine
 
 				return;
 			}
+			catch (SharedMonthlyPoolUnavailableException)
+			{
+				$this->throwAccountingUnavailable();
+
+				return;
+			}
 
 			$this->engine->setConsumptionId($consumptionId);
 		}
@@ -984,6 +995,13 @@ class Engine
 
 	public function throwErrorLimit(ReserveRequest $reservedRequest): void
 	{
+		if ($reservedRequest->getErrorLimit() === ErrorLimit::ACCOUNTING_UNAVAILABLE)
+		{
+			$this->throwAccountingUnavailable();
+
+			return;
+		}
+
 		Analytics::sendAiQueryLimitEvent(
 			$reservedRequest->getErrorLimit()->value . '-' . $reservedRequest->getPromoLimitCode(),
 			$this->getIEngine()->getContext()->getModuleId(),
@@ -1012,7 +1030,8 @@ class Engine
 
 		$this->throwError(
 			self::ERRORS['LIMIT_IS_EXCEEDED'],
-			$suffixErrorCode
+			$suffixErrorCode,
+			$reservedRequest->getTypeLimit(),
 		);
 	}
 
@@ -1021,6 +1040,7 @@ class Engine
 	 *
 	 * @return void
 	 * @throws \RuntimeException If the shared monthly pool cannot be charged (not reported to onError()).
+	 *   Under the West AI tariff policy the failure is reported to onError() as ACCOUNTING_UNAVAILABLE.
 	 */
 	public function completionsInQueue(): void
 	{
@@ -1056,9 +1076,14 @@ class Engine
 	 *
 	 * @param string $errorCode Error code.
 	 * @param string|null $suffixErrorCode Suffix error code.
+	 * @param TypeLimit|null $limitReason Limit that refused the request, if the error is a refusal.
 	 * @return void
 	 */
-	private function throwError(string $errorCode, ?string $suffixErrorCode = null): void
+	private function throwError(
+		string $errorCode,
+		?string $suffixErrorCode = null,
+		?TypeLimit $limitReason = null,
+	): void
 	{
 		$customData = null;
 		$rewriteErrorMessage = null;
@@ -1100,9 +1125,11 @@ class Engine
 		// says Vibe+, the region falls back to 'ru'. Such a zone stays non-west, as it was before.
 		$isWestZoneLimit = $isPlainLimitError && $this->isWestZone();
 
-		// Vibe+ portals get one of the three limit states; the message and the promoter both come
+		// Vibe+ portals get one of the limit states; the message and the promoter both come
 		// from the service, so this path and the cloud mapper cannot diverge.
-		$vibePlusMessage = $isWestZoneLimit ? $this->getVibePlusUpsellService()->resolveLimitMessage() : null;
+		$vibePlusMessage = $isWestZoneLimit
+			? $this->getVibePlusUpsellService()->resolveLimitMessage($limitReason)
+			: null;
 
 		if ($vibePlusMessage !== null)
 		{
@@ -1113,6 +1140,7 @@ class Engine
 			if (
 				$vibePlusMessage->state === VibePlusLimitState::BuyWithDemo
 				|| $vibePlusMessage->state === VibePlusLimitState::BuyWithoutDemo
+				|| $vibePlusMessage->state === VibePlusLimitState::UpgradeVibePlus
 			)
 			{
 				$customData['sliderCode'] = $vibePlusMessage->sliderCode;
@@ -1137,6 +1165,25 @@ class Engine
 				$customData
 			),
 		);
+	}
+
+	/**
+	 * Reports that the limit could not be checked or charged. It is not an exceeded limit:
+	 * no limit analytics, no slider and no upgrade offer.
+	 */
+	private function throwAccountingUnavailable(): void
+	{
+		$message = Loc::getMessage('AI_ENGINE_ERROR_ACCOUNTING_UNAVAILABLE');
+
+		$this->internalErrorCallback(new Error(
+			$message,
+			self::ERRORS['ACCOUNTING_UNAVAILABLE'],
+			[
+				'accountingUnavailable' => true,
+				'msgForIm' => $message,
+				'showSliderWithMsg' => false,
+			],
+		));
 	}
 
 	protected function getVibePlusUpsellService(): VibePlusUpsellService

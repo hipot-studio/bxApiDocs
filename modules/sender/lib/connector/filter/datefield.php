@@ -7,7 +7,6 @@
  */
 namespace Bitrix\Sender\Connector\Filter;
 
-use Bitrix\Main\Application;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\UI\Filter\Options as FilterOptions;
 use Bitrix\Main\UI\Filter\AdditionalDateType;
@@ -282,14 +281,15 @@ class DateField extends AbstractField
 
 	private function getFilterYearLess($tag, $value, $operation =  "=", $fromValue = null)
 	{
-		$addOneYear = '';
 		$date = new Date($value);
+		// the day of the year as MMDD; a bound moved to the next year outranks every day of the current one
+		$bound = (int)$date->format('m') * 100 + (int)$date->format('d');
 		if ($fromValue)
 		{
 			$dateFrom = new Date($fromValue);
 			if ($dateFrom->getTimestamp() > $date->getTimestamp())
 			{
-				$addOneYear = '+ 1';
+				$bound += 10000;
 			}
 		}
 
@@ -323,16 +323,9 @@ class DateField extends AbstractField
 		}
 		// end hack
 
-		$sqlHelper = Application::getConnection()->getSqlHelper();
-
-		$charDate = $sqlHelper->getConcatFunction(
-			"(EXTRACT(YEAR from %s) $addOneYear)",
-			"'-{$date->format('m')}-{$date->format('d')}'"
-		);
-		$sqlDate = $sqlHelper->getDatetimeToDateFunction($charDate); // char -> date conversion
-
-		// the bound is a day, while the field may carry the time of day: days are compared
-		$sqlField = $sqlHelper->getDatetimeToDateFunction('%s');
+		// the day is compared as a number: a date built from a year below 1000 as a string is read
+		// by the database as a two-digit year, so 0086 would turn into 1986
+		$dayOfField = '(EXTRACT(MONTH from %s) * 100 + EXTRACT(DAY from %s))';
 
 		return (new RuntimeFilter())
 			->setFilter(
@@ -341,7 +334,7 @@ class DateField extends AbstractField
 			)
 			->addRuntime([
 				'name' => $expressionFieldName,
-				'expression' => "case when $sqlField $operation $sqlDate then 1 else 0 end",
+				'expression' => "case when $dayOfField $operation $bound then 1 else 0 end",
 				'buildFrom' => [
 					$filterKey,
 					$filterKey

@@ -10,6 +10,8 @@ use Bitrix\Rest\APAuth;
 use Bitrix\Rest\OAuth;
 use Bitrix\Voximplant\Integration;
 use Bitrix\Voximplant\Rest;
+use Bitrix\Voximplant\Routing\AnswerLog;
+use Bitrix\Voximplant\Routing\AnswerPolicy;
 use Bitrix\Voximplant\Security;
 use Bitrix\Voximplant\StatisticTable;
 
@@ -612,7 +614,12 @@ class CVoxImplantRestService extends IRestService
 					switch ($field)
 					{
 						case 'CALL_START_DATE':
-							$value = CRestUtil::unConvertDateTime($value, true);
+							$value = self::convertStatisticFilterDate($value, $operation);
+							if ($value === null)
+							{
+								unset($arFilter[$key]);
+								continue 2;
+							}
 							break;
 						case 'CALL_TYPE':
 							$field = 'INCOMING';
@@ -655,6 +662,45 @@ class CVoxImplantRestService extends IRestService
 		}
 
 		return $arFilter;
+	}
+
+	/**
+	 * Converts REST date filter value to the site format.
+	 * Values that are not recognized as a date are dropped, as they cannot be passed to SQL.
+	 * A range keeps its meaning only with both bounds, so it is dropped as a whole.
+	 *
+	 * @param mixed $value
+	 * @param string $operation
+	 * @return string|array|null Null if there is no valid date left.
+	 */
+	private static function convertStatisticFilterDate($value, string $operation)
+	{
+		if (is_array($value))
+		{
+			$dates = array_map(static fn($item) => self::convertStatisticFilterDateItem($item), array_values($value));
+			$validDates = array_values(array_filter($dates, static fn($date) => $date !== null));
+			$isRange = in_array($operation, ['><', '!><'], true);
+			if (empty($validDates) || ($isRange && count($validDates) !== count($dates)))
+			{
+				return null;
+			}
+
+			return $validDates;
+		}
+
+		return self::convertStatisticFilterDateItem($value);
+	}
+
+	private static function convertStatisticFilterDateItem($value): ?string
+	{
+		if (!is_string($value) && !is_int($value))
+		{
+			return null;
+		}
+
+		$date = CRestUtil::unConvertDateTime((string)$value, true);
+
+		return $date === false ? null : $date;
 	}
 
 	private static function filterSortParam(string $field): ?string
@@ -1137,20 +1183,69 @@ class CVoxImplantRestService extends IRestService
 			throw new \Bitrix\Rest\RestException("This method is only available for internal usage.", "WRONG_AUTH_TYPE", \CRestServer::STATUS_FORBIDDEN);
 		}
 
-		$call = \Bitrix\Voximplant\Model\CallTable::getByCallId($params['CALL_ID']);
+		$startTime = microtime(true);
+		$callId = (string)($params['CALL_ID'] ?? '');
+		$userId = (int)static::getCurrentUserId();
+		$debugInfo = is_array($params['DEBUG_INFO'] ?? null) ? $params['DEBUG_INFO'] : [];
+		$answerLog = new AnswerLog();
 
-		if ($call)
+		$call = \Bitrix\Voximplant\Call::load($callId);
+		if (!$call)
 		{
-			\Bitrix\Voximplant\Model\CallTable::update($call['ID'], [
-				'STATUS' => \Bitrix\Voximplant\Model\CallTable::STATUS_CONNECTING
-			]);
+			$answerLog->write(
+				'sendReady',
+				$callId,
+				$userId,
+				null,
+				Bitrix\Rest\RestException::ERROR_NOT_FOUND,
+				static::getElapsedMs($startTime),
+				$debugInfo
+			);
+			throw new Bitrix\Rest\RestException(
+				"Call is not found, or already finished",
+				Bitrix\Rest\RestException::ERROR_NOT_FOUND,
+				CRestServer::STATUS_NOT_FOUND
+			);
 		}
 
-		CVoxImplantIncoming::SendCommand([
-			'CALL_ID' => $params['CALL_ID'],
-			'COMMAND' => CVoxImplantIncoming::RULE_USER,
-			'USER_ID' => static::getCurrentUserId()
-		]);
+		$callStatus = (string)$call->getStatus();
+		$userStatus = $call->getUsers()[$userId]['STATUS'] ?? null;
+		$error = AnswerPolicy::checkReady($callStatus, $userStatus);
+		if ($error !== null)
+		{
+			$elapsedMs = static::getElapsedMs($startTime);
+			$answerLog->write('sendReady', $callId, $userId, $callStatus, $error, $elapsedMs, $debugInfo);
+			throw new Bitrix\Rest\RestException("Call is no longer offered to the user", $error);
+		}
+
+		$call->updateUserStatus($userId, \Bitrix\Voximplant\Model\CallUserTable::STATUS_CONNECTING);
+		$call->updateStatus(\Bitrix\Voximplant\Model\CallTable::STATUS_CONNECTING);
+
+		$result = static::sendUserCommand($callId, $userId);
+
+		if (!$result->isSuccess())
+		{
+			static::restoreStatusesAfterFailedReady($callId, $userId, $callStatus, (string)$userStatus);
+
+			$errors = $result->getErrors();
+			$answerLog->write(
+				'sendReady',
+				$callId,
+				$userId,
+				$callStatus,
+				(string)$errors[0]->getCode(),
+				static::getElapsedMs($startTime),
+				$debugInfo
+			);
+			throw new Bitrix\Rest\RestException($errors[0]->getMessage(), $errors[0]->getCode());
+		}
+
+		$elapsedMs = static::getElapsedMs($startTime);
+		$answerLog->write('sendReady', $callId, $userId, $callStatus, null, $elapsedMs, $debugInfo);
+
+		return [
+			"SUCCESS" => true
+		];
 	}
 
 	/**
@@ -1165,30 +1260,59 @@ class CVoxImplantRestService extends IRestService
 			throw new \Bitrix\Rest\RestException("This method is only available for internal usage.", "WRONG_AUTH_TYPE", \CRestServer::STATUS_FORBIDDEN);
 		}
 
-		$callId = $params['CALL_ID'];
-		$userId = static::getCurrentUserId();
-		$call = \Bitrix\Voximplant\Model\CallTable::getByCallId($callId);
+		$startTime = microtime(true);
+		$callId = (string)($params['CALL_ID'] ?? '');
+		$userId = (int)static::getCurrentUserId();
+		$answerLog = new AnswerLog();
+
+		$call = \Bitrix\Voximplant\Call::load($callId);
 		if (!$call)
 		{
+			$answerLog->write(
+				'answer',
+				$callId,
+				$userId,
+				null,
+				Bitrix\Rest\RestException::ERROR_NOT_FOUND,
+				static::getElapsedMs($startTime)
+			);
 			throw new Bitrix\Rest\RestException("Call is not found, or already finished", Bitrix\Rest\RestException::ERROR_NOT_FOUND, CRestServer::STATUS_NOT_FOUND);
 		}
 
-		if ($call['STATUS'] !== \Bitrix\Voximplant\Model\CallTable::STATUS_WAITING)
+		$callStatus = (string)$call->getStatus();
+		$userStatus = $call->getUsers()[$userId]['STATUS'] ?? null;
+		$error = AnswerPolicy::checkAnswer($callStatus, $userStatus);
+		if ($error !== null)
 		{
-			throw new Bitrix\Rest\RestException("Call is already answered", "ERROR_WRONG_STATE");
+			$answerLog->write('answer', $callId, $userId, $callStatus, $error, static::getElapsedMs($startTime));
+			$message = $error === AnswerPolicy::ERROR_WRONG_STATE
+				? "Call is already answered"
+				: "Call is no longer offered to the user"
+			;
+			throw new Bitrix\Rest\RestException($message, $error);
 		}
 
 		$result = CVoxImplantIncoming::SendCommand(
 			[
 				'CALL_ID' => $callId,
-				'COMMAND' => CVoxImplantIncoming::RULE_WAIT
+				'COMMAND' => CVoxImplantIncoming::RULE_WAIT,
+				'ANSWER' => 'Y',
 			],
-			true
+			true,
+			CVoxImplantIncoming::ANSWER_COMMAND_TIMEOUT
 		);
 
 		if (!$result->isSuccess())
 		{
 			$errors = $result->getErrors();
+			$answerLog->write(
+				'answer',
+				$callId,
+				$userId,
+				$callStatus,
+				(string)$errors[0]->getCode(),
+				static::getElapsedMs($startTime)
+			);
 			throw new Bitrix\Rest\RestException($errors[0]->getMessage(), $errors[0]->getCode());
 		}
 
@@ -1197,6 +1321,8 @@ class CVoxImplantRestService extends IRestService
 			'USER_ID' => $userId,
 			'CALL_ID' => $callId,
 		]);
+
+		$answerLog->write('answer', $callId, $userId, $callStatus, null, static::getElapsedMs($startTime));
 
 		return [
 			"SUCCESS" => true
@@ -1753,6 +1879,11 @@ class CVoxImplantRestService extends IRestService
 			throw new \Bitrix\Rest\RestException('CALL_ID must be a string', 'INVALID_ARGUMENT');
 		}
 
+		if (is_numeric($params['DURATION']) && $params['DURATION'] < 0)
+		{
+			throw new \Bitrix\Rest\RestException('DURATION must be non-negative', 'INVALID_ARGUMENT');
+		}
+
 		$result = Rest\Helper::finishExternalCall([
 			'CALL_ID' => $callId,
 			'USER_ID' => $userId,
@@ -1877,6 +2008,10 @@ class CVoxImplantRestService extends IRestService
 			if ($messageFields['SIDE'] !== \Bitrix\Voximplant\Transcript::SIDE_CLIENT && $messageFields['SIDE'] !== \Bitrix\Voximplant\Transcript::SIDE_USER)
 			{
 				throw new \Bitrix\Rest\RestException('MESSAGES[' . $k . '][SIDE] should be either Client or User');
+			}
+			if (!array_key_exists('START_TIME', $messageFields) || $messageFields['START_TIME'] === null)
+			{
+				throw new \Bitrix\Rest\RestException('MESSAGES[' . $k . '][START_TIME] should be set');
 			}
 			if ((int)$messageFields['START_TIME'] < 0)
 			{
@@ -2163,6 +2298,75 @@ class CVoxImplantRestService extends IRestService
 	{
 		global $USER;
 		return $USER->getId();
+	}
+
+	/**
+	 * Sends the "user" command to the scenario and waits for the response no longer than the answer timeout.
+	 */
+	protected static function sendUserCommand(string $callId, int $userId): \Bitrix\Main\Result
+	{
+		return CVoxImplantIncoming::SendCommand(
+			[
+				'CALL_ID' => $callId,
+				'COMMAND' => CVoxImplantIncoming::RULE_USER,
+				'USER_ID' => $userId,
+			],
+			true,
+			CVoxImplantIncoming::ANSWER_COMMAND_TIMEOUT
+		);
+	}
+
+	/**
+	 * Returns the statuses set before the "user" command to their previous values when the command is not delivered.
+	 * The command may have been executed with the response lost, and the scenario may have connected the call
+	 * in another hit meanwhile. So the rollback is conditional on the database values, not on the loaded call:
+	 * statuses changed meanwhile by the scenario or by another operator are kept.
+	 */
+	private static function restoreStatusesAfterFailedReady(
+		string $callId,
+		int $userId,
+		string $callStatus,
+		string $userStatus
+	): void
+	{
+		$call = \Bitrix\Voximplant\Call::load($callId);
+		if (!$call)
+		{
+			return;
+		}
+
+		$userConnecting = \Bitrix\Voximplant\Model\CallUserTable::STATUS_CONNECTING;
+		if ($userStatus !== $userConnecting)
+		{
+			\Bitrix\Voximplant\Model\CallUserTable::updateBatch(
+				['STATUS' => $userStatus],
+				['=CALL_ID' => $callId, '=USER_ID' => $userId, '=STATUS' => $userConnecting]
+			);
+		}
+
+		$callConnecting = \Bitrix\Voximplant\Model\CallTable::STATUS_CONNECTING;
+		if ($callStatus !== $callConnecting)
+		{
+			$hasOtherConnectingUser = \Bitrix\Voximplant\Model\CallUserTable::getCount([
+				'=CALL_ID' => $callId,
+				'!=USER_ID' => $userId,
+				'=STATUS' => $userConnecting,
+			]) > 0;
+			if (!$hasOtherConnectingUser)
+			{
+				\Bitrix\Voximplant\Model\CallTable::updateBatch(
+					['STATUS' => $callStatus],
+					['=CALL_ID' => $callId, '=STATUS' => $callConnecting]
+				);
+			}
+		}
+
+		$call->reloadStatuses();
+	}
+
+	private static function getElapsedMs(float $startTime): int
+	{
+		return (int)round((microtime(true) - $startTime) * 1000);
 	}
 }
 ?>

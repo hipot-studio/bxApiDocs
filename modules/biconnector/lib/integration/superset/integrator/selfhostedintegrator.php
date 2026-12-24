@@ -2302,7 +2302,12 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 	/**
 	 * @inheritDoc
 	 */
-	public function getChartById(int $id, ?User $user = null): IntegratorResponse
+	public function getChartById(
+		int $id,
+		?User $user = null,
+		int $streamTimeout = 0,
+		bool $arbitrateServiceFailure = true,
+	): IntegratorResponse
 	{
 		$actAs = $user !== null && $this->isActAsEnabled();
 		$handler = function (IntegratorRequest $request) use ($id, $actAs): IntegratorResponse {

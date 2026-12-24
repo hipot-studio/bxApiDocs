@@ -145,7 +145,7 @@ class AiCopilotChatBot extends Base
 			'PROPERTIES' => [
 				'NAME' => Loc::getMessage(
 					'IMBOT_COPILOT_BOT_NAME_MSGVER_1',
-					['#COPILOT_NAME#' => self::getBotName()],
+					['#COPILOT_NAME#' => self::getBotStoredName()],
 					$languageId
 				),
 				'COLOR' => 'COPILOT',
@@ -320,7 +320,7 @@ class AiCopilotChatBot extends Base
 			'PROPERTIES' => [
 				'NAME' => Loc::getMessage(
 					'IMBOT_COPILOT_BOT_NAME_MSGVER_1',
-					['#COPILOT_NAME#' => self::getBotName()],
+					['#COPILOT_NAME#' => self::getBotStoredName()],
 					$languageId
 				),
 				'COLOR' => 'COPILOT',
@@ -646,6 +646,13 @@ class AiCopilotChatBot extends Base
 		$chat = Im\V2\Chat::getInstance($chatId);
 
 		$preparedFields = \CIMMessenger::prepareFieldsForMessageObject($messageFields);
+		if (isset($preparedFields['FILES']))
+		{
+			$preparedFields['FILES'] = array_map(
+				static fn(array|int|string $file): int => (int)(is_array($file) ? $file['id'] : $file),
+				$preparedFields['FILES'],
+			);
+		}
 		$preparedFields['ID'] = $messageId;
 		$targetMessage = (new Message())->fill(['PARAMS' => $preparedFields['PARAMS'] ?? []]);
 		$targetMessage->load($preparedFields);
@@ -894,6 +901,8 @@ class AiCopilotChatBot extends Base
 		return [
 			'generationSource' => $messageFields['PARAMS'][AiAssistantImBot::PARAM_GENERATION_SOURCE] ?? null,
 			'research' => ($messageFields['PARAMS']['COPILOT_RESEARCH'] ?? null) === 'Y',
+			// A literal key: an older im has no such constant.
+			'surface' => $messageFields['PARAMS']['COPILOT_SURFACE'] ?? null,
 		] + self::buildMcpSelectionParams($messageFields);
 	}
 
@@ -1058,7 +1067,15 @@ class AiCopilotChatBot extends Base
 		];
 
 		$chat = $params['CHAT'];
-		$context = self::getContext(self::CONTEXT_MODULE, self::CONTEXT_ID, $contextParams);
+		// The answer is the request of the question author, not of whoever runs the hit: the queue callback
+		// checks the access of this user to the chat. A message without an author keeps the user of the hit.
+		$authorId = (int)$params['MESSAGE']->getAuthorId();
+		$context = self::getContext(
+			self::CONTEXT_MODULE,
+			self::CONTEXT_ID,
+			$contextParams,
+			$authorId > 0 ? $authorId : null
+		);
 		$engine = self::getEngineByChat($chat, $context);
 
 		if ($engine instanceof AI\Engine)
@@ -1277,7 +1294,12 @@ class AiCopilotChatBot extends Base
 			return;
 		}
 
-		$messageId = $parameters['message_id'] ?? null;
+		if (!self::isQueueJobChatAllowed($hash, $engine, $chatId))
+		{
+			return;
+		}
+
+		$triggerMessage = self::getQueueJobTriggerMessage($parameters['message_id'] ?? null, $chatId);
 		$byMention = ($parameters['by_mention'] ?? 'N') === 'Y';
 
 		if (!empty($result->getPrettifiedData()))
@@ -1295,10 +1317,13 @@ class AiCopilotChatBot extends Base
 				$chatId,
 				($result?->getBBCodeData() ?? $result->getPrettifiedData()),
 				true,
-				(int)$messageId
+				$triggerMessage?->getMessageId()
 			);
-			$message = new Message((int)$messageId);
-			$messageText = $message->getMessage();
+
+			if ($triggerMessage === null)
+			{
+				return;
+			}
 
 			$receiveResult = new Result();
 			if ($error)
@@ -1306,20 +1331,17 @@ class AiCopilotChatBot extends Base
 				$receiveResult->addError($error);
 			}
 
-			(new CopilotAnalytics($message->getChat()))
-				->withContextUser($message->getAuthorId())
-				->addReceive($receiveResult, $message, $byMention)
+			(new CopilotAnalytics($triggerMessage->getChat()))
+				->withContextUser($triggerMessage->getAuthorId())
+				->addReceive($receiveResult, $triggerMessage, $byMention)
 			;
 
-			if (!isset($messageId))
-			{
-				return;
-			}
 			if (!self::isDialogHasDefaultTitle($chat))
 			{
 				return;
 			}
 
+			$messageText = $triggerMessage->getMessage();
 			if (is_string($messageText) && strlen($messageText) >= 30)
 			{
 				Main\Application::getInstance()->addBackgroundJob(
@@ -1328,14 +1350,66 @@ class AiCopilotChatBot extends Base
 						[
 							'CHAT_ID' => $chatId,
 							'MESSAGE' => $messageText,
-							'MESSAGE_ID' => (int)$messageId,
-							'FROM_USER_ID' => $message->getAuthorId(),
+							'MESSAGE_ID' => $triggerMessage->getMessageId(),
+							'FROM_USER_ID' => $triggerMessage->getAuthorId(),
 						],
 						$chat,
 					]
 				);
 			}
 		}
+	}
+
+	/**
+	 * The context of a queue job is stored data and is not trusted: the job acts in the chat only
+	 * when the user of the job has access to it. A job without a user (background summary) is the bot's own.
+	 * checkAccess is read access, not a permission to post: it stops jobs of users outside the chat,
+	 * not answers in a chat where the user may only read.
+	 */
+	private static function isQueueJobChatAllowed(string $hash, AI\Engine\IEngine $engine, int $chatId): bool
+	{
+		$userId = $engine->getContext()->getUserId();
+		if ($userId <= 0)
+		{
+			return true;
+		}
+
+		if (Im\V2\Chat::getInstance($chatId)->checkAccess($userId)->isSuccess())
+		{
+			return true;
+		}
+
+		ImBot\Log::write(
+			[
+				'hash' => $hash,
+				'chatId' => $chatId,
+				'userId' => $userId,
+				'contextId' => $engine->getContext()->getContextId(),
+			],
+			'AI QUEUE DENIED:'
+		);
+
+		return false;
+	}
+
+	/**
+	 * The message the job answers, only when it belongs to the chat of the job.
+	 */
+	private static function getQueueJobTriggerMessage(mixed $messageId, int $chatId): ?Message
+	{
+		$messageId = (int)$messageId;
+		if ($messageId <= 0)
+		{
+			return null;
+		}
+
+		$message = new Message($messageId);
+		if (!$message->getMessageId() || (int)$message->getChatId() !== $chatId)
+		{
+			return null;
+		}
+
+		return $message;
 	}
 
 	/**
@@ -1374,20 +1448,27 @@ class AiCopilotChatBot extends Base
 			return;
 		}
 
-		$messageId = $parameters['message_id'] ?? null;
 		$byMention = ($parameters['by_mention'] ?? 'N') === 'Y';
-		if ($messageId && Loader::includeModule('im'))
+		if (Loader::includeModule('im'))
 		{
-			$receiveResult = new Result();
-			if ($error)
+			if (!self::isQueueJobChatAllowed($hash, $engine, $chatId))
 			{
-				$receiveResult->addError($error);
+				return;
 			}
-			$message = new Message($messageId);
-			(new CopilotAnalytics($message->getChat()))
-				->withContextUser($message->getAuthorId())
-				->addReceive($receiveResult, $message, $byMention)
-			;
+
+			$triggerMessage = self::getQueueJobTriggerMessage($parameters['message_id'] ?? null, $chatId);
+			if ($triggerMessage !== null)
+			{
+				$receiveResult = new Result();
+				if ($error)
+				{
+					$receiveResult->addError($error);
+				}
+				(new CopilotAnalytics($triggerMessage->getChat()))
+					->withContextUser($triggerMessage->getAuthorId())
+					->addReceive($receiveResult, $triggerMessage, $byMention)
+				;
+			}
 		}
 
 		ImBot\Log::write(
@@ -1941,6 +2022,14 @@ class AiCopilotChatBot extends Base
 	public static function isMemoryContextEnabled(): bool
 	{
 		return Option::get(self::MODULE_ID, 'enableCopilotMemoryContext', 'N') === 'Y';
+	}
+
+	/**
+	 * The stored account name keeps the previous West brand; Cowork is applied only when the name is read.
+	 */
+	protected static function getBotStoredName(): string
+	{
+		return AI\Integration\Ui\CopilotWestRenaming::getInstance()->isRenamed() ? 'CoPilot' : self::getBotName();
 	}
 
 	protected static function getBotName(): string

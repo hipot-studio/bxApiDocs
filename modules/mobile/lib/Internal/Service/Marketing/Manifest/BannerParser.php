@@ -20,7 +20,8 @@ use Bitrix\Mobile\Internal\Service\Marketing\Time\TimeWindow;
  * A key whose value is null is a key not given: an optional node takes its default, a required one is
  * missing. Any node the schema does not know rejects the banner: a banner shown to the wrong audience or
  * with a button that does nothing is worse than none. normalize() checks the node and returns its checked
- * form, scalars and arrays only, fit for a cache; build() trusts that form and makes the banner.
+ * form, scalars and arrays only, fit for a cache; build() trusts that form and makes the banner. check() goes
+ * through the same checks and reports every fault rather than the first.
  *
  * @phpstan-import-type NormalizedGroup from ConditionParser
  * @phpstan-import-type NormalizedStep from ConditionParser
@@ -112,37 +113,25 @@ final class BannerParser
 	 */
 	public function normalize(array $node): array
 	{
-		self::assertKnownKeys($node, self::BANNER_KEYS, '');
+		[, $normalized] = $this->checkBanner($node, ManifestFaults::firstOnly());
+		if ($normalized === null)
+		{
+			throw new \LogicException('A check that stops at the first fault gave no form');
+		}
 
-		$code = self::normalizeCode($node['code'] ?? null);
-		$placements = self::normalizePlacements($node['placements'] ?? null);
-		$schedule = self::optionalObject($node, 'schedule', '');
-		self::assertKnownKeys($schedule, self::SCHEDULE_KEYS, 'schedule');
-		$display = self::optionalObject($node, 'display', '');
-		self::assertKnownKeys($display, self::DISPLAY_KEYS, 'display');
+		return $normalized;
+	}
 
-		[$steps, $contents] = $this->normalizeStepsAndContents($node);
-		[$from, $to] = self::normalizePeriod($schedule);
+	/**
+	 * The checks of normalize() in the same order, each fault reported rather than the first thrown. The nodes
+	 * inside a node of a wrong kind are not checked; the content of a step is checked whatever the codes.
+	 */
+	public function check(array $node): BannerCheck
+	{
+		$faults = ManifestFaults::all();
+		[$code, $normalized] = $this->checkBanner($node, $faults);
 
-		return [
-			'code' => $code,
-			'placements' => $placements,
-			'priority' => self::normalizePriority($node['priority'] ?? 0),
-			'from' => $from,
-			'to' => $to,
-			'window' => self::normalizeWindow($schedule['window'] ?? null),
-			'limit' => isset($display['limit']) ? self::normalizeLimit($display['limit']) : null,
-			'dismiss' => isset($display['onDismiss'])
-				? self::normalizeDismiss($display['onDismiss'])
-				: BannerDismissMode::Forever->value,
-			'audience' => $this->conditions->normalizeGroup(
-				self::optionalObject($node, 'audience', '') ?: ['allOf' => []],
-				'audience',
-			),
-			'steps' => $steps,
-			'contents' => $contents,
-			'analytics' => self::normalizeAnalytics($node['analytics'] ?? null),
-		];
+		return new BannerCheck($faults->faults(), $code, $normalized);
 	}
 
 	/**
@@ -182,88 +171,201 @@ final class BannerParser
 	}
 
 	/**
-	 * Either steps, each with its own content, or one content for the whole banner.
+	 * The checks of a banner in their order, each fault reported to the receiver.
 	 *
-	 * @return array{0: list<NormalizedStep>|null, 1: array<string, NormalizedContent>} the checked steps and the
-	 *     contents by step code
+	 * @return array{0: ?string, 1: NormalizedBanner|null} the code when its check passed, and the checked form
+	 *     when the banner has no fault
+	 * @throws ManifestException when the receiver throws the fault
+	 */
+	private function checkBanner(array $node, ManifestFaults $faults): array
+	{
+		self::checkKnownKeys($node, self::BANNER_KEYS, '', $faults);
+
+		$code = self::checkCode($node['code'] ?? null, $faults);
+		$placements = self::checkPlacements($node['placements'] ?? null, $faults);
+		$schedule = self::optionalObject($node, 'schedule', '', $faults);
+		if ($schedule !== null)
+		{
+			self::checkKnownKeys($schedule, self::SCHEDULE_KEYS, 'schedule', $faults);
+		}
+
+		$display = self::optionalObject($node, 'display', '', $faults);
+		if ($display !== null)
+		{
+			self::checkKnownKeys($display, self::DISPLAY_KEYS, 'display', $faults);
+		}
+
+		[$steps, $contents] = $this->checkStepsAndContents($node, $faults);
+		[$from, $to] = self::checkPeriod($schedule ?? [], $faults);
+		$priority = self::checkPriority($node['priority'] ?? 0, $faults);
+		$window = self::checkWindow($schedule['window'] ?? null, $faults);
+		$limit = isset($display['limit']) ? self::checkLimit($display['limit'], $faults) : null;
+		$dismiss = isset($display['onDismiss'])
+			? self::checkDismiss($display['onDismiss'], $faults)
+			: BannerDismissMode::Forever->value
+		;
+		$audienceNode = self::optionalObject($node, 'audience', '', $faults);
+		$audience = $audienceNode === null
+			? null
+			: $this->conditions->checkGroup($audienceNode ?: ['allOf' => []], 'audience', $faults)
+		;
+		$analytics = self::checkAnalytics($node['analytics'] ?? null, $faults);
+
+		$isValid = $faults->isEmpty()
+			&& $code !== null
+			&& $placements !== null
+			&& $contents !== null
+			&& $priority !== null
+			&& $dismiss !== null
+			&& $audience !== null
+			&& $analytics !== null
+		;
+		if (!$isValid)
+		{
+			return [$code, null];
+		}
+
+		return [
+			$code,
+			[
+				'code' => $code,
+				'placements' => $placements,
+				'priority' => $priority,
+				'from' => $from,
+				'to' => $to,
+				'window' => $window,
+				'limit' => $limit,
+				'dismiss' => $dismiss,
+				'audience' => $audience,
+				'steps' => $steps,
+				'contents' => $contents,
+				'analytics' => $analytics,
+			],
+		];
+	}
+
+	/**
+	 * Either steps, each with its own content, or one content for the whole banner. The kind, the keys and the
+	 * content of every step come first, then the codes and conditions of the steps, then their contents by the
+	 * index of the step: a step of a wrong kind drops out of the steps, and a bad or repeated code keeps no
+	 * content from being checked.
+	 *
+	 * @return array{0: list<NormalizedStep>|null, 1: array<string, NormalizedContent>|null} the checked steps and
+	 *     the contents by step code; null when they have a fault
 	 * @throws ManifestException
 	 */
-	private function normalizeStepsAndContents(array $node): array
+	private function checkStepsAndContents(array $node, ManifestFaults $faults): array
 	{
 		$hasSteps = isset($node['steps']);
 		$hasContent = isset($node['content']);
 		if ($hasSteps && $hasContent)
 		{
-			throw new ManifestException('content', 'a banner has either steps with their contents or one content');
+			$faults->add('content', 'a banner has either steps with their contents or one content');
+
+			return [null, null];
 		}
 
 		if (!$hasSteps)
 		{
 			if (!$hasContent || !is_array($node['content']))
 			{
-				throw new ManifestException('content', 'a banner without steps needs a content');
+				$faults->add('content', 'a banner without steps needs a content');
+
+				return [null, null];
 			}
 
-			return [null, [BannerDefinition::COMMON_CONTENT => self::normalizeContent($node['content'], 'content')]];
+			$content = self::checkContent($node['content'], 'content', $faults);
+
+			return [null, $content === null ? null : [BannerDefinition::COMMON_CONTENT => $content]];
 		}
 
 		$steps = $node['steps'];
 		if (!is_array($steps) || $steps === [] || !array_is_list($steps))
 		{
-			throw new ManifestException('steps', 'steps must be a non-empty list');
+			$faults->add('steps', 'steps must be a non-empty list');
+
+			return [null, null];
 		}
 
 		$conditions = [];
-		$contents = [];
+		$contentNodes = [];
+		$isValid = true;
 		foreach ($steps as $index => $step)
 		{
 			$path = 'steps[' . $index . ']';
 			if (!is_array($step))
 			{
-				throw new ManifestException($path, 'a step must be an object');
+				$faults->add($path, 'a step must be an object');
+				$isValid = false;
+
+				continue;
 			}
 
-			self::assertKnownKeys($step, self::STEP_KEYS, $path);
+			$isValid = self::checkKnownKeys($step, self::STEP_KEYS, $path, $faults) && $isValid;
 			if (!isset($step['content']) || !is_array($step['content']))
 			{
-				throw new ManifestException($path . '.content', 'every step needs its content');
+				$faults->add($path . '.content', 'every step needs its content');
+				$isValid = false;
+			}
+			else
+			{
+				$contentNodes[$index] = $step['content'];
 			}
 
-			unset($step['content']);
-			$conditions[$index] = $step;
+			$conditions[$index] = array_intersect_key($step, ['code' => true, 'when' => true]);
 		}
 
-		$normalizedSteps = $this->conditions->normalizeChoice($conditions, 'steps');
+		$normalizedSteps = $this->conditions->checkChoice($conditions, 'steps', $faults);
+		$contents = [];
+		foreach ($contentNodes as $index => $contentNode)
+		{
+			$content = self::checkContent($contentNode, 'steps[' . $index . '].content', $faults);
+			if ($content === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$contents[$index] = $content;
+		}
+
+		if (!$isValid || $normalizedSteps === null)
+		{
+			return [null, null];
+		}
+
+		// Every step is checked and none has dropped out, so a checked step stands at the index of its step.
+		$contentsByCode = [];
 		foreach ($normalizedSteps as $index => $normalizedStep)
 		{
-			$contents[$normalizedStep['code']] = self::normalizeContent(
-				$steps[$index]['content'],
-				'steps[' . $index . '].content',
-			);
+			$contentsByCode[$normalizedStep['code']] = $contents[$index];
 		}
 
-		return [$normalizedSteps, $contents];
+		return [$normalizedSteps, $contentsByCode];
 	}
 
 	/**
-	 * @return NormalizedContent
+	 * Only the action is checked when the kind is bad: which keys and fields the content takes is not known.
+	 *
+	 * @return NormalizedContent|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeContent(array $content, string $path): array
+	private static function checkContent(array $content, string $path, ManifestFaults $faults): ?array
 	{
 		$kind = $content['kind'] ?? null;
 		if (!is_string($kind) || !isset(self::FIELDS[$kind]))
 		{
-			throw new ManifestException(
-				$path . '.kind',
-				'the kind must be one of ' . implode(', ', array_keys(self::FIELDS)),
-			);
+			$faults->add($path . '.kind', 'the kind must be one of ' . implode(', ', array_keys(self::FIELDS)));
+			self::checkAction($content['action'] ?? null, $path . '.action', $faults);
+
+			return null;
 		}
 
 		$fieldRules = self::FIELDS[$kind];
-		self::assertKnownKeys($content, ['kind', 'action', ...array_keys($fieldRules)], $path);
+		$isValid = self::checkKnownKeys($content, ['kind', 'action', ...array_keys($fieldRules)], $path, $faults);
 
-		$action = self::normalizeAction($content['action'] ?? null, $path . '.action');
+		$action = self::checkAction($content['action'] ?? null, $path . '.action', $faults);
 
 		$fields = [];
 		foreach ($fieldRules as $name => $isRequired)
@@ -272,23 +374,32 @@ final class BannerParser
 			{
 				if ($isRequired)
 				{
-					throw new ManifestException($path . '.' . $name, 'the field is required for "' . $kind . '"');
+					$faults->add($path . '.' . $name, 'the field is required for "' . $kind . '"');
+					$isValid = false;
 				}
 
 				continue;
 			}
 
-			$fields[$name] = self::normalizeText($content[$name], $path . '.' . $name, $name === 'imageUrl');
+			$text = self::checkText($content[$name], $path . '.' . $name, $name === 'imageUrl', $faults);
+			if ($text === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$fields[$name] = $text;
 		}
 
-		return ['kind' => $kind, 'fields' => $fields, 'action' => $action];
+		return $isValid && $action !== null ? ['kind' => $kind, 'fields' => $fields, 'action' => $action] : null;
 	}
 
 	/**
-	 * @return NormalizedAction
+	 * @return NormalizedAction|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeAction(mixed $action, string $path): string|array
+	private static function checkAction(mixed $action, string $path, ManifestFaults $faults): string|array|null
 	{
 		if (is_string($action) && in_array($action, self::ACTIONS, true))
 		{
@@ -297,87 +408,109 @@ final class BannerParser
 
 		if (!is_array($action) || ($action['type'] ?? null) !== 'external')
 		{
-			throw new ManifestException($path, 'expected a known action or an external link');
+			$faults->add($path, 'expected a known action or an external link');
+
+			return null;
 		}
 
-		self::assertKnownKeys($action, ['type', 'url'], $path);
+		$isValid = self::checkKnownKeys($action, ['type', 'url'], $path, $faults);
 		$url = $action['url'] ?? null;
 		if (!is_string($url) || !self::isSafeUrl($url, ['http', 'https']))
 		{
-			throw new ManifestException($path . '.url', 'expected an absolute http or https URL without credentials');
+			$faults->add($path . '.url', 'expected an absolute http or https URL without credentials');
+
+			return null;
 		}
 
-		return ['type' => 'external', 'url' => $url];
+		return $isValid ? ['type' => 'external', 'url' => $url] : null;
 	}
 
 	/**
-	 * A string, or a dictionary of strings by language.
+	 * A string, or a dictionary of strings by language; the text of a bad language is not checked.
 	 *
-	 * @return NormalizedText
+	 * @return NormalizedText|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeText(mixed $value, string $path, bool $isUrl): string|array
+	private static function checkText(
+		mixed $value,
+		string $path,
+		bool $isUrl,
+		ManifestFaults $faults,
+	): string|array|null
 	{
 		if (!is_array($value))
 		{
-			self::assertText($value, $path, $isUrl);
-
-			return $value;
+			return self::isText($value, $path, $isUrl, $faults) ? $value : null;
 		}
 
 		if ($value === [])
 		{
-			throw new ManifestException($path, 'a dictionary of texts must name a language');
+			$faults->add($path, 'a dictionary of texts must name a language');
+
+			return null;
 		}
 
 		$texts = [];
+		$isValid = true;
 		foreach ($value as $languageId => $text)
 		{
 			if (!is_string($languageId) || preg_match(self::LANGUAGE_PATTERN, $languageId) !== 1)
 			{
-				throw new ManifestException(
-					$path . '.' . $languageId,
-					'a language must match ' . self::LANGUAGE_PATTERN,
-				);
+				$faults->add($path . '.' . $languageId, 'a language must match ' . self::LANGUAGE_PATTERN);
+				$isValid = false;
+
+				continue;
 			}
 
-			self::assertText($text, $path . '.' . $languageId, $isUrl);
+			if (!self::isText($text, $path . '.' . $languageId, $isUrl, $faults))
+			{
+				$isValid = false;
+
+				continue;
+			}
+
 			$texts[$languageId] = $text;
 		}
 
-		return $texts;
+		return $isValid ? $texts : null;
 	}
 
 	/**
-	 * @phpstan-assert string $text
-	 * @psalm-assert string $text
+	 * @phpstan-assert-if-true string $text
+	 * @psalm-assert-if-true string $text
 	 * @throws ManifestException
 	 */
-	private static function assertText(mixed $text, string $path, bool $isUrl): void
+	private static function isText(mixed $text, string $path, bool $isUrl, ManifestFaults $faults): bool
 	{
 		if ($isUrl)
 		{
 			if (!is_string($text) || !self::isSafeUrl($text, ['https']))
 			{
-				throw new ManifestException($path, 'an image must be an absolute https URL without credentials');
+				$faults->add($path, 'an image must be an absolute https URL without credentials');
+
+				return false;
 			}
 
-			return;
+			return true;
 		}
 
 		if (!is_string($text) || $text === '' || mb_strlen($text) > self::MAX_TEXT_LENGTH)
 		{
-			throw new ManifestException(
+			$faults->add(
 				$path,
 				'a text must be a non-empty string of ' . self::MAX_TEXT_LENGTH . ' characters at most',
 			);
+
+			return false;
 		}
+
+		return true;
 	}
 
 	/**
 	 * @throws ManifestException
 	 */
-	private static function normalizeCode(mixed $code): string
+	private static function checkCode(mixed $code, ManifestFaults $faults): ?string
 	{
 		$isValid = is_string($code)
 			&& strlen($code) <= self::MAX_CODE_LENGTH
@@ -386,51 +519,58 @@ final class BannerParser
 		;
 		if (!$isValid)
 		{
-			throw new ManifestException(
+			$faults->add(
 				'code',
 				'a code must match ' . self::CODE_PATTERN . ' and be ' . self::MAX_CODE_LENGTH . ' characters at most',
 			);
+
+			return null;
 		}
 
 		return $code;
 	}
 
 	/**
-	 * @return list<string>
+	 * @return list<string>|null
 	 * @throws ManifestException
 	 */
-	private static function normalizePlacements(mixed $placements): array
+	private static function checkPlacements(mixed $placements, ManifestFaults $faults): ?array
 	{
 		if (!is_array($placements) || $placements === [] || !array_is_list($placements))
 		{
-			throw new ManifestException('placements', 'placements must be a non-empty list');
+			$faults->add('placements', 'placements must be a non-empty list');
+
+			return null;
 		}
 
 		$checked = [];
+		$isValid = true;
 		foreach ($placements as $index => $placement)
 		{
 			if (!is_string($placement) || preg_match(self::PLACEMENT_PATTERN, $placement) !== 1)
 			{
-				throw new ManifestException(
-					'placements[' . $index . ']',
-					'a placement must match ' . self::PLACEMENT_PATTERN,
-				);
+				$faults->add('placements[' . $index . ']', 'a placement must match ' . self::PLACEMENT_PATTERN);
+				$isValid = false;
+
+				continue;
 			}
 
 			$checked[] = $placement;
 		}
 
-		return array_values(array_unique($checked));
+		return $isValid ? array_values(array_unique($checked)) : null;
 	}
 
 	/**
 	 * @throws ManifestException
 	 */
-	private static function normalizePriority(mixed $priority): int
+	private static function checkPriority(mixed $priority, ManifestFaults $faults): ?int
 	{
 		if (!is_int($priority))
 		{
-			throw new ManifestException('priority', 'the priority must be an integer');
+			$faults->add('priority', 'the priority must be an integer');
+
+			return null;
 		}
 
 		return $priority;
@@ -442,16 +582,18 @@ final class BannerParser
 	 * midnight after it. The start is in the period, the end is not, so a period ending where or before it
 	 * starts holds no moment and would keep the banner hidden for ever without a word.
 	 *
+	 * Whether the period is empty is not checked when a bound is bad.
+	 *
 	 * @return array{0: ?string, 1: ?string} the start and the end, both BannerDefinition::MOMENT_FORMAT
 	 * @throws ManifestException
 	 */
-	private static function normalizePeriod(array $schedule): array
+	private static function checkPeriod(array $schedule, ManifestFaults $faults): array
 	{
-		$from = self::normalizeBound($schedule['from'] ?? null, 'schedule.from', false);
-		$to = self::normalizeBound($schedule['to'] ?? null, 'schedule.to', true);
+		$from = self::checkBound($schedule['from'] ?? null, 'schedule.from', false, $faults);
+		$to = self::checkBound($schedule['to'] ?? null, 'schedule.to', true, $faults);
 		if ($from !== null && $to !== null && $from >= $to)
 		{
-			throw new ManifestException('schedule', 'the period is empty');
+			$faults->add('schedule', 'the period is empty');
 		}
 
 		return [$from, $to];
@@ -459,9 +601,10 @@ final class BannerParser
 
 	/**
 	 * @param bool $isEnd whether a day stands for the midnight after it rather than its own
+	 * @return string|null the bound, null when it is not given or bad
 	 * @throws ManifestException
 	 */
-	private static function normalizeBound(mixed $bound, string $path, bool $isEnd): ?string
+	private static function checkBound(mixed $bound, string $path, bool $isEnd, ManifestFaults $faults): ?string
 	{
 		if ($bound === null)
 		{
@@ -476,7 +619,9 @@ final class BannerParser
 		$day = is_string($bound) ? self::parseStrictly(self::DATE_FORMAT, $bound) : null;
 		if ($day === null)
 		{
-			throw new ManifestException($path, 'a bound must be YYYY-MM-DDTHH:MM or YYYY-MM-DD');
+			$faults->add($path, 'a bound must be YYYY-MM-DDTHH:MM or YYYY-MM-DD');
+
+			return null;
 		}
 
 		return ($isEnd ? $day->modify('+1 day') : $day)->format(BannerDefinition::MOMENT_FORMAT);
@@ -487,6 +632,12 @@ final class BannerParser
 	 */
 	private static function parseStrictly(string $format, string $value): ?\DateTimeImmutable
 	{
+		// createFromFormat() throws a ValueError on a NUL byte rather than failing
+		if (str_contains($value, "\0"))
+		{
+			return null;
+		}
+
 		$parsed = \DateTimeImmutable::createFromFormat('!' . $format, $value, new \DateTimeZone('UTC'));
 
 		return $parsed !== false && $parsed->format($format) === $value ? $parsed : null;
@@ -496,7 +647,7 @@ final class BannerParser
 	 * @return array{start: string, hours: int}|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeWindow(mixed $window): ?array
+	private static function checkWindow(mixed $window, ManifestFaults $faults): ?array
 	{
 		if ($window === null)
 		{
@@ -505,21 +656,22 @@ final class BannerParser
 
 		if (!is_array($window))
 		{
-			throw new ManifestException('schedule.window', 'a window must be {start: "HH:MM", hours}');
+			$faults->add('schedule.window', 'a window must be {start: "HH:MM", hours}');
+
+			return null;
 		}
 
-		self::assertKnownKeys($window, self::WINDOW_KEYS, 'schedule.window');
+		$isValid = self::checkKnownKeys($window, self::WINDOW_KEYS, 'schedule.window', $faults);
 		$start = $window['start'] ?? null;
 		$hours = $window['hours'] ?? null;
 		if (!is_string($start) || !is_int($hours) || TimeWindow::tryFrom($start, $hours) === null)
 		{
-			throw new ManifestException(
-				'schedule.window',
-				'a window must start at "HH:MM" and last whole hours within one day',
-			);
+			$faults->add('schedule.window', 'a window must start at "HH:MM" and last whole hours within one day');
+
+			return null;
 		}
 
-		return ['start' => $start, 'hours' => $hours];
+		return $isValid ? ['start' => $start, 'hours' => $hours] : null;
 	}
 
 	/**
@@ -527,11 +679,13 @@ final class BannerParser
 	 *
 	 * @throws ManifestException
 	 */
-	private static function normalizeLimit(mixed $limit): int
+	private static function checkLimit(mixed $limit, ManifestFaults $faults): ?int
 	{
 		if (!is_int($limit) || $limit < 1 || $limit > self::MAX_LIMIT)
 		{
-			throw new ManifestException('display.limit', 'expected an integer from 1 to ' . self::MAX_LIMIT);
+			$faults->add('display.limit', 'expected an integer from 1 to ' . self::MAX_LIMIT);
+
+			return null;
 		}
 
 		return $limit;
@@ -540,55 +694,74 @@ final class BannerParser
 	/**
 	 * @throws ManifestException
 	 */
-	private static function normalizeDismiss(mixed $dismiss): string
+	private static function checkDismiss(mixed $dismiss, ManifestFaults $faults): ?string
 	{
 		if (!is_string($dismiss) || BannerDismissMode::tryFrom($dismiss) === null)
 		{
-			throw new ManifestException(
+			$faults->add(
 				'display.onDismiss',
 				'the dismissal must be one of ' . implode(', ', array_column(BannerDismissMode::cases(), 'value')),
 			);
+
+			return null;
 		}
 
 		return $dismiss;
 	}
 
 	/**
-	 * @return array{tool: string, category: string, section: string}
+	 * @return array{tool: string, category: string, section: string}|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeAnalytics(mixed $analytics): array
+	private static function checkAnalytics(mixed $analytics, ManifestFaults $faults): ?array
 	{
 		if (!is_array($analytics))
 		{
-			throw new ManifestException('analytics', 'a banner needs its analytics');
+			$faults->add('analytics', 'a banner needs its analytics');
+
+			return null;
 		}
 
-		self::assertKnownKeys($analytics, self::ANALYTICS_KEYS, 'analytics');
-		$normalized = [];
-		foreach (self::ANALYTICS_KEYS as $key)
+		$isValid = self::checkKnownKeys($analytics, self::ANALYTICS_KEYS, 'analytics', $faults);
+		$tool = self::checkAnalyticsField($analytics, 'tool', $faults);
+		$category = self::checkAnalyticsField($analytics, 'category', $faults);
+		$section = self::checkAnalyticsField($analytics, 'section', $faults);
+		if (!$isValid || $tool === null || $category === null || $section === null)
 		{
-			$value = $analytics[$key] ?? null;
-			if (!is_string($value) || $value === '' || mb_strlen($value) > self::MAX_TEXT_LENGTH)
-			{
-				throw new ManifestException('analytics.' . $key, 'the field is required');
-			}
-
-			$normalized[$key] = $value;
+			return null;
 		}
 
-		return $normalized;
+		return ['tool' => $tool, 'category' => $category, 'section' => $section];
 	}
 
 	/**
 	 * @throws ManifestException
 	 */
-	private static function optionalObject(array $node, string $key, string $path): array
+	private static function checkAnalyticsField(array $analytics, string $key, ManifestFaults $faults): ?string
+	{
+		$value = $analytics[$key] ?? null;
+		if (!is_string($value) || $value === '' || mb_strlen($value) > self::MAX_TEXT_LENGTH)
+		{
+			$faults->add('analytics.' . $key, 'the field is required');
+
+			return null;
+		}
+
+		return $value;
+	}
+
+	/**
+	 * @return array<mixed>|null the object, empty when it is not given; null when it is not an object
+	 * @throws ManifestException
+	 */
+	private static function optionalObject(array $node, string $key, string $path, ManifestFaults $faults): ?array
 	{
 		$value = $node[$key] ?? [];
 		if (!is_array($value))
 		{
-			throw new ManifestException(self::join($path, $key), 'must be an object');
+			$faults->add(self::join($path, $key), 'must be an object');
+
+			return null;
 		}
 
 		return $value;
@@ -618,17 +791,22 @@ final class BannerParser
 
 	/**
 	 * @param string[] $known
+	 * @return bool whether every key of the node is known; each unknown one is a fault
 	 * @throws ManifestException
 	 */
-	private static function assertKnownKeys(array $node, array $known, string $path): void
+	private static function checkKnownKeys(array $node, array $known, string $path, ManifestFaults $faults): bool
 	{
+		$isKnown = true;
 		foreach (array_keys($node) as $key)
 		{
 			if (!in_array($key, $known, true))
 			{
-				throw new ManifestException(self::join($path, (string)$key), 'unknown key');
+				$faults->add(self::join($path, (string)$key), 'unknown key');
+				$isKnown = false;
 			}
 		}
+
+		return $isKnown;
 	}
 
 	private static function join(string $path, string $key): string

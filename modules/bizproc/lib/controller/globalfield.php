@@ -147,7 +147,7 @@ class GlobalField extends Base
 
 		$property['Visibility'] = $visibility;
 		$error = [];
-		$value = $this->getDefaultValue($documentType, $property, $error);
+		$value = $this->getDefaultValue($documentType, $property, $error, $field);
 		if ($error)
 		{
 			return ['error' => $error[0]['message']];
@@ -164,6 +164,7 @@ class GlobalField extends Base
 					$property,
 					$visibility,
 					$userId,
+					$field,
 				)
 			;
 		}
@@ -212,7 +213,7 @@ class GlobalField extends Base
 
 		$property['Visibility'] = $visibility;
 		$error = [];
-		$value = $this->getDefaultValue($documentType, $property, $error);
+		$value = $this->getDefaultValue($documentType, $property, $error, $field);
 		if ($error)
 		{
 			return ['error' => $error[0]['message']];
@@ -229,6 +230,7 @@ class GlobalField extends Base
 					$property,
 					$visibility,
 					$userId,
+					$field,
 				)
 			;
 		}
@@ -251,15 +253,37 @@ class GlobalField extends Base
 		return ['status' => 'success'];
 	}
 
-	private function getDefaultValue($documentType, $property, &$error)
+	/**
+	 * The value of the request is parsed by the description of the stored field: the type, multiplicity and
+	 * required flag the row has. The value of the request never gets into the description, or a file type
+	 * would take its id as the default value of the field (File::acceptParametersFileIds).
+	 */
+	private function getDefaultValue($documentType, $property, &$error, ?array $storedField = null)
 	{
 		$error = [];
+		$normalized = \Bitrix\Bizproc\FieldType::normalizeProperty($property);
+		if ($storedField === null)
+		{
+			unset($normalized['Default']);
+			$fieldType = $normalized;
+		}
+		else
+		{
+			$fieldType = [
+				'Type' => $storedField['Type'] ?? '',
+				'Multiple' => $storedField['Multiple'] ?? false,
+				'Required' => $storedField['Required'] ?? false,
+				'Default' => $storedField['Default'] ?? null,
+				'Options' => $normalized['Options'],
+			];
+		}
+
 		$runtime = \CBPRuntime::GetRuntime();
 		$runtime->StartRuntime();
 		$documentService = $runtime->GetService("DocumentService");
 		$value = $documentService->GetFieldInputValue(
 			$documentType,
-			$property,
+			$fieldType,
 			'Default',
 			$property,
 			$error

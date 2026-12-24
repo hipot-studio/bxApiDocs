@@ -12,6 +12,8 @@ use Bitrix\AI\SharePrompt\Repository\PromptRepository;
 use Bitrix\AI\SharePrompt\Repository\TranslateNameRepository;
 use Bitrix\AI\SharePrompt\Service\Dto\PromptForUpdateDto;
 use Bitrix\AI\Synchronization\PromptSync;
+use Bitrix\Main\Application;
+use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\ORM\Data\AddResult;
 use Bitrix\Main\ORM\Data\UpdateResult;
@@ -54,6 +56,57 @@ class PromptService
 	public function changeActivatePrompts(array $promptIds, bool $needActivate, int $userId): Result
 	{
 		return $this->promptRepository->changeActivatePrompts($promptIds, $needActivate, $userId);
+	}
+
+	/**
+	 * Changes the activity for everyone only while the user is the author of every prompt. The request was
+	 * checked by an author read before; a prompt without an author may have got one since, so the authors are
+	 * read again under row locks in the transaction of the update, as the save of a prompt does.
+	 *
+	 * @param int[] $promptIds
+	 */
+	public function changeActivityOfAuthorPrompts(array $promptIds, bool $needActivate, int $userId): Result
+	{
+		$promptIds = array_values(array_unique(array_map('intval', $promptIds)));
+		// One lock order for every request, so that two of them do not wait for each other.
+		sort($promptIds);
+
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			foreach ($promptIds as $promptId)
+			{
+				$authorId = $this->promptRepository->lockAuthorId($promptId);
+				if ($authorId === null || !PromptAuthorship::canChange($authorId, $userId))
+				{
+					$connection->rollbackTransaction();
+
+					return (new Result())->addError(new Error('promptCode: user is not the author of this prompt'));
+				}
+			}
+
+			$result = count($promptIds) === 1
+				? $this->promptRepository->changeActivatePrompt($promptIds[0], $needActivate, $userId)
+				: $this->promptRepository->changeActivatePrompts($promptIds, $needActivate, $userId);
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+
+		if ($result->isSuccess())
+		{
+			$connection->commitTransaction();
+		}
+		else
+		{
+			$connection->rollbackTransaction();
+		}
+
+		return $result;
 	}
 
 	/**
@@ -317,6 +370,25 @@ class PromptService
 		}
 
 		return [(int)$promptData['ID'], $promptData['IS_SYSTEM'] === 'Y', (int)$promptData['AUTHOR_ID']];
+	}
+
+	/**
+	 * Locks the prompt row in the current transaction and returns its latest author.
+	 *
+	 * @return int|null author id, null when the prompt is not found
+	 */
+	public function lockAuthorId(int $promptId): ?int
+	{
+		return $this->promptRepository->lockAuthorId($promptId);
+	}
+
+	/**
+	 * @param int[] $promptIds
+	 * @return array<int, int> prompt id => author id
+	 */
+	public function getAuthorIdsByPromptIds(array $promptIds): array
+	{
+		return $this->promptRepository->getAuthorIdsByPromptIds($promptIds);
 	}
 
 	/**

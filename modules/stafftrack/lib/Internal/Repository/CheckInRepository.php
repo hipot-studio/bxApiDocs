@@ -3,6 +3,7 @@
 namespace Bitrix\StaffTrack\Internal\Repository;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\Result;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
@@ -10,6 +11,8 @@ use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
+use Bitrix\StaffTrack\Internal\Entity\CheckInType;
 use Bitrix\StaffTrack\Internal\Entity\StayEvent;
 use Bitrix\StaffTrack\Internal\Model\CheckInTable;
 use Bitrix\StaffTrack\Internal\Model\CheckInByDayTable;
@@ -25,7 +28,8 @@ class CheckInRepository
 	 * keeps a row within one local day; twice that is taken here, because a portal whose timezone changed
 	 * between two aggregations leaves a wider row, and a row wrongly left out costs a route of a day its end.
 	 */
-	private const AGGREGATED_DAY_MAX_LENGTH_SEC = 172800;
+	public const AGGREGATED_DAY_MAX_LENGTH_SEC = 172800;
+	private const USER_IDS_CHUNK = 500;
 
 	/**
 	 * The bound the slice around the moments reads the aggregated days under. The weight is the one LENGTH()
@@ -57,6 +61,8 @@ class CheckInRepository
 		'MESSAGE_IDS',
 		'USER_TIMEZONE',
 		'FILE_IDS',
+		'SOURCE',
+		'DIVERGENT',
 	];
 
 	private const ENTITY_TYPE = [
@@ -73,6 +79,31 @@ class CheckInRepository
 		'LONGITUDE',
 		'DESCRIPTION',
 		'ADDRESS',
+		'USER_TIMEZONE',
+		'SOURCE',
+		'DIVERGENT',
+	];
+
+	private const PERIOD_POINT_FIELDS = [
+		'ID',
+		'DATE_CREATE',
+		'ENTITY_TYPE',
+		'SOURCE',
+		'DESCRIPTION',
+		'LATITUDE',
+		'LONGITUDE',
+		'ADDRESS',
+		'USER_TIMEZONE',
+		'DIVERGENT',
+	];
+
+	private const PERIOD_ROUTE_FIELDS = [
+		'ID',
+		'DATE_CREATE',
+		'ENTITY_TYPE',
+		'SOURCE',
+		'LATITUDE',
+		'LONGITUDE',
 		'USER_TIMEZONE',
 	];
 
@@ -91,6 +122,8 @@ class CheckInRepository
 		'ADDRESS',
 		'USER_TIMEZONE',
 		'FILE_IDS',
+		'SOURCE',
+		'DIVERGENT',
 	];
 
 	/** The natural key of a point plus the id its repeat is answered with. */
@@ -101,6 +134,7 @@ class CheckInRepository
 		'DESCRIPTION',
 		'LATITUDE',
 		'LONGITUDE',
+		'OFFICE_ID',
 	];
 
 	/**
@@ -346,6 +380,7 @@ class CheckInRepository
 	{
 		sort($moments);
 
+		/** @var array<int, array{0: int, 1: int}> $spans */
 		$spans = [];
 		foreach ($moments as $moment)
 		{
@@ -368,7 +403,7 @@ class CheckInRepository
 	 */
 	private static function rawSpansFilter(array $spans): ConditionTree
 	{
-		$filter = Query::filter()->logic(ConditionTree::LOGIC_OR);
+		$filter = self::orFilter();
 		foreach ($spans as [$low, $high])
 		{
 			$filter->where(
@@ -444,10 +479,10 @@ class CheckInRepository
 	 */
 	private static function aggregatedSpansFilter(array $spans): ConditionTree
 	{
-		$filter = Query::filter()->logic(ConditionTree::LOGIC_OR);
+		$filter = self::orFilter();
 		foreach ($spans as [$low, $high])
 		{
-			$earliestStart = DateTime::createFromTimestamp($low - self::AGGREGATED_DAY_MAX_LENGTH_SEC);
+			$earliestStart = self::earliestAggregatedRouteStart($low);
 
 			$filter->where(
 				Query::filter()
@@ -475,6 +510,30 @@ class CheckInRepository
 			->setOrder(['DATE_CREATE' => 'ASC'])
 			->fetchCollection()
 			;
+	}
+
+	/**
+	 * @return \Generator<int, array>
+	 */
+	public function iterateUserPointsByPeriod(
+		int $userId,
+		DateTime $from,
+		DateTime $to,
+		bool $coordinatesOnly = false,
+	): \Generator
+	{
+		$rows = CheckInTable::query()
+			->setSelect($coordinatesOnly ? self::PERIOD_ROUTE_FIELDS : self::PERIOD_POINT_FIELDS)
+			->where('USER_ID', $userId)
+			->whereBetween('DATE_CREATE', $from, $to)
+			->setOrder(['DATE_CREATE' => 'ASC', 'ID' => 'ASC'])
+			->exec()
+		;
+
+		while ($row = $rows->fetch())
+		{
+			yield $row;
+		}
 	}
 
 	/**
@@ -526,6 +585,14 @@ class CheckInRepository
 
 		while ($row = $rows->fetch())
 		{
+			/**
+			 * @var array{
+			 *     ID: int|string,
+			 *     USER_ID: int|string,
+			 *     DATE_CREATE: DateTime,
+			 *     USER_TIMEZONE: int|string|null,
+			 * } $row
+			 */
 			yield $row;
 		}
 	}
@@ -556,6 +623,14 @@ class CheckInRepository
 
 		while ($row = $rows->fetch())
 		{
+			/**
+			 * @var array{
+			 *     ID: int|string,
+			 *     USER_ID: int|string,
+			 *     DATE_CREATE: DateTime,
+			 *     USER_TIMEZONE: int|string|null,
+			 * } $row
+			 */
 			yield $row;
 		}
 	}
@@ -626,7 +701,7 @@ class CheckInRepository
 	 */
 	public function getAllUsersTechnicalCheckInsInIntervals(array $intervalsByUser): array
 	{
-		$byUser = Query::filter()->logic(ConditionTree::LOGIC_OR);
+		$byUser = self::orFilter();
 		$hasAny = false;
 
 		foreach ($intervalsByUser as $userId => $intervals)
@@ -636,7 +711,7 @@ class CheckInRepository
 				continue;
 			}
 
-			$spans = Query::filter()->logic(ConditionTree::LOGIC_OR);
+			$spans = self::orFilter();
 			foreach ($intervals as [$low, $high])
 			{
 				$spans->where(
@@ -670,11 +745,22 @@ class CheckInRepository
 		;
 	}
 
+	/**
+	 * An empty filter joining its conditions by OR. logic() is a getter and a setter at once, so a chain
+	 * after it loses the type of the tree.
+	 */
+	private static function orFilter(): ConditionTree
+	{
+		$filter = Query::filter();
+		$filter->logic(ConditionTree::LOGIC_OR);
+
+		return $filter;
+	}
+
 	/** Manual points and the two events of a stay - the only automatic points that carry a marker. */
 	private static function markerFilter(): ConditionTree
 	{
-		return Query::filter()
-			->logic(ConditionTree::LOGIC_OR)
+		return self::orFilter()
 			->where('ENTITY_TYPE', self::ENTITY_TYPE['MANUAL'])
 			->whereIn('DESCRIPTION', StayEvent::values())
 		;
@@ -690,8 +776,7 @@ class CheckInRepository
 		return Query::filter()
 			->where('ENTITY_TYPE', '!=', self::ENTITY_TYPE['MANUAL'])
 			->where(
-				Query::filter()
-					->logic(ConditionTree::LOGIC_OR)
+				self::orFilter()
 					->whereNotIn('DESCRIPTION', StayEvent::values())
 					->whereNull('DESCRIPTION')
 			)
@@ -850,6 +935,198 @@ class CheckInRepository
 		yield from $this->walkAggregatedPoints($userIds, $dateStart, $dateEnd, latestDayFirst: $latestDayFirst);
 	}
 
+	/**
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	public function getUserIdsWithPointsBetween(array $userIds, DateTime $from, DateTime $to): array
+	{
+		$found = [];
+		$earliestDayStart = DateTime::createFromTimestamp($from->getTimestamp() - self::AGGREGATED_DAY_MAX_LENGTH_SEC);
+
+		foreach (array_chunk(array_values(array_unique(array_map('intval', $userIds))), self::USER_IDS_CHUNK) as $chunk)
+		{
+			$rawRows = CheckInTable::query()
+				->setSelect(['USER_ID'])
+				->setDistinct()
+				->whereIn('USER_ID', $chunk)
+				->whereBetween('DATE_CREATE', $from, $to)
+				->exec()
+			;
+			while ($row = $rawRows->fetch())
+			{
+				$found[(int)$row['USER_ID']] = true;
+			}
+
+			foreach ($this->findUserIdsWithFoldedDays($chunk, $earliestDayStart, $from, $to) as $userId)
+			{
+				$found[$userId] = true;
+			}
+		}
+
+		return array_keys($found);
+	}
+
+	/**
+	 * Users with a folded day reaching into the window; GEO_DATA is not read.
+	 *
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	public function getUserIdsWithFoldedDaysBetween(array $userIds, DateTime $from, DateTime $to): array
+	{
+		$found = [];
+		$earliestDayStart = DateTime::createFromTimestamp($from->getTimestamp() - self::AGGREGATED_DAY_MAX_LENGTH_SEC);
+
+		foreach (array_chunk(array_values(array_unique(array_map('intval', $userIds))), self::USER_IDS_CHUNK) as $chunk)
+		{
+			foreach ($this->findUserIdsWithFoldedDays($chunk, $earliestDayStart, $from, $to) as $userId)
+			{
+				$found[$userId] = true;
+			}
+		}
+
+		return array_keys($found);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	private function findUserIdsWithFoldedDays(
+		array $userIds,
+		DateTime $earliestDayStart,
+		DateTime $from,
+		DateTime $to,
+	): array
+	{
+		$rows = CheckInByDayTable::query()
+			->setSelect(['USER_ID'])
+			->setDistinct()
+			->whereIn('USER_ID', $userIds)
+			->where('DATE_CREATE', '>=', $earliestDayStart)
+			->where('DATE_CREATE', '<=', $to)
+			->where('DATE_END', '>=', $from)
+			->exec()
+		;
+
+		$found = [];
+		while ($row = $rows->fetch())
+		{
+			$found[] = (int)$row['USER_ID'];
+		}
+
+		return $found;
+	}
+
+	/**
+	 * @return \Generator<int, array>
+	 */
+	public function iterateUserAggregatedPointsByDayStart(
+		int $userId,
+		DateTime $dayStartFrom,
+		DateTime $dayStartTo,
+		DateTime $notBefore,
+	): \Generator
+	{
+		$routes = CheckInByDayTable::query()
+			->setSelect(['ID', 'GEO_DATA'])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '>=', $dayStartFrom)
+			->where('DATE_CREATE', '<=', $dayStartTo)
+			->where('DATE_END', '>=', $notBefore)
+			->setOrder(['DATE_CREATE' => 'ASC'])
+			->exec()
+		;
+
+		$notBeforeTs = $notBefore->getTimestamp();
+		while ($route = $routes->fetch())
+		{
+			$geoData = json_decode((string)($route['GEO_DATA'] ?? ''), true);
+			if (!is_array($geoData))
+			{
+				continue;
+			}
+
+			foreach ($geoData as $point)
+			{
+				if ((int)($point['DATE_CREATE'] ?? 0) >= $notBeforeTs)
+				{
+					yield $point;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Users with a manual check-in inside the window in their folded days that start between $dayStartFrom and
+	 * $dayStartTo. Days are taken by their start, not by reaching into the range, so consecutive ranges read
+	 * every day once. The rest of the days of a user found are not parsed, though the ORM still decrypts them;
+	 * fetching stops once every user is found.
+	 *
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	public function findUserIdsWithFoldedManualPointsByDayStart(
+		array $userIds,
+		DateTime $dayStartFrom,
+		DateTime $dayStartTo,
+		DateTime $windowStart,
+		DateTime $windowEnd,
+	): array
+	{
+		$userIds = array_map('intval', $userIds);
+		if (empty($userIds))
+		{
+			return [];
+		}
+
+		$routes = CheckInByDayTable::query()
+			->setSelect(['USER_ID', 'GEO_DATA'])
+			->whereIn('USER_ID', $userIds)
+			->where('DATE_CREATE', '>=', $dayStartFrom)
+			->where('DATE_CREATE', '<=', $dayStartTo)
+			->where('DATE_END', '>=', $windowStart)
+			->exec()
+		;
+
+		$startTs = $windowStart->getTimestamp();
+		$endTs = $windowEnd->getTimestamp();
+		$wanted = count(array_unique($userIds));
+		$found = [];
+		while (count($found) < $wanted && ($route = $routes->fetch()))
+		{
+			$userId = (int)$route['USER_ID'];
+			if (isset($found[$userId]))
+			{
+				continue;
+			}
+
+			$geoData = json_decode((string)($route['GEO_DATA'] ?? ''), true);
+			if (!is_array($geoData))
+			{
+				continue;
+			}
+
+			foreach ($geoData as $point)
+			{
+				$ts = (int)($point['DATE_CREATE'] ?? 0);
+				if (
+					$ts >= $startTs
+					&& $ts <= $endTs
+					&& (int)($point['ENTITY_TYPE'] ?? 0) === self::ENTITY_TYPE['MANUAL']
+				)
+				{
+					$found[$userId] = true;
+
+					break;
+				}
+			}
+		}
+
+		return array_keys($found);
+	}
+
 	private function fetchAggregatedPoints(array $userIds, DateTime $dateStart, DateTime $dateEnd, ?int $entityType = null): array
 	{
 		return iterator_to_array($this->walkAggregatedPoints($userIds, $dateStart, $dateEnd, $entityType), false);
@@ -872,9 +1149,7 @@ class CheckInRepository
 		bool $latestDayFirst = false,
 	): \Generator
 	{
-		$earliestStart = DateTime::createFromTimestamp(
-			$dateStart->getTimestamp() - self::AGGREGATED_DAY_MAX_LENGTH_SEC,
-		);
+		$earliestStart = self::earliestAggregatedRouteStart($dateStart->getTimestamp());
 
 		$routes = CheckInByDayTable::query()
 			->setSelect([
@@ -1062,7 +1337,7 @@ class CheckInRepository
 		[$dayStart, $dayEnd] = self::boundsOfDay($day);
 
 		$query = CheckInTable::query()
-			->setSelect(self::ALL_FIELDS)
+			->setSelect([...self::ALL_FIELDS, 'OFFICE_ID'])
 			->where('USER_ID', $userId)
 			->whereBetween('DATE_CREATE', $dayStart, $dayEnd)
 			->setOrder(['DATE_CREATE' => 'ASC', 'ID' => 'ASC'])
@@ -1178,6 +1453,100 @@ class CheckInRepository
 		;
 	}
 
+	public function hasCheckInOfSourceSince(int $userId, CheckInSource $source, DateTime $since): bool
+	{
+		$row = CheckInTable::query()
+			->setSelect(['ID'])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '>=', $since)
+			->where('SOURCE', $source->value)
+			->setLimit(1)
+			->exec()
+			->fetch()
+		;
+
+		return $row !== false;
+	}
+
+	/**
+	 * @return array{
+	 *     ID: int,
+	 *     DESCRIPTION: string,
+	 *     DATE_CREATE: DateTime,
+	 *     LATITUDE: float,
+	 *     LONGITUDE: float,
+	 *     USER_TIMEZONE: int,
+	 *     DIVERGENT: bool,
+	 *     OFFICE_ID: ?int,
+	 * }|null
+	 */
+	public function findLastCheckInOfSourceSince(int $userId, CheckInSource $source, DateTime $since): ?array
+	{
+		$row = CheckInTable::query()
+			->setSelect([
+				'ID',
+				'DESCRIPTION',
+				'DATE_CREATE',
+				'LATITUDE',
+				'LONGITUDE',
+				'USER_TIMEZONE',
+				'DIVERGENT',
+				'OFFICE_ID',
+			])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '>=', $since)
+			->where('SOURCE', $source->value)
+			->setOrder(['DATE_CREATE' => 'DESC', 'ID' => 'DESC'])
+			->setLimit(1)
+			->exec()
+			->fetch()
+		;
+
+		if ($row === false || !$row['DATE_CREATE'] instanceof DateTime)
+		{
+			return null;
+		}
+
+		return [
+			'ID' => (int)$row['ID'],
+			'DESCRIPTION' => (string)($row['DESCRIPTION'] ?? ''),
+			'DATE_CREATE' => $row['DATE_CREATE'],
+			'LATITUDE' => (float)$row['LATITUDE'],
+			'LONGITUDE' => (float)$row['LONGITUDE'],
+			'USER_TIMEZONE' => (int)($row['USER_TIMEZONE'] ?? 0),
+			'DIVERGENT' => (int)($row['DIVERGENT'] ?? 0) === 1,
+			'OFFICE_ID' => isset($row['OFFICE_ID']) ? (int)$row['OFFICE_ID'] : null,
+		];
+	}
+
+	/**
+	 * @return list<array{ENTITY_TYPE: int, LATITUDE: float, LONGITUDE: float}>
+	 */
+	public function getCheckInsBetween(int $userId, DateTime $after, DateTime $until, int $limit): array
+	{
+		$rows = CheckInTable::query()
+			->setSelect(['ENTITY_TYPE', 'LATITUDE', 'LONGITUDE'])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '>', $after)
+			->where('DATE_CREATE', '<=', $until)
+			->setOrder(['DATE_CREATE' => 'ASC', 'ID' => 'ASC'])
+			->setLimit($limit)
+			->exec()
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $row): array => [
+			'ENTITY_TYPE' => (int)$row['ENTITY_TYPE'],
+			'LATITUDE' => (float)$row['LATITUDE'],
+			'LONGITUDE' => (float)$row['LONGITUDE'],
+		], $rows);
+	}
+
+	public function updateDateCreateById(int $checkInId, DateTime $dateCreate): bool
+	{
+		return CheckInTable::update($checkInId, ['DATE_CREATE' => $dateCreate])->isSuccess();
+	}
+
 	/**
 	 * @return array<string, mixed>|null
 	 */
@@ -1197,6 +1566,35 @@ class CheckInRepository
 			->exec()
 		;
 
+		return $this->findPointInRoutes($routes, $checkInId);
+	}
+
+	public static function earliestAggregatedRouteStart(int $timestamp): DateTime
+	{
+		return DateTime::createFromTimestamp($timestamp - self::AGGREGATED_DAY_MAX_LENGTH_SEC);
+	}
+
+	public function findAggregatedManualCheckIn(int $userId, int $checkInId, int $timestamp): ?array
+	{
+		$moment = DateTime::createFromTimestamp($timestamp);
+		$routes = CheckInByDayTable::query()
+			->setSelect(['GEO_DATA'])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '>=', self::earliestAggregatedRouteStart($timestamp))
+			->where('DATE_CREATE', '<=', $moment)
+			->where('DATE_END', '>=', $moment)
+			->exec()
+		;
+
+		return $this->findPointInRoutes($routes, $checkInId, $timestamp);
+	}
+
+	private function findPointInRoutes(
+		Result $routes,
+		int $checkInId,
+		?int $manualPointTimestamp = null,
+	): ?array
+	{
 		while ($route = $routes->fetch())
 		{
 			$geoData = json_decode((string)($route['GEO_DATA'] ?? ''), true);
@@ -1207,7 +1605,18 @@ class CheckInRepository
 
 			foreach ($geoData as $point)
 			{
-				if (is_array($point) && (int)($point['ID'] ?? 0) === $checkInId)
+				if (!is_array($point) || (int)($point['ID'] ?? 0) !== $checkInId)
+				{
+					continue;
+				}
+
+				if (
+					$manualPointTimestamp === null
+					|| (
+						(int)($point['DATE_CREATE'] ?? 0) === $manualPointTimestamp
+						&& (int)($point['ENTITY_TYPE'] ?? 0) === CheckInType::MANUAL->value
+					)
+				)
 				{
 					return $point;
 				}
@@ -1236,7 +1645,7 @@ class CheckInRepository
 	 * Raw rows of the cleanup window, walked by a keyset over (DATE_CREATE, USER_ID, ID) - the leaf order of
 	 * ix_st_check_in_date_user followed by the primary key. A keyset by (DATE_CREATE, ID) would leave rows
 	 * of a shared second behind for good, and sorting by it would cost a filesort over the whole window.
-	 * HAS_GEO and not the geo columns: they are CryptoFields, decrypted on every row of every batch.
+	 * Only select HAS_GEO: reading coordinates and addresses decrypts them on every row.
 	 *
 	 * @param DateTime $windowStart
 	 * @param DateTime $threshold
@@ -1249,8 +1658,8 @@ class CheckInRepository
 		$query = CheckInTable::query()
 			->registerRuntimeField(new ExpressionField(
 				'HAS_GEO',
-				'CASE WHEN %s IS NOT NULL OR %s IS NOT NULL OR %s IS NOT NULL THEN 1 ELSE 0 END',
-				['LATITUDE', 'LONGITUDE', 'ADDRESS'],
+				'CASE WHEN %s IS NOT NULL OR %s IS NOT NULL OR %s IS NOT NULL OR %s IS NOT NULL THEN 1 ELSE 0 END',
+				['LATITUDE', 'LONGITUDE', 'ADDRESS', 'OFFICE_ID'],
 			))
 			->setSelect(['ID', 'USER_ID', 'DATE_CREATE', 'HAS_GEO', 'MESSAGE_IDS'])
 			->where('DATE_CREATE', '>', $windowStart)
@@ -1297,6 +1706,7 @@ class CheckInRepository
 			'LATITUDE' => null,
 			'LONGITUDE' => null,
 			'ADDRESS' => null,
+			'OFFICE_ID' => null,
 			'MESSAGE_IDS' => null,
 		], true);
 	}

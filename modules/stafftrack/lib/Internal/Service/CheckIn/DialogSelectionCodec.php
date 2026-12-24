@@ -10,6 +10,7 @@ use Bitrix\Main\Web\Json;
 final class DialogSelectionCodec
 {
 	public const MAX_LENGTH = 255;
+	private const CHECK_IN_ID_PREFIX = '/^([1-9][0-9]*):(?=\[)/';
 
 	/**
 	 * @return list<string>
@@ -36,17 +37,26 @@ final class DialogSelectionCodec
 		return $normalized;
 	}
 
-	public function encode(array $dialogIds): string
+	public function encode(array $dialogIds, ?int $checkInId = null): string
 	{
+		$prefix = $checkInId === null ? '' : $checkInId . ':';
 		$normalized = $this->normalize($dialogIds);
 		$encoded = Json::encode($normalized);
-		while (strlen($encoded) > self::MAX_LENGTH)
+		while (strlen($prefix) + strlen($encoded) > self::MAX_LENGTH)
 		{
 			array_pop($normalized);
 			$encoded = Json::encode($normalized);
 		}
 
-		return $encoded;
+		return $prefix . $encoded;
+	}
+
+	public function getCheckInId(?string $value): ?int
+	{
+		return $value !== null && preg_match(self::CHECK_IN_ID_PREFIX, $value, $matches) === 1
+			? (int)$matches[1]
+			: null
+		;
 	}
 
 	/**
@@ -59,6 +69,7 @@ final class DialogSelectionCodec
 			return null;
 		}
 
+		$value = preg_replace(self::CHECK_IN_ID_PREFIX, '', $value) ?? $value;
 		$list = $this->decodeList($value);
 
 		return $this->normalize($list ?? [$value]);

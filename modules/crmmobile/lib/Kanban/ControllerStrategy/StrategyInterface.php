@@ -8,6 +8,12 @@ use Bitrix\Main\UI\PageNavigation;
 
 interface StrategyInterface
 {
+	public function setParams(array $params): StrategyInterface;
+
+	public function setEntityTypeId(int $entityTypeId): StrategyInterface;
+
+	public function getCurrentFilter(): mixed;
+
 	public function getList(?PageNavigation $pageNavigation): array;
 
 	public function getItemParams(array $items): array;

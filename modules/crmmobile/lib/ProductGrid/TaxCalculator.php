@@ -123,7 +123,7 @@ final class TaxCalculator
 		static $vatRates = null;
 		if ($vatRates === null)
 		{
-			$vatRates = \CCrmTax::GetVatRateInfos() ?? [];
+			$vatRates = \CCrmTax::GetVatRateInfos();
 		}
 		return $vatRates;
 	}

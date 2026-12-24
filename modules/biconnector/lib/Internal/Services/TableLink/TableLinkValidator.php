@@ -20,10 +20,23 @@ class TableLinkValidator
 
 	/** The type of a field a link stands on; the window of a link offers the fields by it as well. */
 	public const KEY_TYPE = 'int';
-	/** Of the external datasets only the rows of these sources are filtered by the SQL of the portal. */
-	public const CHILD_ALLOWED_SOURCES = [Type::System, Type::Csv, Type::Mysql, Type::Pgsql, Type::Clickhouse];
+	/** Of the external datasets only the rows of these sources can be filtered by the keys of a parent. */
+	public const CHILD_ALLOWED_SOURCES = [
+		Type::System,
+		Type::Csv,
+		Type::Mysql,
+		Type::Pgsql,
+		Type::Clickhouse,
+		Type::Rest,
+		Type::Source1C,
+	];
 	/** Of the external datasets only these keep their rows in the database of the portal. */
 	public const PARENT_ALLOWED_SOURCES = [Type::System, Type::Csv];
+	/**
+	 * The most keys of the parent rows a child outside the database of the portal is filtered by: they travel
+	 * to its source as a list.
+	 */
+	public const EXTERNAL_KEY_LIMIT = 10000;
 
 	private readonly TableDescriptionLoaderInterface $loader;
 	private readonly ExternalTableTypeReader $types;

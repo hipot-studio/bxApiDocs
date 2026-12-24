@@ -13,6 +13,8 @@ class WorktimeRestrictionsForm extends BaseForm
 	public $maxShiftStartOffsetFormatted;
 	public $allowedToReopenRecord;
 	public $allowedToEditRecord;
+	/** @var string|null */
+	public $autoCloseMode;
 
 	/**
 	 * @param Schedule|null $schedule
@@ -23,6 +25,7 @@ class WorktimeRestrictionsForm extends BaseForm
 		{
 			return;
 		}
+		$this->autoCloseMode = $schedule->getAutoCloseMode();
 		$this->maxShiftStartOffset = $schedule->obtainWorktimeRestrictions(ScheduleTable::WORKTIME_RESTRICTION_MAX_SHIFT_START_OFFSET);
 		$this->maxShiftStartOffsetFormatted = TimeHelper::getInstance()->convertSecondsToHoursMinutes($this->maxShiftStartOffset);
 	}
@@ -35,7 +38,7 @@ class WorktimeRestrictionsForm extends BaseForm
 	public function configureFilterRules()
 	{
 		return [
-			(new Filter\Validator\LoadableValidator('allowedToReopenRecord', 'allowedToEditRecord'))
+			(new Filter\Validator\LoadableValidator('allowedToReopenRecord', 'allowedToEditRecord', 'autoCloseMode'))
 			,
 			(new Filter\Modifier\CallbackModifier('maxShiftStartOffsetFormatted'))
 				->configureCallback(function ($value) {
@@ -44,6 +47,15 @@ class WorktimeRestrictionsForm extends BaseForm
 			,
 			(new Filter\Validator\RegularExpressionValidator('maxShiftStartOffsetFormatted'))
 				->configurePattern(TimeHelper::getInstance()->getTimeRegExp($ignoreAmPmMode = true))
+			,
+			(new Filter\Validator\RangeValidator('autoCloseMode'))
+				->configureRange([
+					null,
+					ScheduleTable::AUTO_CLOSE_MODE_SHIFT_DURATION,
+					ScheduleTable::AUTO_CLOSE_MODE_SHIFT_END,
+				])
+				->configureStrict(true)
+				->configureSkipOnEmpty(false)
 			,
 			(new Filter\Validator\NumberValidator('maxShiftStartOffset'))
 				->configureIntegerOnly(true)

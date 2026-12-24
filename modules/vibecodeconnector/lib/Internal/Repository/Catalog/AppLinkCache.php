@@ -19,25 +19,26 @@ final class AppLinkCache
 		$this->managedCache = Application::getInstance()->getManagedCache();
 	}
 
-	public function remember(string $host, string $path, callable $compute): ?int
+	/** @return array<string, int> */
+	public function remember(string $host, callable $compute): array
 	{
-		$cacheId = md5($host . '|' . $path);
+		$cacheId = md5($host);
 		if ($this->managedCache->read(self::TTL, $cacheId, self::TABLE_ID))
 		{
 			$cached = $this->managedCache->get($cacheId);
-			if (is_int($cached))
+			if (is_array($cached))
 			{
-				return $cached ?: null;
+				return $cached;
 			}
 		}
 
-		$id = $compute();
-		if ($id !== null)
+		$paths = $compute();
+		if ($paths !== null)
 		{
-			$this->managedCache->set($cacheId, $id);
+			$this->managedCache->set($cacheId, $paths);
 		}
 
-		return $id ?: null;
+		return $paths ?? [];
 	}
 
 	public function forgetAll(): void

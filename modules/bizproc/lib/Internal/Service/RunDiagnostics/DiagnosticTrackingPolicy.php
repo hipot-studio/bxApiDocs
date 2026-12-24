@@ -4,105 +4,69 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\RunDiagnostics;
 
-use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
-use Bitrix\Bizproc\Public\Feature\Workflow\RunDiagnosticsFlag;
-use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
-use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
 
 /**
- * Whether a journal record of the node progress of a `TYPE=Nodes` run is kept regardless of `log_skip_types`:
- * the diagnostics of a run on the scheme reads completion and skip records only. Execution records and the runs
- * of every other template stay under the log settings of the portal ({@see \CBPTrackingService::canWrite()}).
+ * Whether a journal record of the node progress of a run is kept regardless of the log settings: the diagnostics
+ * of a run on the scheme reads the completion, skip and error records of a run in its own debug session. Every
+ * other run, a test run of the designer included, stays under the log settings of the portal
+ * ({@see \CBPTrackingService::canWrite()}).
  *
- * Lives on the write path of the engine: the template of a run is resolved without loading the instance, and
- * the answers are kept for the hit.
+ * Lives on the write path of the engine: the answer is taken from the debug session current in the runtime,
+ * which {@see \CBPWorkflow} restores for the run it goes on with, and never from the database.
  */
 final class DiagnosticTrackingPolicy
 {
 	public const OPTION = 'log_nodes_progress';
 
-	private const MODULE_ID = 'bizproc';
-	private const TYPES = [
+	/** Kept past `log_skip_types`. */
+	public const TYPES_PAST_SKIP = [
 		\CBPTrackingType::CloseActivity,
 		\CBPTrackingType::SkipActivity,
 	];
 
-	/** @var array<string, int> workflow id => template id; an unresolved one is asked again */
-	private array $templateIds = [];
+	/** Kept past the switched off journal of the template ({@see \Bitrix\Bizproc\Service\RestrictedTracking}). */
+	public const TYPES_PAST_RESTRICTION = [
+		\CBPTrackingType::CloseActivity,
+		\CBPTrackingType::SkipActivity,
+		\CBPTrackingType::FaultActivity,
+		\CBPTrackingType::Error,
+	];
 
-	/** @var array<int, bool> template id => whether it is a template of the new editor */
-	private array $nodesTemplates = [];
+	private const MODULE_ID = 'bizproc';
 
 	public function allows(int $type, string $workflowId, ?\CBPRuntime $runtime): bool
 	{
-		if (!in_array($type, self::TYPES, true) || $workflowId === '')
-		{
-			return false;
-		}
-
-		if (!Feature::isEnabled(RunDiagnosticsFlag::class))
-		{
-			return false;
-		}
-
-		if (Option::get(self::MODULE_ID, self::OPTION, 'Y') === 'N')
-		{
-			return false;
-		}
-
-		$templateId = $this->templateIds[$workflowId] ?? $this->resolveTemplateId($workflowId, $runtime);
-		if ($templateId <= 0)
-		{
-			return false;
-		}
-		$this->templateIds[$workflowId] = $templateId;
-
-		return $this->nodesTemplates[$templateId] ??= $this->isNodesTemplate($templateId);
+		return in_array($type, self::TYPES_PAST_SKIP, true) && $this->isRunInOwnDebugSession($workflowId, $runtime);
 	}
 
-	private function resolveTemplateId(string $workflowId, ?\CBPRuntime $runtime): int
+	public function allowsPastRestriction(int $type, string $workflowId, ?\CBPRuntime $runtime): bool
 	{
-		try
-		{
-			// getWorkflow() of an unloaded instance restores it from the database: never on the write path.
-			if ($runtime?->hasWorkflow($workflowId))
-			{
-				return $runtime->getWorkflow($workflowId)->getTemplateId();
-			}
-
-			$row = WorkflowStateTable::query()
-				->setSelect(['WORKFLOW_TEMPLATE_ID'])
-				->where('ID', $workflowId)
-				->setLimit(1)
-				->fetch()
-			;
-
-			return $row ? (int)$row['WORKFLOW_TEMPLATE_ID'] : 0;
-		}
-		catch (\Throwable)
-		{
-			return 0;
-		}
+		return
+			in_array($type, self::TYPES_PAST_RESTRICTION, true)
+			&& $this->isRunInOwnDebugSession($workflowId, $runtime)
+		;
 	}
 
-	private function isNodesTemplate(int $templateId): bool
+	private function isRunInOwnDebugSession(string $workflowId, ?\CBPRuntime $runtime): bool
 	{
-		try
-		{
-			$row = WorkflowTemplateTable::query()
-				->setSelect(['TYPE'])
-				->where('ID', $templateId)
-				->setLimit(1)
-				->fetch()
-			;
-
-			return $row && $row['TYPE'] === WorkflowTemplateType::Nodes->value;
-		}
-		catch (\Throwable)
+		$workflowId = trim($workflowId);
+		if ($workflowId === '')
 		{
 			return false;
 		}
+
+		$session = $runtime?->getDebugSessionService()?->findDebugSession();
+		if ($session === null || $session->isTestRun() || $session->getWorkflowId() !== $workflowId)
+		{
+			return false;
+		}
+
+		return
+			Feature::isEnabled(ProcessDebuggerFlag::class)
+			&& Option::get(self::MODULE_ID, self::OPTION, 'Y') !== 'N'
+		;
 	}
 }

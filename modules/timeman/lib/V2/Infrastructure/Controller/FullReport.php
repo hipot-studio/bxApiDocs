@@ -9,6 +9,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Main\Validation\Engine\AutoWire\ValidationParameter;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
+use Bitrix\Timeman\Model\Report\FullReportTable;
 use Bitrix\Timeman\V2\Infrastructure\Controller\Request\FullReport\ListRequest;
 use Bitrix\Timeman\V2\Infrastructure\Controller\Request\FullReport\SubordinateListRequest;
 use Bitrix\Timeman\V2\Infrastructure\Dto\FullReport\Create;
@@ -19,7 +20,6 @@ use Bitrix\Timeman\V2\Public\Command\FullReport\DisapproveCommand;
 use Bitrix\Timeman\V2\Public\Command\FullReport\PostponeCommand;
 use Bitrix\Timeman\V2\Public\Command\FullReport\RejectCommand;
 use Bitrix\Timeman\V2\Public\Command\FullReport\SendCommand;
-use Bitrix\Timeman\V2\Public\Command\FullReport\UpdateCommand;
 use Bitrix\Timeman\V2\Public\Dto;
 use Bitrix\Timeman\V2\Public\Dto\FullReport\FullReportCollection;
 use Bitrix\Timeman\V2\Public\Dto\FullReport\UserReportsPage;
@@ -318,11 +318,14 @@ class FullReport extends BaseController
 
 	/**
 	 * @ajaxAction timeman.V2.FullReport.submit
+	 * @param array<string, mixed>|null $expectedPeriod
 	 */
 	public function submitAction(
 		FullReportProvider $provider,
 		int $reportId = 0,
 		string $reportText = '',
+		?string $baseReportText = null,
+		?array $expectedPeriod = null,
 	): ?Dto\FullReport\FullReport
 	{
 		$senderId = (int)$this->getCurrentUser()->getId();
@@ -333,41 +336,27 @@ class FullReport extends BaseController
 			return null;
 		}
 
-		if ($reportId > 0)
+		$hasReportId = $reportId > 0;
+		if ($expectedPeriod !== null)
 		{
-			$report = $provider->getById($reportId);
-			if (!$report)
+			$dateFrom = $expectedPeriod['dateFrom'] ?? null;
+			$dateTo = $expectedPeriod['dateTo'] ?? null;
+			if (!is_int($dateFrom) || !is_int($dateTo) || $dateFrom <= 0 || $dateTo < $dateFrom)
 			{
-				$this->addError(new Error('Report not found.'));
+				$this->addError(new Error('Invalid report period.', 'REPORT_PERIOD_CHANGED'));
 
 				return null;
 			}
 
-			if (!$this->canModifyReportForUser($report->userId))
-			{
-				$this->addError(new Error('Access denied.'));
-
-				return null;
-			}
-
-			$updateResult = (new UpdateCommand(
-				reportId: $reportId,
-				reportText: $reportText,
-			))->run();
-
-			if (!$updateResult->isSuccess())
-			{
-				$this->addErrors($updateResult->getErrors());
-
-				return null;
-			}
+			$expectedPeriod = ['dateFrom' => $dateFrom, 'dateTo' => $dateTo];
 		}
-		else
+
+		if (!$hasReportId)
 		{
-			$addResult = (new AddCommand(
-				userId: $senderId,
-				reportText: $reportText,
-			))->run();
+			$command = $expectedPeriod === null
+				? new AddCommand(userId: $senderId, reportText: $reportText, baseReportText: $baseReportText)
+				: AddCommand::forReportPeriod($senderId, $expectedPeriod['dateFrom'], $expectedPeriod['dateTo']);
+			$addResult = $command->run();
 
 			if (!$addResult->isSuccess())
 			{
@@ -385,7 +374,9 @@ class FullReport extends BaseController
 			}
 		}
 
-		$reportToSend = $provider->getById($reportId);
+		$reportToSend = FullReportTable::withPrimaryReads(
+			static fn (): ?Dto\FullReport\FullReport => $provider->getById($reportId),
+		);
 		if (!$reportToSend)
 		{
 			$this->addError(new Error('Report not found.'));
@@ -403,6 +394,9 @@ class FullReport extends BaseController
 		$sendResult = (new SendCommand(
 			reportId: $reportId,
 			senderId: $senderId,
+			reportText: $hasReportId || $expectedPeriod !== null ? $reportText : null,
+			baseReportText: $baseReportText,
+			expectedPeriod: $expectedPeriod,
 		))->run();
 
 		if (!$sendResult->isSuccess())

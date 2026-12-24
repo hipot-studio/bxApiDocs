@@ -485,6 +485,12 @@ class TaskManager
 	public function onTaskPropertiesChanged(array $documentType, int $templateId, array $robotData): void
 	{
 		$workflowIds = WorkflowInstanceTable::getIdsByTemplateId($templateId);
+		// the task list drops an empty workflow filter and would select tasks of other templates
+		if (!$workflowIds)
+		{
+			return;
+		}
+
 		$tasksIterator = \CBPTaskService::GetList([], [
 			'@WORKFLOW_ID' => $workflowIds,
 			'ACTIVITY_NAME' => $robotData['Name'],

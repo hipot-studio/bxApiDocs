@@ -56,15 +56,20 @@ class MailboxSettings extends Controller implements AccessCheckControllerInterfa
 		return MailboxAccessController::getInstance((int)CurrentUser::get()->getId());
 	}
 
+	/**
+	 * @param string $listServer 'N' answers from the folders stored in the portal, with no connection to the
+	 *                           mail server
+	 */
 	#[ActionAccess(
 		action: MailActionDictionary::ACTION_MAILBOX_LIST_ITEM_VIEW,
 		strategy: ItemIdFromRequestStrategy::class,
 		strategyArgs: ['itemIdRequestKey' => 'mailboxId'],
 	)]
-	public function getDirectoriesSettingsAction(int $mailboxId): array
+	public function getDirectoriesSettingsAction(int $mailboxId, string $listServer = 'Y'): array
 	{
 		$result = (new MailboxDirectorySettingsService())->getSettings(
 			$mailboxId,
+			listServer: $listServer !== 'N',
 		);
 		if (!$result->isSuccess())
 		{

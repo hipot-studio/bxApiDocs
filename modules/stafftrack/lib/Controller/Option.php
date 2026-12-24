@@ -15,7 +15,7 @@ class Option extends Controller
 	use IntranetUserTrait;
 	use ErrorResponseTrait;
 
-	private ?int $userId = null;
+	private int $userId = 0;
 	private OptionService $service;
 
 	public function init(): void
@@ -28,7 +28,7 @@ class Option extends Controller
 
 	public function saveSelectedDepartmentIdAction(int $departmentId): void
 	{
-		$this->service->save($this->userId, Dictionary\Option::SELECTED_DEPARTMENT_ID, $departmentId);
+		$this->service->save($this->userId, Dictionary\Option::SELECTED_DEPARTMENT_ID, (string)$departmentId);
 	}
 
 	/**

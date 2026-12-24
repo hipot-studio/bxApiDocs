@@ -8,6 +8,7 @@ use Bitrix\Mail\Helper\Message\Loader\QueryBuilder;
 use Bitrix\Mail\Internals\MailboxDirectoryTable;
 use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\MailMobile\Public\Features\FavoritesFeature;
+use Bitrix\MailMobile\Internal\Integration\Mail\Label\MessageLabels;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\LoaderException;
@@ -100,13 +101,19 @@ class MessageLoader
 			return [];
 		}
 
-		$result = MailboxDirectoryTable::getList([
-			'select' => ['ID', 'MAILBOX_ID', 'DIR_MD5'],
-			'filter' => [
-				'@MAILBOX_ID' => array_unique(array_map('intval', array_column($rows, 'MAILBOX_ID'))),
-				'@DIR_MD5' => array_unique(array_column($rows, 'DIR_MD5')),
-			],
-		]);
+		$mailboxIds = array_values(array_unique(array_map('intval', array_column($rows, 'MAILBOX_ID'))));
+		$query = MailboxDirectoryTable::query()
+			->setSelect(['ID', 'MAILBOX_ID', 'DIR_MD5'])
+			->whereIn('MAILBOX_ID', $mailboxIds)
+			->whereIn('DIR_MD5', array_values(array_unique(array_column($rows, 'DIR_MD5'))))
+		;
+		// A path may repeat across generations of a mailbox: the folder is the one serving it.
+		// An older mail module has no generations, so its paths do not repeat.
+		if (method_exists(QueryBuilder::class, 'addGenerationScope'))
+		{
+			QueryBuilder::addGenerationScope($query, $mailboxIds);
+		}
+		$result = $query->exec();
 
 		$map = [];
 		while ($dir = $result->fetch())
@@ -201,6 +208,15 @@ class MessageLoader
 					break;
 			}
 		}
+	}
+
+	/**
+	 * @param MailMessage[] $messages
+	 * @return MailMessage[]
+	 */
+	public static function addLabels(array $messages, int $userId): array
+	{
+		return (new MessageLabels())->enrichMessages($messages, $userId);
 	}
 
 }

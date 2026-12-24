@@ -9,6 +9,7 @@ use Bitrix\Disk\Config\Feature\DockedUploaderPortalFlag;
 use Bitrix\Disk\Config\Feature\AuditLog;
 use Bitrix\Disk\Config\Feature\BoardDiscussInChatFlag;
 use Bitrix\Disk\Config\Feature\BoardIndex;
+use Bitrix\Disk\Config\Feature\DeferredBoardSave;
 use Bitrix\Disk\Document\BitrixHandler;
 use Bitrix\Disk\Document\LocalDocumentController;
 use Bitrix\Disk\Document\Office365Handler;
@@ -118,6 +119,7 @@ final class Configuration
 	{
 		return AuditRetentionPeriod::fromStored(
 			Option::getRealValue(Driver::INTERNAL_MODULE_ID, self::OPTION_AUDIT_RETENTION_PERIOD, ''),
+			ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal(),
 		);
 	}
 
@@ -144,6 +146,17 @@ final class Configuration
 	public static function isBoardDiscussInChatEnabled(): bool
 	{
 		return Feature::isEnabled(BoardDiscussInChatFlag::class);
+	}
+
+	/**
+	 * The decision is the same for the whole portal: a queue worker runs without a user, and the cached
+	 * context of the current user would make it depend on whoever ran in the process first.
+	 *
+	 * @return bool
+	 */
+	public static function isDeferredBoardSaveEnabled(): bool
+	{
+		return Feature::isEnabled(DeferredBoardSave::class, new Feature\Context());
 	}
 
 	/**

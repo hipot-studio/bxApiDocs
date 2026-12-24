@@ -79,6 +79,46 @@ class EmployeeService
 	}
 
 	/**
+	 * Identifiers of the first page of the staff, without building the employees.
+	 *
+	 * @return int[]
+	 */
+	public function getFirstPageUserIds(int $officeId): array
+	{
+		return $this->officeEmployeeRepository->getUserIdsPage($officeId, 0, self::PAGE_SIZE)['userIds'];
+	}
+
+	/**
+	 * @param int[] $officeIds
+	 * @return array<int, Item\Collection\OfficeEmployeeCollection>
+	 */
+	public function getFirstEmployeesOfOffices(array $officeIds, int $limit): array
+	{
+		$userIdsByOffice = [];
+		$officeIdByUserId = [];
+		foreach ($officeIds as $officeId)
+		{
+			$userIds = $this->officeEmployeeRepository->getUserIdsPage($officeId, 0, max(1, $limit))['userIds'];
+			$userIdsByOffice[$officeId] = $userIds;
+			foreach ($userIds as $userId)
+			{
+				$officeIdByUserId[$userId] = $officeId;
+			}
+		}
+
+		$presence = $officeIdByUserId === [] ? [] : $this->presenceService->getStatusesInOffices($officeIdByUserId);
+		$usersById = $this->loadUsersById(array_keys($officeIdByUserId));
+
+		$employees = [];
+		foreach ($userIdsByOffice as $officeId => $userIds)
+		{
+			$employees[$officeId] = $this->buildEmployeesOf($userIds, $usersById, $presence);
+		}
+
+		return $employees;
+	}
+
+	/**
 	 * @param int[] $userIds
 	 */
 	public function buildPage(int $officeId, array $userIds): Item\Collection\OfficeEmployeeCollection
@@ -113,6 +153,13 @@ class EmployeeService
 		);
 	}
 
+	public function countUnassigned(): int
+	{
+		return UnassignedEmployeesCache::rememberCount(
+			fn (): int => $this->officeEmployeeRepository->countUnassignedUsers(),
+		);
+	}
+
 	public function countByOfficeId(int $officeId): int
 	{
 		return $this->officeEmployeeRepository->countByOfficeId($officeId);
@@ -144,8 +191,22 @@ class EmployeeService
 	 */
 	private function buildEmployees(array $userIds, array $presence): Item\Collection\OfficeEmployeeCollection
 	{
+		return $this->buildEmployeesOf($userIds, $this->loadUsersById($userIds), $presence);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @param array<int, Item\User> $usersById
+	 * @param array<int, OfficePresence> $presence
+	 */
+	private function buildEmployeesOf(
+		array $userIds,
+		array $usersById,
+		array $presence,
+	): Item\Collection\OfficeEmployeeCollection
+	{
 		$employees = [];
-		foreach ($this->loadUsersInOrder($userIds) as $user)
+		foreach ($this->pickInOrder($userIds, $usersById) as $user)
 		{
 			$employees[] = new Item\OfficeEmployee(
 				id: $user->id,
@@ -185,6 +246,15 @@ class EmployeeService
 	 */
 	private function loadUsersInOrder(array $userIds): array
 	{
+		return $this->pickInOrder($userIds, $this->loadUsersById($userIds));
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return array<int, Item\User>
+	 */
+	private function loadUsersById(array $userIds): array
+	{
 		if ($userIds === [])
 		{
 			return [];
@@ -196,6 +266,16 @@ class EmployeeService
 			$usersById[$user->id] = $user;
 		}
 
+		return $usersById;
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @param array<int, Item\User> $usersById
+	 * @return Item\User[]
+	 */
+	private function pickInOrder(array $userIds, array $usersById): array
+	{
 		$users = [];
 		foreach ($userIds as $userId)
 		{

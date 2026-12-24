@@ -4,6 +4,7 @@ declare(strict_types = 1);
 
 namespace Bitrix\CrmMobile\ProductGrid;
 
+use Bitrix\Crm\Currency;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Accounting;
@@ -25,7 +26,7 @@ final class SummaryQuery extends BaseSummaryQuery
 			$products = $rows ? $rows->toArray() : [];
 		}
 		$this->products = $products;
-		$this->currencyId = $currencyId ?? $this->entity->getCurrencyId();
+		$this->currencyId = $currencyId ?? $this->entity->getCurrencyId() ?? Currency::getBaseCurrencyId();
 		$this->accounting = Container::getInstance()->getAccounting();
 		$this->precision = \CCrmCurrency::GetCurrencyDecimals($this->currencyId);
 		$this->additionalConfig = $additionalConfig;

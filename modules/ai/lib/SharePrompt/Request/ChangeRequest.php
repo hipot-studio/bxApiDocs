@@ -4,6 +4,7 @@ namespace Bitrix\AI\SharePrompt\Request;
 
 use Bitrix\AI\Exception\ValidateException;
 use Bitrix\AI\SharePrompt\Dto\CreateDto;
+use Bitrix\AI\SharePrompt\Service\PromptAuthorship;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\HttpRequest;
 use Bitrix\Main\Localization\Loc;
@@ -28,7 +29,12 @@ class ChangeRequest extends CreateRequest
 		$dto->authorIdInPrompt = $authorId;
 
 		$this->promptValidator->hasPromptIdInShare($dto->promptId, 'promptCode');
-		$this->promptValidator->accessOnPrompt($dto->promptId, 'promptCode', (int)$this->currentUser?->getId());
+		$this->promptValidator->accessOnPrompt($dto->promptId, 'promptCode', $dto->userCreatorId);
+
+		if (!PromptAuthorship::canChange((int)$dto->authorIdInPrompt, $dto->userCreatorId))
+		{
+			throw new ValidateException('promptCode', 'user is not the author of this prompt');
+		}
 
 		return $dto;
 	}

@@ -67,7 +67,8 @@ class PermissionInvitation
 
 	public function canInviteToDepartment(Department $department): bool
 	{
-		return $this->structureAccessService->canDoActionWithTheNode($department->getId());
+		return $this->canInvite()
+			&& $this->structureAccessService->canDoActionWithTheNode($department->getId());
 	}
 
 	/**

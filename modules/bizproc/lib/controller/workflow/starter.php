@@ -139,7 +139,12 @@ class Starter extends Base
 			return null;
 		}
 
-		if ($triggerType && !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
+		if ($triggerType && !$this->isManualStartTriggerOf(
+				$templateId, $complexDocumentType, $triggerType,
+				$this->getCurrentUserId(), $this->manualStartSurfaceOf($triggerType)->value,
+				($categoryId = \CBPRuntime::getRuntime()->getDocumentService()->getDocumentCategoryId($this->getComplexDocumentId())) === null
+					? null : (string)$categoryId,
+			))
 		{
 			$this->addError(new Error(
 				Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
@@ -162,7 +167,25 @@ class Starter extends Base
 			manualStartContext: $this->manualStartAccessContextOf($triggerType),
 		);
 
-		$accessResponse = (new WorkflowAccessService())->checkStartWorkflow($accessRequest);
+		$manualPolicy = new \Bitrix\Bizproc\Public\Service\WorkflowTemplate\ManualStartPolicyService(
+			new \Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartAccessService(
+				new ManualStartTemplateAvailabilityService($userId, $this->manualStartSurfaceOf($triggerType)->value),
+			),
+		);
+		if ($manualPolicy->isPolicyApplied($templateId, $complexDocumentType, $accessRequest->manualStartContext))
+		{
+			$accessResponse = new \Bitrix\Bizproc\Api\Response\WorkflowAccessService\CheckAccessResponse();
+			if (!$manualPolicy->canStart($userId, $templateId, $complexDocumentType, $complexDocumentId, $accessRequest->parameters))
+			{
+				$accessResponse->addError(new \Bitrix\Bizproc\Api\Response\Error(
+					Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
+				));
+			}
+		}
+		else
+		{
+			$accessResponse = (new WorkflowAccessService())->checkStartWorkflow($accessRequest);
+		}
 		if (!$accessResponse->isSuccess())
 		{
 			$this->addErrors($accessResponse->getErrors());
@@ -267,6 +290,15 @@ class Starter extends Base
 			return null;
 		}
 
+		if (!$result->getWorkflowIds())
+		{
+			$this->addError(new Error(
+				Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
+			));
+
+			return null;
+		}
+
 		return ['workflowId' => current($result->getWorkflowIds())];
 	}
 
@@ -329,7 +361,12 @@ class Starter extends Base
 	private function isManualStartTriggerOf(int $templateId, array $complexDocumentType, string $triggerType): bool
 	{
 		return (new ManualStartTemplateAvailabilityService())
-			->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType)
+			->isManualStartTriggerOf(
+				$templateId, $complexDocumentType, $triggerType,
+				$this->getCurrentUserId(), $this->manualStartSurfaceOf($triggerType)->value,
+				($categoryId = \CBPRuntime::getRuntime()->getDocumentService()->getDocumentCategoryId($this->getComplexDocumentId())) === null
+					? null : (string)$categoryId,
+			)
 		;
 	}
 

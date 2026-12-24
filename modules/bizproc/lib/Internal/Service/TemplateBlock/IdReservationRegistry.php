@@ -13,11 +13,11 @@ use Bitrix\Main\ArgumentException;
 final class IdReservationRegistry
 {
 	private const FAMILIES = ['In' => 'Inputs', 'Out' => 'Outputs', 'i' => 'ControlInputs', 'o' => 'ControlOutputs'];
-	/**
-	 * The designer history keeps maxCountSnapshots + 1 = 21 snapshots (block-diagram composables/state.js and
-	 * history.js), so undo or redo never brings back a descriptor older than the last 21 distinct ones.
-	 */
 	private const DESCRIPTOR_DEPTH = 21;
+	private const OVERFLOW_PREFIX = 'history_';
+	// Each JSON digest takes 35 bytes including quotes and a comma. Leave room for the row metadata.
+	private const OVERFLOW_CHUNK_SIZE = 1700;
+	private const MAX_CHUNK_BYTES = 60000;
 	/**
 	 * An identity takes at most ~800 bytes of a chunk: the longest ID, its state and DESCRIPTOR_DEPTH digests.
 	 * 64 of them stay within the 60000 bytes kept below the 64 KB TEXT value of the settings row.
@@ -26,10 +26,13 @@ final class IdReservationRegistry
 	private const HISTORY_PAGE_SIZE = 50;
 	private array $rows = [];
 	private array $ledgers = [];
+	private array $overflowDigests = [];
+	private array $overflowChanges = [];
 	private ?array $publishedTemplates = null;
 
 	public function __construct(private readonly int $templateId, array $baseline, bool $adoptHistory = true)
 	{
+		$overflowRows = [];
 		foreach (WorkflowTemplateSettingsTable::getList(['filter' => ['=TEMPLATE_ID' => $templateId]])->fetchAll() as $row)
 		{
 			if (strncasecmp($row['NAME'], WorkflowTemplateSettingsTable::TEMPLATE_BLOCK_ID_RESERVES_PREFIX,
@@ -38,6 +41,11 @@ final class IdReservationRegistry
 				continue;
 			}
 			$suffix = substr($row['NAME'], strlen(WorkflowTemplateSettingsTable::TEMPLATE_BLOCK_ID_RESERVES_PREFIX));
+			if (str_starts_with(strtolower($suffix), self::OVERFLOW_PREFIX))
+			{
+				$overflowRows[] = $row;
+				continue;
+			}
 			if (preg_match('/^[0-9a-f]{64}_/', $suffix) !== 1)
 			{
 				continue;
@@ -119,6 +127,7 @@ final class IdReservationRegistry
 				}
 			}
 		}
+		$this->loadOverflow($overflowRows);
 		if ($this->rows !== [] || !$adoptHistory)
 		{
 			return;
@@ -223,7 +232,7 @@ final class IdReservationRegistry
 					$digests = $this->ledgers[$key]['known'][$id] ?? $this->ledgers[$key]['restorable'][$id] ?? [];
 					if (in_array($id, $before, true))
 					{
-						$digests = $this->remember($digests, $this->digest($oldFields, $id, $family));
+						$digests = $this->remember($key, $id, $digests, $this->digest($oldFields, $id, $family));
 					}
 					else
 					{
@@ -240,7 +249,7 @@ final class IdReservationRegistry
 					$this->ledgers[$key]['frontier'] = max($this->ledgers[$key]['frontier'], $this->number($id, $family));
 					$this->ledgers[$key]['issued'][$id] = 'active';
 					$this->ledgers[$key]['known'][$id] = $this->remember(
-						$digests, $this->digest($definition['Contract'][$kind], $id, $family),
+						$key, $id, $digests, $this->digest($definition['Contract'][$kind], $id, $family),
 					);
 					unset($this->ledgers[$key]['restorable'][$id]);
 				}
@@ -274,19 +283,22 @@ final class IdReservationRegistry
 	 */
 	private function isUnchangedRetiredIdentity(string $key, string $id, array $fields, string $family): bool
 	{
-		return in_array($this->digest($fields, $id, $family), $this->ledgers[$key]['restorable'][$id] ?? [], true);
+		$digest = $this->digest($fields, $id, $family);
+
+		return isset($this->overflowDigests[$key][$id][$digest])
+			|| in_array($digest, $this->ledgers[$key]['restorable'][$id] ?? [], true);
 	}
 
 	private function retire(string $key, string $id, array $fields, string $family): void
 	{
 		$digests = $this->ledgers[$key]['known'][$id] ?? $this->ledgers[$key]['restorable'][$id] ?? [];
 		$this->ledgers[$key]['issued'][$id] = 'retired';
-		$this->ledgers[$key]['restorable'][$id] = $this->remember($digests, $this->digest($fields, $id, $family));
+		$this->ledgers[$key]['restorable'][$id] = $this->remember($key, $id, $digests, $this->digest($fields, $id, $family));
 		unset($this->ledgers[$key]['known'][$id]);
 	}
 
 	/** Keeps the latest distinct digests, the most recent last, so an unchanged descriptor rewrites nothing. */
-	private function remember(array $digests, string $digest): array
+	private function remember(string $key, string $id, array $digests, string $digest): array
 	{
 		if ($digests !== [] && $digests[array_key_last($digests)] === $digest)
 		{
@@ -295,7 +307,17 @@ final class IdReservationRegistry
 		$digests = array_values(array_diff($digests, [$digest]));
 		$digests[] = $digest;
 
-		return array_slice($digests, -self::DESCRIPTOR_DEPTH);
+		if (count($digests) > self::DESCRIPTOR_DEPTH)
+		{
+			$evicted = array_shift($digests);
+			if (!isset($this->overflowDigests[$key][$id][$evicted]))
+			{
+				$this->overflowDigests[$key][$id][$evicted] = true;
+				$this->overflowChanges[$key][$id] = true;
+			}
+		}
+
+		return $digests;
 	}
 
 	private function digest(array $fields, string $id, string $family): string
@@ -375,6 +397,66 @@ final class IdReservationRegistry
 			. hash('sha256', $definitionId) . '_' . $family . '_0';
 	}
 
+	private function overflowName(string $ledger, string $id, int $index): string
+	{
+		$prefix = WorkflowTemplateSettingsTable::TEMPLATE_BLOCK_ID_RESERVES_PREFIX;
+
+		// Older readers skip names whose suffix does not start with the definition hash.
+		return $prefix . self::OVERFLOW_PREFIX . substr($ledger, strlen($prefix), -1) . $id . '_' . $index;
+	}
+
+	private function loadOverflow(array $rows): void
+	{
+		$chunks = [];
+		foreach ($rows as $row)
+		{
+			$name = $row['NAME'];
+			$value = json_decode($row['VALUE'], true);
+			$key = $value['ledger'] ?? null;
+			$id = $value['id'] ?? null;
+			$index = $value['index'] ?? null;
+			$digests = $value['digests'] ?? null;
+			if (strlen($row['VALUE']) > self::MAX_CHUNK_BYTES || !is_string($key) || !is_string($id)
+				|| !is_int($index) || $index < 0 || !is_array($digests) || !array_is_list($digests)
+				|| $digests === [] || count($digests) > self::OVERFLOW_CHUNK_SIZE
+				|| !in_array($this->ledgers[$key]['issued'][$id] ?? null, ['active', 'retired'], true)
+				|| $name !== $this->overflowName($key, $id, $index) || isset($this->rows[$name]))
+			{
+				throw new ArgumentException('Invalid template block descriptor history chunk', 'Id');
+			}
+			foreach ($digests as $digest)
+			{
+				if (!is_string($digest) || preg_match('/^[0-9a-f]{32}$/D', $digest) !== 1)
+				{
+					throw new ArgumentException('Invalid template block descriptor fingerprint', 'Id');
+				}
+			}
+			$chunks[$key][$id][$index] = $digests;
+			$this->rows[$name] = $row;
+		}
+
+		foreach ($chunks as $key => $identities)
+		{
+			foreach ($identities as $id => $identityChunks)
+			{
+				ksort($identityChunks, SORT_NUMERIC);
+				$expectedIndex = 0;
+				$history = [];
+				foreach ($identityChunks as $index => $digests)
+				{
+					$history += array_fill_keys($digests, true);
+					if ($index !== $expectedIndex++
+						|| ($index < array_key_last($identityChunks) && count($digests) !== self::OVERFLOW_CHUNK_SIZE)
+						|| count($history) !== $index * self::OVERFLOW_CHUNK_SIZE + count($digests))
+					{
+						throw new ArgumentException('Inconsistent template block descriptor history chunks', 'Id');
+					}
+				}
+				$this->overflowDigests[$key][$id] = $history;
+			}
+		}
+	}
+
 	private function persist(): void
 	{
 		foreach ($this->ledgers as $baseName => $ledger)
@@ -392,23 +474,46 @@ final class IdReservationRegistry
 						unset($chunk[$field]);
 					}
 				}
-				$value = json_encode($chunk, JSON_THROW_ON_ERROR);
-				if (strlen($value) > 60000)
+				$this->persistChunk($name, $chunk);
+			}
+		}
+		foreach ($this->overflowChanges as $key => $identities)
+		{
+			foreach (array_keys($identities) as $id)
+			{
+				$digests = array_keys($this->overflowDigests[$key][$id]);
+				foreach (array_chunk($digests, self::OVERFLOW_CHUNK_SIZE) as $index => $chunk)
 				{
-					throw new ArgumentException('Template block identity ledger chunk is full', 'Id');
-				}
-				if (isset($this->rows[$name]) && $this->rows[$name]['VALUE'] === $value)
-				{
-					continue;
-				}
-				$result = isset($this->rows[$name])
-					? WorkflowTemplateSettingsTable::update($this->rows[$name]['ID'], ['VALUE' => $value])
-					: WorkflowTemplateSettingsTable::add(['TEMPLATE_ID' => $this->templateId, 'NAME' => $name, 'VALUE' => $value]);
-				if (!$result->isSuccess())
-				{
-					throw new \RuntimeException('Unable to persist template block identity ledger');
+					$this->persistChunk($this->overflowName($key, $id, $index), [
+						'ledger' => $key,
+						'id' => $id,
+						'index' => $index,
+						'digests' => $chunk,
+					]);
 				}
 			}
 		}
+		$this->overflowChanges = [];
+	}
+
+	private function persistChunk(string $name, array $chunk): void
+	{
+		$value = json_encode($chunk, JSON_THROW_ON_ERROR);
+		if (strlen($value) > self::MAX_CHUNK_BYTES)
+		{
+			throw new ArgumentException('Template block identity ledger chunk is full', 'Id');
+		}
+		if (($this->rows[$name]['VALUE'] ?? null) === $value)
+		{
+			return;
+		}
+		$result = isset($this->rows[$name])
+			? WorkflowTemplateSettingsTable::update($this->rows[$name]['ID'], ['VALUE' => $value])
+			: WorkflowTemplateSettingsTable::add(['TEMPLATE_ID' => $this->templateId, 'NAME' => $name, 'VALUE' => $value]);
+		if (!$result->isSuccess())
+		{
+			throw new \RuntimeException('Unable to persist template block identity ledger');
+		}
+		$this->rows[$name] = ['ID' => $this->rows[$name]['ID'] ?? $result->getId(), 'VALUE' => $value];
 	}
 }

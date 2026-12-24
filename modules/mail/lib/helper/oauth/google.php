@@ -4,6 +4,7 @@ namespace Bitrix\Mail\Helper\OAuth;
 
 use Bitrix\Main;
 use Bitrix\Mail;
+use Bitrix\Mail\Helper\Mailbox\OAuthFailureContext;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\ProviderRequestDeadline;
 
 class Google extends Mail\Helper\OAuth
@@ -64,8 +65,35 @@ if (Main\Loader::includeModule('socialservices'))
 {
 	class GoogleInterface extends \CGoogleOAuthInterface
 	{
+		private ?OAuthFailureContext $lastRefreshFailure = null;
+		private bool $refreshInProgress = false;
 		private ?int $profileTimeout = null;
 		private ?ProviderRequestDeadline $requestDeadline = null;
+
+		public function getLastRefreshFailure(): ?OAuthFailureContext
+		{
+			return $this->lastRefreshFailure;
+		}
+
+		public function getNewAccessToken($refreshToken = false, $userId = 0, $save = false)
+		{
+			$this->lastRefreshFailure = null;
+			$this->refreshInProgress = true;
+			try
+			{
+				$result = parent::getNewAccessToken($refreshToken, $userId, $save);
+				if ($result)
+				{
+					$this->lastRefreshFailure = null;
+				}
+
+				return $result;
+			}
+			finally
+			{
+				$this->refreshInProgress = false;
+			}
+		}
 
 		public function getStorageTokens()
 		{
@@ -133,31 +161,47 @@ if (Main\Loader::includeModule('socialservices'))
 		 */
 		protected function getDecodedJson($url, $postData = null)
 		{
-			if ($this->requestDeadline === null)
+			if ($this->requestDeadline === null && !$this->refreshInProgress)
 			{
 				return parent::getDecodedJson($url, $postData);
 			}
 
-			$bounded = $this->requestDeadline->bound(
+			$bounded = $this->requestDeadline?->bound(
 				fn(): Main\Web\HttpClient => $this->createRequestClient(),
 				(int)$this->httpTimeout,
 				(int)$this->httpTimeout,
 			);
-			if ($bounded === null)
+			if ($bounded === null && $this->requestDeadline !== null)
 			{
+				if ($this->refreshInProgress)
+				{
+					$this->lastRefreshFailure = Mail\Helper\OAuth::createRefreshFailure('google', [], null, true);
+				}
+
 				return [];
 			}
-			[$client] = $bounded;
+			$client = $bounded[0] ?? $this->createRequestClient()
+				->setTimeout((int)$this->httpTimeout)
+				->setStreamTimeout((int)$this->httpTimeout);
 			$body = isset($postData) ? $client->post($url, $postData) : $client->get($url);
 
 			try
 			{
-				return is_string($body) ? Main\Web\Json::decode($body) : [];
+				$response = is_string($body) ? Main\Web\Json::decode($body) : [];
 			}
 			catch (Main\ArgumentException)
 			{
-				return [];
+				$response = [];
 			}
+			$response = is_array($response) ? $response : [];
+			if ($this->refreshInProgress)
+			{
+				$this->lastRefreshFailure = Mail\Helper\OAuth::createRefreshFailure(
+					'google', $response, $client, $body === false,
+				);
+			}
+
+			return $response;
 		}
 
 		protected function createRequestClient(): Main\Web\HttpClient

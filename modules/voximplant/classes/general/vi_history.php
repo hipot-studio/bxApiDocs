@@ -21,6 +21,7 @@ class CVoxImplantHistory
 	const ERROR_INSERT_MISSED = 'insert_missed';
 
 	private static ?string $lastErrorCode = null;
+	private static array $briefDetailsCache = [];
 
 	public static function getLastErrorCode(): ?string
 	{
@@ -1034,13 +1035,32 @@ class CVoxImplantHistory
 	 */
 	public static function getBriefDetails($callId)
 	{
-		$call = VI\StatisticTable::getRow(['filter' => ['=CALL_ID' => $callId]]);
+		if (array_key_exists($callId, self::$briefDetailsCache))
+		{
+			return self::$briefDetailsCache[$callId];
+		}
+
+		$call = VI\StatisticTable::getRow([
+			'select' => [
+				'CALL_ID',
+				'INCOMING',
+				'PORTAL_NUMBER',
+				'CALL_FAILED_CODE',
+				'CALL_DURATION',
+				'TRANSCRIPT_ID',
+				'TRANSCRIPT_PENDING',
+				'COMMENT',
+				'CALL_VOTE',
+				'CALL_START_DATE',
+			],
+			'filter' => ['=CALL_ID' => $callId],
+		]);
 		if (!$call)
 		{
 			return false;
 		}
 
-		return [
+		self::$briefDetailsCache[$callId] = [
 			'CALL_ID' => $call['CALL_ID'],
 			'CALL_TYPE' => $call['INCOMING'],
 			'CALL_TYPE_TEXT' => static::getDirectionText($call['INCOMING'], true),
@@ -1057,6 +1077,8 @@ class CVoxImplantHistory
 			'CALL_VOTE' => $call['CALL_VOTE'],
 			'CALL_START_DATE' => $call['CALL_START_DATE'],
 		];
+
+		return self::$briefDetailsCache[$callId];
 	}
 
 	public static function getStatusText($statusCode)
@@ -1098,6 +1120,7 @@ class CVoxImplantHistory
 			VI\StatisticTable::update($call['ID'], array(
 				'COMMENT' => $comment
 			));
+			unset(self::$briefDetailsCache[$callId]);
 		}
 	}
 

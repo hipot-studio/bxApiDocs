@@ -11,6 +11,7 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\FileCommitService;
 use Bitrix\Disk\Internal\Service\DockedUpload\QueueChangeProjector;
@@ -262,7 +263,11 @@ class ResolveConflictCommand extends AbstractCommand
 		// Cancelling a conflict item may have removed the queue's last unfinished leaf;
 		// drain it on the same guarded predicate the commit and whole-queue cancel use.
 		// execute() re-reads the queue afterwards, so the DTO/notifier reflect completion.
-		$queueRepository->markCompletedIfDrained((int)$item->getQueueId());
+		$queueId = (int)$item->getQueueId();
+		if ($queueRepository->markCompletedIfDrained($queueId))
+		{
+			AuditUploadQueueRecorder::recordFinished($queueId, $this->userId, 'canceled');
+		}
 
 		// Freeing the temp file is external and best-effort, and only after the durable
 		// cancel won: keep it out of the command transaction (durability), same as

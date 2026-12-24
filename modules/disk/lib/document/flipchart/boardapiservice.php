@@ -200,6 +200,11 @@ class BoardApiService
 		return $this->downloadBoard('/api/v1/file/new', Method::POST, null, true);
 	}
 
+	/**
+	 * The return type is kept wide for the heirs which override it.
+	 *
+	 * @return bool|string true when the board service took the kick (2xx), false otherwise
+	 */
 	public function kickUsers(string $documentId, array $userIds): bool|string
 	{
 		$url = $this->baseUrl . '/api/v1/flip/kick';
@@ -220,9 +225,12 @@ class BoardApiService
 
 		$userIds = array_map(static fn ($userId) => (string)$userId, $userIds);
 
-		return $httpClient->post($url, Json::encode([
+		$httpClient->post($url, Json::encode([
 			'user_id' => $userIds,
 		]));
+		$status = $httpClient->getStatus();
+
+		return $status >= 200 && $status < 300;
 	}
 
 	public function getActiveUsersByDocumentId(string $documentId): ?array
@@ -244,13 +252,29 @@ class BoardApiService
 		);
 
 		$data = $httpClient->get($url);
-
-		if (!$data || !Json::validate($data))
+		$status = $httpClient->getStatus();
+		if ($status < 200 || $status >= 300 || !$data || !Json::validate($data))
 		{
 			return null;
 		}
 
-		return (array) Json::decode($data);
+		// an error answer of the service is an object, not a list of the users: decoded as one, even when empty;
+		// a board nobody has opened is null, the service encodes its users as a nil slice of Go
+		$users = json_decode($data, false) ?? [];
+
+		if (!is_array($users) || !array_is_list($users))
+		{
+			return null;
+		}
+		foreach ($users as $userId)
+		{
+			if (!is_string($userId) && !is_int($userId))
+			{
+				return null;
+			}
+		}
+
+		return $users;
 	}
 
 	public function getBoardReadyStatus(string $documentId): BoardReadyStatus

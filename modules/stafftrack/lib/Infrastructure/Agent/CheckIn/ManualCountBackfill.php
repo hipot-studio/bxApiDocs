@@ -9,6 +9,7 @@ class ManualCountBackfill extends Stepper
 {
 	public const OPEN_DAYS_RECHECK_DELAY_SEC = 3600;
 
+	// @phpstan-ignore missingType.property (Stepper declares the property without a type)
 	protected static $moduleId = 'stafftrack';
 
 	private CheckInService $checkInService;

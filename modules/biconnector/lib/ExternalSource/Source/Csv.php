@@ -42,7 +42,7 @@ class Csv extends Base
 	 */
 	public function getEntityList(?string $searchString = null): Main\Result
 	{
-		$result = new Main\Result;
+		$result = new Main\Result();
 
 		return $result->setData([self::getFullTableName($this->dataset->getName())]);
 	}
@@ -59,6 +59,11 @@ class Csv extends Base
 	 * @inheritDoc
 	 */
 	public function getFirstNData(string $entityName, int $n, array $fields = []): array
+	{
+		return $this->readFirstNData($entityName, $n) ?? [];
+	}
+
+	public function readFirstNData(string $entityName, int $n): ?array
 	{
 		$result = [];
 
@@ -77,7 +82,7 @@ class Csv extends Base
 		$query = sprintf(
 			'SELECT * FROM %s LIMIT %d',
 			$this->connection->getSqlHelper()->quote($fullTableName),
-			$n
+			$n,
 		);
 		try
 		{
@@ -89,7 +94,7 @@ class Csv extends Base
 		}
 		catch (Main\DB\SqlQueryException $exception)
 		{
-			$result = [];
+			return null;
 		}
 
 		return $result;

@@ -69,16 +69,81 @@ class Option implements OptionManager
 	public function setOptions(array $options): OptionManager
 	{
 		$this->options = $options;
-		$data = serialize($options);
 
-		$encryptedData = [
-			'crypto' => 'Y',
-			'data' => self::encrypt($data, $this->providerType . '-' . $this->providerId)
-		];
-
-		Main\Config\Option::set('messageservice', $this->dbOptionName, serialize($encryptedData));
+		Main\Config\Option::set(
+			'messageservice',
+			$this->dbOptionName,
+			$this->serializeOptions($options)
+		);
 
 		return $this;
+	}
+
+	/**
+	 * Creates the option row only when it is missing and returns the value that won in the database.
+	 *
+	 * The insert bypasses the managed option cache, so the winning value is read back under a row
+	 * lock and written through the public setter to drop that cache. The write stays inside the
+	 * transaction: after the lock is released a parallel writer may store a newer set.
+	 */
+	public function insertIfAbsent(array $options): array
+	{
+		$connection = Main\Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$moduleId = $sqlHelper->forSql('messageservice');
+		$optionName = $sqlHelper->forSql($this->dbOptionName);
+		$value = $sqlHelper->forSql($this->serializeOptions($options));
+
+		$selectSql = "SELECT VALUE FROM b_option WHERE MODULE_ID = '{$moduleId}' AND NAME = '{$optionName}'";
+
+		$connection->startTransaction();
+		try
+		{
+			$connection->queryExecute(
+				$sqlHelper->getInsertIgnore(
+					'b_option',
+					'(MODULE_ID, NAME, VALUE)',
+					"VALUES ('{$moduleId}', '{$optionName}', '{$value}')"
+				)
+			);
+
+			$row = $connection->query($selectSql . ' FOR UPDATE')->fetch();
+			$storedValue = is_array($row) ? (string)$row['VALUE'] : '';
+			Main\Config\Option::set('messageservice', $this->dbOptionName, $storedValue);
+
+			$connection->commitTransaction();
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+
+		$this->options = $this->unserializeOptions($storedValue);
+
+		return $this->options;
+	}
+
+	/**
+	 * Re-reads the option row under a lock and replaces the in-memory set with it.
+	 */
+	public function lockAndReload(): array
+	{
+		$connection = Main\Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$moduleId = $sqlHelper->forSql('messageservice');
+		$optionName = $sqlHelper->forSql($this->dbOptionName);
+
+		$row = $connection->query(
+			"SELECT VALUE FROM b_option WHERE MODULE_ID = '{$moduleId}' AND NAME = '{$optionName}' FOR UPDATE"
+		)->fetch();
+
+		$this->options = $this->unserializeOptions(is_array($row) ? (string)$row['VALUE'] : '');
+
+		return $this->options;
 	}
 
 	public function setOption(string $optionName, $optionValue): OptionManager
@@ -118,15 +183,34 @@ class Option implements OptionManager
 
 	protected function loadOptions(): array
 	{
-		$data = Main\Config\Option::get('messageservice', $this->dbOptionName);
-		$data = unserialize($data, ['allowed_classes' => false]);
+		return $this->unserializeOptions(Main\Config\Option::get('messageservice', $this->dbOptionName));
+	}
 
-		if (!isset($data['crypto']) && !isset($data['data']))
+	protected function serializeOptions(array $options): string
+	{
+		$encryptedData = [
+			'crypto' => 'Y',
+			'data' => self::encrypt(serialize($options), $this->providerType . '-' . $this->providerId)
+		];
+
+		return serialize($encryptedData);
+	}
+
+	protected function unserializeOptions(string $storedValue): array
+	{
+		if ($storedValue === '')
+		{
+			return [];
+		}
+
+		$data = unserialize($storedValue, ['allowed_classes' => false]);
+
+		if (!is_array($data) || (!isset($data['crypto']) && !isset($data['data'])))
 		{
 			return is_array($data) ? $data : [];
 		}
 
-		$decryptedData = self::decrypt($data['data'], $this->providerType . '-' . $this->providerId);
+		$decryptedData = self::decrypt((string)$data['data'], $this->providerType . '-' . $this->providerId);
 		$options = unserialize($decryptedData, ['allowed_classes' => false]);
 
 		return is_array($options) ? $options : [];

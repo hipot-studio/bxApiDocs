@@ -132,6 +132,16 @@ abstract class SecurityContext implements IErrorable
 	abstract public function canUpdate($objectId);
 
 	/**
+	 * Checks rights to restore and delete versions of the object. By default it is the right to update the content.
+	 * @param $objectId
+	 * @return bool
+	 */
+	public function canManageVersions($objectId)
+	{
+		return $this->canUpdate($objectId);
+	}
+
+	/**
 	 * @param $objectId
 	 * @return bool
 	 */

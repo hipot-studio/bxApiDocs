@@ -15,6 +15,7 @@ final class HistoryItemsQuery extends Mobile\Query
 	private const LIMIT = 100; // @todo tmp, decrease limit to 10-20 and add pagination?
 
 	private Repository $repository;
+	// @phpstan-ignore property.onlyWritten (the callers pass the entity to the constructor, the query does not read it)
 	private Crm\Item $entity;
 	private Pagination $pagination;
 
@@ -26,7 +27,7 @@ final class HistoryItemsQuery extends Mobile\Query
 	}
 
 	/**
-	 * @return Item[]
+	 * @return array{items: Item[], pagination: Pagination}
 	 */
 	public function execute(): array
 	{

@@ -72,6 +72,7 @@ final class HtmlSourceParser
 		0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
 		0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
 	];
+	private const TEXT_REFERENCE_PATTERN = '&(#[xX][0-9a-fA-F]+|#[0-9]+);?|&([a-zA-Z][a-zA-Z0-9]*)(;?)';
 	private const LEGACY_REFERENCES = ' AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc'
 		. ' Egrave Euml GT Iacute Icirc Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN'
 		. ' Uacute Ucirc Ugrave Uuml Yacute aacute acirc acute aelig agrave amp aring atilde auml brvbar ccedil cedil'
@@ -265,6 +266,63 @@ final class HtmlSourceParser
 			$value,
 			flags: PREG_UNMATCHED_AS_NULL,
 		) ?? $value;
+	}
+
+	/** Maps consumed reference offsets to their byte length and decoded text. */
+	public static function textReferences(string $text): array
+	{
+		if (!str_contains($text, '&'))
+		{
+			return [];
+		}
+		preg_match_all('/' . self::TEXT_REFERENCE_PATTERN . '/',
+			$text, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL);
+		$references = [];
+		foreach ($matches as [[$raw, $offset], [$numeric], [$name], [$semicolon]])
+		{
+			$reference = self::decodeTextReference($raw, $numeric, $name, $semicolon);
+			if ($reference !== null)
+			{
+				$references[$offset] = $reference;
+			}
+		}
+		return $references;
+	}
+
+	/** Returns the source byte length and decoded text of a reference starting at the byte offset. */
+	public static function textReferenceAt(string $text, int $offset): ?array
+	{
+		if (preg_match('/\G(?:' . self::TEXT_REFERENCE_PATTERN . ')/', $text, $match, PREG_UNMATCHED_AS_NULL, $offset) !== 1)
+		{
+			return null;
+		}
+
+		return self::decodeTextReference(...$match);
+	}
+
+	private static function decodeTextReference(string $raw, ?string $numeric, ?string $name, ?string $semicolon): ?array
+	{
+		if ($numeric !== null)
+		{
+			return [strlen($raw), self::attributeValue(['rawValue' => $raw])];
+		}
+		if ($semicolon === ';')
+		{
+			$value = html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			if ($raw !== $value)
+			{
+				return [strlen($raw), $value];
+			}
+		}
+		for ($length = min(strlen($name), 6); $length > 1; $length--)
+		{
+			$prefix = substr($name, 0, $length);
+			if (str_contains(self::LEGACY_REFERENCES, ' ' . $prefix . ' '))
+			{
+				return [$length + 1, html_entity_decode('&' . $prefix . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8')];
+			}
+		}
+		return null;
 	}
 
 	private function commentEnd(string $html, int $start, ?bool &$malformedComment): int

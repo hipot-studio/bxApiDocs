@@ -14,7 +14,7 @@ use Bitrix\Rest\Public\Provider\Dto\Embedding\EmbeddingMenuItemDto;
 final class EmbeddingMenuProvider
 {
 	/**
-	 * Returns application placement items suitable for binding menus.
+	 * Returns application and module-owned placement items suitable for binding menus.
 	 *
 	 * @param string[] $placements
 	 * @return EmbeddingMenuItemDto[]
@@ -23,8 +23,8 @@ final class EmbeddingMenuProvider
 	{
 		return $this->getItems(
 			placements: $placements,
-			filter: ['>APP_ID' => 0],
 			order: ['ID' => 'desc'],
+			onlyMenuOwners: true,
 		);
 	}
 
@@ -41,6 +41,11 @@ final class EmbeddingMenuProvider
 			onlyMenuOwners: true,
 			forLeftMenu: true,
 		);
+	}
+
+	public function getAccessibleIds(string $placement, int $userId): array
+	{
+		return PlacementTable::getAccessibleHandlerIds($placement, $userId);
 	}
 
 	/**

@@ -30,7 +30,11 @@ final class Info
 			return [];
 		}
 
-		if ($this->type !== \CCrmOwnerType::ContactName && $this->type !== \CCrmOwnerType::CompanyName)
+		if (
+			$this->type !== \CCrmOwnerType::ContactName
+			&& $this->type !== \CCrmOwnerType::CompanyName
+			&& !\CCrmOwnerType::isPossibleDynamicTypeId(\CCrmOwnerType::ResolveID(mb_strtoupper($this->type)))
+		)
 		{
 			throw new ArgumentException('Unsupported contact type');
 		}

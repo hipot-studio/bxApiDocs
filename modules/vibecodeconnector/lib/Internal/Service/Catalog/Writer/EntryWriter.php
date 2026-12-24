@@ -21,6 +21,7 @@ use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\LastOpenedRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\PinRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ExternalTokenRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\AccessChangeHandler;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatAvailability;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatService;
 
 final class EntryWriter
@@ -39,6 +40,7 @@ final class EntryWriter
 		private readonly AppChatService $appChatService = new AppChatService(),
 		private readonly AccessChangeHandler $accessChangeHandler = new AccessChangeHandler(),
 		private readonly ExternalTokenRepository $externalTokenRepository = new ExternalTokenRepository(),
+		private readonly AppChatAvailability $appChatAvailability = new AppChatAvailability(),
 	) {}
 
 	/**
@@ -237,7 +239,10 @@ final class EntryWriter
 		{
 			$affectsAvailability = $this->affectsAvailability($item);
 			$this->repository->save($item);
-			$this->repository->bumpAppChatSyncRevision((int)$item->getId());
+			if ($this->appChatAvailability->isEnabled())
+			{
+				$this->repository->bumpAppChatSyncRevision((int)$item->getId());
+			}
 			if ($affectsAvailability)
 			{
 				(new AvailabilityScheduler())->scheduleItem((int)$item->getId());

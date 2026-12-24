@@ -18,8 +18,6 @@ final class AuditRightsDetails
 		'newDomain' => 'string',
 		'oldNegative' => 'boolean',
 		'newNegative' => 'boolean',
-		'sourceGroupId' => 'integer',
-		'targetGroupId' => 'integer',
 	];
 
 	public static function isSubjectEvent(string $eventCode): bool

@@ -173,7 +173,8 @@ final class Switcher
 	{
 		$this->invalidateGenerationCaches($mailboxId);
 		$this->counters->recount($mailboxId);
-		MessageConversationStepper::bind();
+		// A new source of the mailbox may end the failure it was put off for
+		MessageConversationStepper::bindRecovered($mailboxId);
 	}
 
 	/**
@@ -469,7 +470,7 @@ final class Switcher
 	public function lockMailbox(int $mailboxId): ?array
 	{
 		$connection = Application::getConnection();
-		$timeout = Helper\Mailbox::getTimeout();
+		$timeout = Helper\Mailbox::getSyncLockLease();
 		$now = time();
 
 		$previous = (int)$connection->queryScalar(sprintf(

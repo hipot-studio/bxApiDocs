@@ -44,21 +44,22 @@ class Stage extends Base
 
 		if (!$id)
 		{
-			$this->addError(new Error($status->GetLastError()));
+			$this->addError(new Error($status->GetLastError() ?? ''));
 			return null;
 		}
 
 		$this->resortStagesAndSave($factory, $categoryId);
 
-		$stage = $status->GetStatusById($id);
+		// the stage is already created: a miss of the read keeps the success, the fields are cast to empty values
+		$stage = $status->GetStatusById((int)$id) ?: [];
 
 		return Dto\Stage::make([
-			'id' => $stage['ID'],
-			'name' => $stage['NAME'],
-			'sort' => $stage['SORT'],
-			'color' => $stage['COLOR'],
-			'semantics' => $stage['SEMANTICS'],
-			'statusId' => $stage['STATUS_ID'],
+			'id' => $stage['ID'] ?? null,
+			'name' => $stage['NAME'] ?? null,
+			'sort' => $stage['SORT'] ?? null,
+			'color' => $stage['COLOR'] ?? null,
+			'semantics' => $stage['SEMANTICS'] ?? null,
+			'statusId' => $stage['STATUS_ID'] ?? null,
 			'canManageStages' => $capabilities->canManageStages(),
 			'canManageTunnels' => $capabilities->canManageTunnels(),
 		]);
@@ -87,7 +88,7 @@ class Stage extends Base
 		$stage = $this->resolveStage($factory, $fields['statusId'] ?? null, $categoryId);
 		if (!$stage)
 		{
-			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_NOT_FOUND')));
+			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_NOT_FOUND') ?? ''));
 			return false;
 		}
 
@@ -120,7 +121,7 @@ class Stage extends Base
 			$tunnelManagerResult = $tunnelManager->updateStageTunnels(
 				$tunnels,
 				$stage->getStatusId(),
-				$this->getCurrentUser()->getId()
+				(int)$this->getCurrentUser()?->getId()
 			);
 
 			if (!$tunnelManagerResult->isSuccess())
@@ -280,7 +281,7 @@ class Stage extends Base
 
 		if (!$stage)
 		{
-			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_NOT_FOUND')));
+			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_NOT_FOUND') ?? ''));
 			return false;
 		}
 
@@ -292,7 +293,7 @@ class Stage extends Base
 
 		if ($stage->getSystem())
 		{
-			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_IS_SYSTEM')));
+			$this->addError(new Error(Loc::getMessage('CRM_STAGE_STAGE_IS_SYSTEM') ?? ''));
 			return false;
 		}
 

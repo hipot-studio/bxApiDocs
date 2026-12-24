@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Bitrix\Timeman\V2\Public\Dto\FullReport;
 
 use Bitrix\Main\Type\Contract\Arrayable;
+use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReportApprove;
+use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReportMark;
 use Bitrix\Timeman\V2\Internal\Entity\Trait\MapTypeTrait;
+use Bitrix\Timeman\V2\Public\Dto\PlainTextSanitizer;
 use Bitrix\Timeman\V2\Public\Dto\Report\RecordReportType;
 use Bitrix\Timeman\V2\Public\Dto\User\User;
 use Bitrix\Timeman\V2\Public\Dto\User\UserCollection;
@@ -35,6 +38,8 @@ final class FullReport implements Arrayable
 		public readonly ?UserCollection $toUsers = null,
 		public readonly ?bool $isReadyForSubmit = null,
 		public readonly ?string $type = RecordReportType::REPORT,
+		public readonly ?int $approver = null,
+		public readonly ?int $approveDate = null,
 	)
 	{
 	}
@@ -42,6 +47,41 @@ final class FullReport implements Arrayable
 	public function getId(): int
 	{
 		return $this->id;
+	}
+
+	public function getAssessment(): FullReportAssessment
+	{
+		if ($this->approve !== FullReportApprove::YES->value)
+		{
+			return FullReportAssessment::Pending;
+		}
+
+		if ($this->mark === FullReportMark::POSITIVE->value)
+		{
+			return FullReportAssessment::Approved;
+		}
+
+		if ($this->mark === FullReportMark::NEGATIVE->value)
+		{
+			return FullReportAssessment::Disapproved;
+		}
+
+		// A report addressed to its author is approved by the author on send
+		if ($this->approver === $this->userId)
+		{
+			return FullReportAssessment::NotRequired;
+		}
+
+		return FullReportAssessment::Confirmed;
+	}
+
+	/**
+	 * The plain text of the report with no HTML tag, a tag the entities of the report spell included; reportPlain
+	 * stays the plain text timeman.V2 gives.
+	 */
+	public function getPlainText(): string
+	{
+		return PlainTextSanitizer::removeTags($this->reportPlain ?? '');
 	}
 
 	public static function mapFromArray(array $props): static
@@ -74,6 +114,8 @@ final class FullReport implements Arrayable
 			toUsers: self::mapUsers($props['toUsers'] ?? null),
 			isReadyForSubmit: self::mapBool($props, 'isReadyForSubmit'),
 			type: RecordReportType::normalize(self::mapString($props, 'type')),
+			approver: self::mapInteger($props, 'approver'),
+			approveDate: self::mapInteger($props, 'approveDate'),
 		);
 	}
 

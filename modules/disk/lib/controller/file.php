@@ -8,6 +8,7 @@ use Bitrix\Disk\Controller\Response\PreviewResponseBuilder;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Infrastructure\Controller\HtmlViewerRefusalResponse;
 use Bitrix\Disk\Internal\Command\BaseObject\CreateByContentCommand;
+use Bitrix\Disk\Internal\Service\HtmlEditor\AccessCheckService;
 use Bitrix\Disk\Internal\Service\HtmlViewerService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionState;
@@ -33,6 +34,8 @@ use Bitrix\Main\Localization\Loc;
 class File extends BaseObject
 {
 	use HtmlViewerRefusalResponse;
+
+	public const ERROR_INVALID_FILENAME = 'DISK_FILE_INVALID_FILENAME';
 
 	public function configureActions()
 	{
@@ -90,6 +93,7 @@ class File extends BaseObject
 			'acquireHtmlEditingSession',
 			'finishHtmlEditingSession',
 			'getHtmlAiLockState',
+			'getHtmlEditorAccess',
 		] as $actionName)
 		{
 			$configureActions[$actionName] = [
@@ -100,6 +104,11 @@ class File extends BaseObject
 			];
 		}
 		return $configureActions;
+	}
+
+	public function getHtmlEditorAccessAction(string $uniqueCode, ?int $attachedObjectId = null): array
+	{
+		return (new AccessCheckService())->check($uniqueCode, (int)$this->getCurrentUser()->getId(), $attachedObjectId);
 	}
 
 	public function acquireHtmlEditingSessionAction(
@@ -191,7 +200,13 @@ class File extends BaseObject
 		}
 
 		$response = ['aiLock' => $aiLock, 'session' => $session];
-		if ($includeHistorySnapshot && $aiLock === null && ($session['status'] ?? null) === SessionState::STATUS_ACTIVE)
+		// The step of history is undone by restoring a version, so it is offered only to those who manage versions.
+		if (
+			$includeHistorySnapshot
+			&& $aiLock === null
+			&& ($session['status'] ?? null) === SessionState::STATUS_ACTIVE
+			&& $realFile->canManageVersions($securityContext)
+		)
 		{
 			$snapshot = (new StoredHtmlReader())->read($realFile)->getData();
 			if (isset($snapshot['meta']['diskVersionId']))
@@ -336,11 +351,27 @@ class File extends BaseObject
 
 	public function renameAction(Disk\File $file, $newName, $autoCorrect = false)
 	{
+		$newName = $this->normalizeFilename($newName);
+		if ($newName === null)
+		{
+			$this->addInvalidFilenameError('newName');
+
+			return null;
+		}
+
 		return $this->rename($file, $newName, $autoCorrect);
 	}
 
 	public function createByContentAction(Disk\Folder $folder, $filename, Disk\Bitrix24Disk\TmpFile $content, $generateUniqueName = false)
 	{
+		$filename = $this->normalizeFilename($filename);
+		if ($filename === null || trim($filename) === '')
+		{
+			$this->addInvalidFilenameError('filename');
+
+			return null;
+		}
+
 		$contentType = $this->request->getHeader('X-Upload-Content-Type')?: $content->getContentType();
 		$previewFileData = $this->request->getFile('previewFile');
 
@@ -364,6 +395,30 @@ class File extends BaseObject
 		$file = $result->getData()['file'];
 
 		return $this->getAction($file);
+	}
+
+	/**
+	 * Untyped name parameters may come as arrays from requests like filename[]=…, and as numbers from JSON bodies:
+	 * numbers stay valid names as they were coerced to strings before.
+	 */
+	private function normalizeFilename(mixed $value): ?string
+	{
+		if (is_string($value))
+		{
+			return $value;
+		}
+
+		if (is_int($value) || is_float($value))
+		{
+			return (string)$value;
+		}
+
+		return null;
+	}
+
+	private function addInvalidFilenameError(string $parameterName): void
+	{
+		$this->addError(new Error("Invalid value of parameter {{$parameterName}}", self::ERROR_INVALID_FILENAME));
 	}
 
 	public function attachPreviewAction(Disk\File $file): array

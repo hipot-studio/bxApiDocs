@@ -34,6 +34,11 @@ final class SavedFileDownloader
 	public const FAILURE_CLIENT = 'client';
 	public const FAILURE_DEADLINE = 'deadline';
 
+	/** The exact body the file gateway of the platform answers a missing file with (with `application/json`). */
+	private const GATEWAY_NOT_FOUND_BODY = '{"error":"not found"}';
+
+	private const GATEWAY_NOT_FOUND = 'gateway_not_found';
+
 	public function __construct(private readonly ?\Closure $httpClientFactory = null)
 	{
 	}
@@ -187,7 +192,7 @@ final class SavedFileDownloader
 
 			return $this->failure(
 				$tmpFile,
-				// A refused length or body write aborts the transfer itself, so those causes are named first.
+				// Length and write failures can abort the transport; an exhausted deadline is still retryable.
 				match (true)
 				{
 					$attempt->headerError !== null => self::FAILURE_CONTENT_LENGTH,
@@ -201,6 +206,7 @@ final class SavedFileDownloader
 				},
 				$status >= 100 && $status <= 599 ? $status : null,
 				$httpClient->getError(),
+				$status === 404 && $attempt->responseStatus === 404 && self::isGatewayNotFound($httpClient),
 			);
 		}
 
@@ -229,7 +235,48 @@ final class SavedFileDownloader
 			: [];
 	}
 
-	private function failure(string $tmpFile, string $kind, ?int $status = null, array $errors = []): Result
+	/**
+	 * Whether the file gateway of the platform answered that the file does not exist. It does so only for a link it
+	 * verified, so no repeat of the download can find the file. Any other 404 (a proxy without a route, a server
+	 * that does not mount the path) proves nothing about the file, as a refused link, a server error or a lost
+	 * connection does not.
+	 */
+	public static function isMissingFile(Result $download): bool
+	{
+		$fields = self::failureDiagnostic($download);
+
+		return ($fields['download_failure'] ?? null) === self::FAILURE_HTTP_STATUS
+			&& ($fields['observed_http_status'] ?? null) === 404
+			&& (($download->getErrors()[0] ?? null)?->getCustomData()['download'][self::GATEWAY_NOT_FOUND] ?? false) === true;
+	}
+
+	/** The not-found answer of the file gateway: its JSON content type and its exact body. */
+	private static function isGatewayNotFound(HttpClient $httpClient): bool
+	{
+		try
+		{
+			$body = $httpClient->getResponse()?->getBody();
+			if ($httpClient->getContentType() !== 'application/json' || $body === null || !$body->isSeekable())
+			{
+				return false;
+			}
+			$body->rewind();
+
+			return $body->read(strlen(self::GATEWAY_NOT_FOUND_BODY) + 1) === self::GATEWAY_NOT_FOUND_BODY;
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+	}
+
+	private function failure(
+		string $tmpFile,
+		string $kind,
+		?int $status = null,
+		array $errors = [],
+		bool $gatewayNotFound = false,
+	): Result
 	{
 		if (is_file($tmpFile))
 		{
@@ -242,7 +289,7 @@ final class SavedFileDownloader
 				'observed_http_status' => $status,
 				'transport_framework_code' => ProtocolHttpClient::unavailableDiagnostics($errors, true)
 					['transport_framework_code'],
-			],
+			] + ($gatewayNotFound ? [self::GATEWAY_NOT_FOUND => true] : []),
 		]));
 	}
 }

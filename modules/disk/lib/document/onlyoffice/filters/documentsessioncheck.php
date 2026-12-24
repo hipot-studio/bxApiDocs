@@ -30,6 +30,7 @@ class DocumentSessionCheck extends ActionFilter\Base
 	private $ownerCheck = false;
 	private bool $versionScopedUnifiedLink = false;
 	private bool $guestSessionOfDocumentEditor = false;
+	private bool $trashedEditRefusal = false;
 
 	public function __construct()
 	{
@@ -70,6 +71,17 @@ class DocumentSessionCheck extends ActionFilter\Base
 	public function enableGuestSessionOfDocumentEditor(): self
 	{
 		$this->guestSessionOfDocumentEditor = true;
+
+		return $this;
+	}
+
+	/**
+	 * Refuses an editing session of a file in the trash can, which the check of the rights lets through: the trash
+	 * keeps the rights of the owner and of the editors (Bitrix24 task 798631). A viewing session is let through.
+	 */
+	public function enableTrashedEditRefusal(): self
+	{
+		$this->trashedEditRefusal = true;
 
 		return $this;
 	}
@@ -123,6 +135,12 @@ class DocumentSessionCheck extends ActionFilter\Base
 
 					return new EventResult(EventResult::ERROR, null, null, $this);
 				}
+			}
+			if ($this->trashedEditRefusal && $documentSession->isEditOfFileInTrash())
+			{
+				$this->addError(new Error('Could not edit document in the trash can by session.'));
+
+				return new EventResult(EventResult::ERROR, null, null, $this);
 			}
 			if (!$isGuestSession && $this->strictCheckRight)
 			{

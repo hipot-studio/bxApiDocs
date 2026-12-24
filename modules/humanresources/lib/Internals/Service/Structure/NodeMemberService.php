@@ -9,6 +9,7 @@ use Bitrix\HumanResources\Builder\Structure\Filter\Column\RoleFilter;
 use Bitrix\HumanResources\Builder\Structure\Filter\NodeFilter;
 use Bitrix\HumanResources\Builder\Structure\Filter\NodeMemberFilter;
 use Bitrix\HumanResources\Builder\Structure\NodeMemberDataBuilder;
+use Bitrix\HumanResources\Compatibility\Event\NewToOldEventHandler;
 use Bitrix\HumanResources\Exception\UpdateFailedException;
 use Bitrix\HumanResources\Exception\WrongStructureItemException;
 use Bitrix\HumanResources\Internals\Service\Container as InternalContainer;
@@ -30,6 +31,7 @@ use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
+use Bitrix\Main\UserTable;
 
 class NodeMemberService
 {
@@ -170,11 +172,99 @@ class NodeMemberService
 		}
 
 		$this->nodeMemberRepository->createByCollection($result);
+		$this->reactivateInactiveMembersOfActiveUsers($node, $existingUserIds);
 		$notificationService = InternalContainer::getNodeMemberNotificationService();
 		$notificationService->preloadEmployeeNames($result);
 		$notificationService->sendAllAddMemberNotifications($result, $node, $role);
 
 		return $result;
+	}
+
+	/**
+	 * Adding a user to a node keeps the ACTIVE flag of an existing link, so an active user whose link was left
+	 * inactive would stay hidden in the node. Reactivation goes through setActiveById to emit OnMemberUpdated
+	 * and resync UF_DEPARTMENT. Links of fired users are kept inactive.
+	 * The shared caches are cleared once after the batch, synchronously and in background,
+	 * not by the handler of every event.
+	 *
+	 * @param int[] $userIds users that now belong to the node
+	 */
+	public function reactivateInactiveMembersOfActiveUsers(Item\Node $node, array $userIds): void
+	{
+		if (empty($userIds))
+		{
+			return;
+		}
+
+		$activeUserIds = array_map(
+			'intval',
+			array_column(
+				UserTable::query()
+					->setSelect(['ID'])
+					->whereIn('ID', $userIds)
+					->where('ACTIVE', true)
+					->fetchAll(),
+				'ID',
+			),
+		);
+		if (empty($activeUserIds))
+		{
+			return;
+		}
+
+		$inactiveMembers = NodeMemberDataBuilder::createWithFilter(
+			new NodeMemberFilter(
+				entityIdFilter: EntityIdFilter::fromEntityIds($activeUserIds),
+				entityType: MemberEntityType::USER,
+				nodeFilter: new NodeFilter(
+					idFilter: IdFilter::fromId($node->id),
+					structureId: $node->structureId,
+					active: NodeActiveFilter::ALL,
+				),
+				active: false,
+				withVirtualUsers: true,
+			),
+		)
+			->setCacheTtl(0)
+			->getAll()
+		;
+
+		if ($inactiveMembers->empty())
+		{
+			return;
+		}
+
+		$memberRepository = InternalContainer::getNodeMemberRepository();
+		$semaphoreService = Container::getSemaphoreService();
+		$isCacheClearingLocked = $semaphoreService->lock(NewToOldEventHandler::CACHE_CLEARING_LOCK_ID);
+		$isBatchCacheClearingStarted = NewToOldEventHandler::startBatchCacheClearing();
+		try
+		{
+			foreach ($inactiveMembers as $member)
+			{
+				$memberRepository->setActiveById($member->id, true);
+			}
+		}
+		finally
+		{
+			try
+			{
+				// An outer holder of the lock clears the cache after its own batch.
+				if ($isCacheClearingLocked)
+				{
+					$semaphoreService->unlock(NewToOldEventHandler::CACHE_CLEARING_LOCK_ID);
+					NewToOldEventHandler::clearHRNodeMemberCache();
+				}
+			}
+			finally
+			{
+				// A batch left open would defer the shared clearing of the whole process, e.g. an agent.
+				if ($isBatchCacheClearingStarted)
+				{
+					NewToOldEventHandler::finishBatchCacheClearing();
+				}
+			}
+		}
 	}
 
 	/**

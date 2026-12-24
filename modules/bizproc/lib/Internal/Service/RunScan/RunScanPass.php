@@ -26,7 +26,13 @@ use Bitrix\Main\Type\DateTime;
  * 3. Each source reads its queue once for all its subscriptions, from the cursor of the source
  *    ({@see RunScanSourcePass}). The sources go round by their last pass, the one read longest ago first, each one
  *    within its share of the time of the pass - the time left over the sources left, so what one does not use goes
- *    to the next ones - and with its own unpackings. A source that breaks is logged and does not stop the others.
+ *    to the next ones - and with its own unpackings, as many as the ceiling of its mode at least: of the catch-up
+ *    while the source catches up with its queue. A subscription refused in the pass keeps its position and its lag
+ *    behind the cursor of its source. A source that breaks is logged and does not stop the others.
+ * 4. The result asks for the frequent passes of the catch-up ({@see RunScanPassResult::isCatchingUp()}) while a source
+ *    of the pass catches up and fires in it, or catches up and the pass had no time for it: a broken source, one
+ *    without allowed subscriptions or one that fired nothing does not hold the frequent passes. The result keeps the
+ *    time of the pass whatever its end.
  */
 final class RunScanPass
 {
@@ -69,9 +75,20 @@ final class RunScanPass
 	 */
 	public function run(?DateTime $now = null): RunScanPassResult
 	{
-		$now = $now === null ? new DateTime() : clone $now;
+		$startedAt = $this->getTime();
 		$result = new RunScanPassResult();
+		try
+		{
+			return $this->runPass($now === null ? new DateTime() : clone $now, $result);
+		}
+		finally
+		{
+			$result->setPassSeconds(max(0.0, $this->getTime() - $startedAt));
+		}
+	}
 
+	private function runPass(DateTime $now, RunScanPassResult $result): RunScanPassResult
+	{
 		if (!Feature::isEnabled(ProcessControlNodesFlag::class))
 		{
 			return $result->skip(RunScanPassResult::SKIP_FLAG_OFF);
@@ -92,6 +109,12 @@ final class RunScanPass
 		}
 
 		return $result;
+	}
+
+	/** The real time, in seconds, by the clock of the pass. */
+	private function getTime(): float
+	{
+		return $this->clock === null ? microtime(true) : (float)($this->clock)();
 	}
 
 	private function runLocked(DateTime $now, RunScanPassResult $result): void
@@ -128,13 +151,16 @@ final class RunScanPass
 		}
 
 		$thresholds = [];
+		$subscriptionIds = [];
 		foreach ($subscriptions as $item)
 		{
 			$thresholds[$item->getTriggerType()][$item->subscription->conditions->thresholdSeconds] = true;
+			$subscriptionIds[$item->getTriggerType()][] = $item->getId();
 		}
 
 		$states = $this->sourceStates->getMany(array_keys($sources));
 		$sourcesLeft = count($sources);
+		$notReached = $sources;
 		foreach (self::inRound(array_keys($sources), $states) as $triggerType)
 		{
 			if ($budget->isTimeOver())
@@ -142,13 +168,17 @@ final class RunScanPass
 				break;
 			}
 
+			unset($notReached[$triggerType]);
 			[$source, $items] = $sources[$triggerType];
 			$sourcePass = new RunScanSourcePass(
 				$triggerType,
 				$source,
 				$items,
 				$now,
-				$budget->share($sourcesLeft--, $this->settings->getUnpackLimitPerSource()),
+				$budget->share(
+					$sourcesLeft--,
+					$this->settings->getUnpackLimitPerSource($states[$triggerType]->isCatchingUp),
+				),
 				$result,
 				$this->service,
 				$this->settings,
@@ -158,6 +188,7 @@ final class RunScanPass
 				$this->deliverer,
 				$states[$triggerType],
 				array_keys($thresholds[$triggerType] ?? []),
+				$subscriptionIds[$triggerType] ?? [],
 			);
 			try
 			{
@@ -177,6 +208,21 @@ final class RunScanPass
 				$result->skip(RunScanPassResult::SKIP_FLAG_OFF);
 
 				return;
+			}
+
+			$fired = $result->getSources()[$triggerType][RunScanPassResult::FIRED] ?? 0;
+			if ($sourcePass->isCatchingUp() && $fired > 0)
+			{
+				$result->markCatchingUp($triggerType);
+			}
+		}
+
+		// a source the pass had no time for starts the next pass as it is
+		foreach (array_keys($notReached) as $triggerType)
+		{
+			if ($states[$triggerType]->isCatchingUp)
+			{
+				$result->markCatchingUp($triggerType);
 			}
 		}
 	}

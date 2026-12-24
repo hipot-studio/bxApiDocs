@@ -6,10 +6,9 @@ namespace Bitrix\Disk\Controller;
 
 use Bitrix\Disk\Document\DocumentEditorUser;
 use Bitrix\Disk\Document\Vibeoffice\HistoricalEditConfirmation;
+use Bitrix\Disk\Document\Vibeoffice\Open\StubRenderer;
 use Bitrix\Disk\Document\Vibeoffice\OpeningBudget;
-use Bitrix\Disk\Document\Vibeoffice\OpeningBudgetToken;
-use Bitrix\Disk\Document\Vibeoffice\OpenFailureScreen;
-use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
+use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\StandalonePageRenderer;
@@ -29,7 +28,6 @@ use Bitrix\Main\Error;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Response;
 use Bitrix\Main\UserTable;
-use Bitrix\Main\Web\Uri;
 
 /**
  * The entry of the short public address /docs/pub/s/{code}/, reached through the named route of intranet.
@@ -75,7 +73,6 @@ class ShortLink extends Controller
 		self::PARAM_CODE,
 		self::PARAM_REQUESTED_MODE,
 		self::PARAM_OPERATION,
-		HistoricalEditConfirmation::TOKEN_FIELD,
 		'attachedId',
 		'versionId',
 		'exactMode',
@@ -176,7 +173,7 @@ class ShortLink extends Controller
 			;
 		}
 
-		if ($this->request->isPost() && $this->request->getPostList()->offsetExists(HistoricalEditConfirmation::TOKEN_FIELD))
+		if ($this->request->isPost() && $this->request->getPost(HistoricalEditConfirmation::TOKEN_FIELD) !== null)
 		{
 			return $this->confirmClosedOutcome($opening);
 		}
@@ -228,71 +225,25 @@ class ShortLink extends Controller
 	private function confirmClosedOutcome(ShortLinkOpening $opening): HttpResponse
 	{
 		$token = $this->request->getPost(HistoricalEditConfirmation::TOKEN_FIELD);
-		if (!is_string($token) || $this->resolveTransitionAccessLevel($opening, self::MODE_EDIT) === null)
+		if (!VibeofficeHandler::isEnabled() || !is_string($token)
+			|| $this->resolveTransitionAccessLevel($opening, self::MODE_EDIT) === null)
 		{
 			return $this->deny();
 		}
-		$scope = OpeningBudgetToken::shortLinkScope(
-			(int)$opening->getExternalLink()->getId(), (int)$this->getCurrentUser()->getId(),
-		) + ['operation' => HistoricalEditConfirmation::TOKEN_FIELD];
-		$tokens = new OpeningBudgetToken();
-		$parameter = OpeningBudgetToken::QUERY_PARAMETER;
-		$budgetToken = $this->request->getQuery($parameter);
-		$operation = $tokens->operationForRequest($budgetToken, $scope);
+
 		$budget = new OpeningBudget(
 			ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-			remainingMs: $operation->remainingMs(),
 		);
 		$result = (new HistoricalEditConfirmation())->confirm($token, $budget, $opening);
 		if (!$result->isSuccess())
 		{
-			$verified = $result->getData()['verifiedContext'] ?? null;
-			$fresh = (int)($verified['externalLinkId'] ?? 0) === (int)$opening->getExternalLink()->getId()
-				? $this->resolveConfirmedOpening($opening, $verified)
-				: null
-			;
-			$navigation = $fresh !== null ? OpenFailureScreen::shortLinkNavigation($fresh) : [];
-			$retryConfirmation = $fresh !== null && !$operation->isExhausted()
-				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null;
-			if ($retryConfirmation)
-			{
-				$retryUrl = (new Uri($opening->getCanonicalUrl()))->addParams([
-					$parameter => $tokens->issue(null, $scope, $operation),
-				])->getUri();
-				$navigation['OPEN_RETRY_URL'] = $retryUrl;
-				$navigation['OPEN_AUTOMATIC_RETRY_URL'] = $retryUrl;
-				$navigation['OPEN_OPERATION_REMAINING_MS'] = $operation->remainingMs();
-				$navigation['OPEN_ADMISSION_RETRY_POST'] = [
-					HistoricalEditConfirmation::TOKEN_FIELD => $token,
-					'sessid' => bitrix_sessid(),
-				];
-			}
-			if ($fresh === null)
-			{
-				$result = (new \Bitrix\Main\Result())->addError(new Error(
-					'Historical editing confirmation is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
-				));
-			}
-			$parameters = OpenFailureScreen::confirmationParameters($result, $navigation, $retryConfirmation);
-			$content = $GLOBALS['APPLICATION']->includeComponent('bitrix:ui.sidepanel.wrapper', '', [
-				'RETURN_CONTENT' => true,
-				'POPUP_COMPONENT_NAME' => 'bitrix:disk.file.editor-vibeoffice',
-				'POPUP_COMPONENT_TEMPLATE_NAME' => '',
-				'POPUP_COMPONENT_PARAMS' => $parameters,
-				'PLAIN_VIEW' => true,
-				'IFRAME_MODE' => true,
-				'PREVENT_LOADING_WITHOUT_IFRAME' => false,
-				'USE_PADDING' => false,
-			]);
-
-			return self::protect((new HttpResponse())->setContent((string)$content));
+			return self::protect(StubRenderer::historicalConfirmationFailure($result));
 		}
 		$fresh = $this->resolveConfirmedOpening($opening, $result->getData());
 		if ($fresh === null)
 		{
 			return $this->deny();
 		}
-		$fresh->markHistoricalConfirmationCompleted();
 
 		return self::protect($this->renderOpening($fresh, UnifiedLinkAccessLevel::Edit));
 	}
@@ -380,7 +331,7 @@ class ShortLink extends Controller
 		// The stub of a deferred load goes on as a continuation, which cannot carry the move of an employee.
 		$isModeTransition = $this->request->isPost()
 			&& ($this->request->getPost(self::PARAM_OPERATION) === self::OPERATION_MODE_TRANSITION
-				|| $this->request->getPostList()->offsetExists(HistoricalEditConfirmation::TOKEN_FIELD))
+				|| $this->request->getPost(HistoricalEditConfirmation::TOKEN_FIELD) !== null)
 		;
 
 		return $controller->renderShortLinkOpening($opening, $accessLevel, immediate: $isModeTransition);
@@ -462,11 +413,12 @@ class ShortLink extends Controller
 
 	private function deny(): HttpResponse
 	{
-		return self::protect(
-			(new HttpResponse())
-				->setStatus(404)
-				->setContent(UnifiedLinkRenderer::renderAccessDeniedPage())
-		);
+		$content = VibeofficeHandler::isEnabled()
+			? StandalonePageRenderer::render('bitrix:disk.error.page', 'vibeoffice-no-access')
+			: UnifiedLinkRenderer::renderAccessDeniedPage()
+		;
+
+		return self::protect((new HttpResponse())->setStatus(404)->setContent($content));
 	}
 
 	private static function protect(HttpResponse $response): HttpResponse

@@ -20,7 +20,11 @@ use Bitrix\Crm\Service\Display\Field\StringField;
 use Bitrix\Crm\Service\Display\Field\RichTextUserField;
 use Bitrix\Crm\Service\EditorAdapter;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\V2\Public\Entity\Dictionary\CommunicationChannel;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\CrmMobile\Entity\ClientCreation;
+use Bitrix\CrmMobile\Integration\Crm\MultifieldDefaults;
+use Bitrix\CrmMobile\Integration\Crm\PersonPhoto;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\Date;
@@ -71,17 +75,25 @@ final class ProviderDecorator implements ReturnsEditorFields
 	private Factory $factory;
 	private Item $entity;
 	private ?Item $sourceClient;
+	private ?ConversionSourceFiles $conversionSourceFiles;
 
 	private array $wrappedProviderFields;
 	private array $displayFields;
 	private array $displayItem;
 
-	public function __construct(ReturnsEditorFields $provider, Factory $factory, Item $entity, ?Item $sourceClient = null)
+	public function __construct(
+		ReturnsEditorFields $provider,
+		Factory $factory,
+		Item $entity,
+		?Item $sourceClient = null,
+		?ConversionSourceFiles $conversionSourceFiles = null,
+	)
 	{
 		$this->provider = $provider;
 		$this->factory = $factory;
 		$this->entity = $entity;
 		$this->sourceClient = $sourceClient;
+		$this->conversionSourceFiles = $conversionSourceFiles;
 
 		$this->initializeEntityItemWithWrappedData();
 		$this->initializeDisplayItem();
@@ -103,7 +115,7 @@ final class ProviderDecorator implements ReturnsEditorFields
 			{
 				$aliasName = $aliasMap[$name] ?? null;
 
-				if (!isset($wrappedEntityData[$name]) && !isset($wrappedEntityData[$aliasName]))
+				if ($field === null || (!isset($wrappedEntityData[$name]) && !isset($wrappedEntityData[$aliasName])))
 				{
 					continue;
 				}
@@ -139,6 +151,15 @@ final class ProviderDecorator implements ReturnsEditorFields
 		$this->prepareEntityFields($fields['ENTITY_FIELDS']);
 		$this->prepareEntityData($fields['ENTITY_DATA']);
 		$this->prepareEntityControllers($fields['ENTITY_CONTROLLERS']);
+		$photo = $this->factory->getFieldsCollection()->getField('PHOTO');
+		if (!PersonPhoto::isSupported() && $photo !== null && PersonPhoto::isDiskManaged($photo))
+		{
+			$fields['ENTITY_FIELDS'] = array_values(array_filter(
+				$fields['ENTITY_FIELDS'],
+				static fn(array $field): bool => $field['name'] !== 'PHOTO',
+			));
+			unset($fields['ENTITY_DATA']['PHOTO']);
+		}
 
 		return $fields;
 	}
@@ -216,7 +237,36 @@ final class ProviderDecorator implements ReturnsEditorFields
 				->skipEmptyFields(false)
 				->setItems([$itemId => $this->entity])
 				->getValues($itemId)
+			?? []
 		;
+		$this->openConversionSourceFilesFromTheSource();
+	}
+
+	/**
+	 * A file of the source of a conversion is shown as a file of the new item, which does not exist yet,
+	 * and is opened by the url of the source.
+	 */
+	private function openConversionSourceFilesFromTheSource(): void
+	{
+		if ($this->conversionSourceFiles === null)
+		{
+			return;
+		}
+
+		foreach ($this->displayItem as $fieldName => $display)
+		{
+			foreach ($display['config']['fileInfo'] ?? [] as $fileId => $fileInfo)
+			{
+				$url = is_array($fileInfo)
+					? $this->conversionSourceFiles->getUrl((string)$fieldName, (int)$fileId)
+					: null
+				;
+				if ($url !== null)
+				{
+					$this->displayItem[$fieldName]['config']['fileInfo'][$fileId]['url'] = $url;
+				}
+			}
+		}
 	}
 
 	private function getEntityTypeId(): int
@@ -271,6 +321,10 @@ final class ProviderDecorator implements ReturnsEditorFields
 
 				if ($field = $fieldsCollection->getField($fieldInfo['name']))
 				{
+					if (!PersonPhoto::isSupported() && PersonPhoto::isDiskManaged($field))
+					{
+						continue;
+					}
 					if ($fieldInfo['name'] === Item::FIELD_NAME_STAGE_ID)
 					{
 						$entityType = $this->factory->getStagesEntityId($this->getCategoryId());
@@ -284,6 +338,11 @@ final class ProviderDecorator implements ReturnsEditorFields
 						'ENTITY_TYPE' => $entityType,
 						'VALUE_TYPE' => $field->getValueType(),
 					];
+
+					if ($this->isManagedPersonPhoto($field))
+					{
+						$displayParams['DYNAMIC_PERSON_PHOTO'] = true;
+					}
 
 					try
 					{
@@ -330,6 +389,12 @@ final class ProviderDecorator implements ReturnsEditorFields
 				}
 
 				$field['data']['isReceivePaymentAvailable'] = $field['type'] === 'moneyPay';
+				if (($values[EditorAdapter::FIELD_IS_RECEIVE_PAYMENT_CLOSED] ?? 'N') === 'Y')
+				{
+					// A client closed to the reader is no one he receives a payment from: the payment is not offered,
+					// the payment documents already made stay listed.
+					$field['data']['isReceivePaymentClosed'] = true;
+				}
 				$field['type'] = self::OPPORTUNITY_FIELD;
 			}
 
@@ -377,6 +442,10 @@ final class ProviderDecorator implements ReturnsEditorFields
 				{
 					$field['type'] = self::TEXTAREA;
 					$field['data']['readOnlyElementType'] = self::READ_ONLY_ELEMENT_TYPE_BB_CODE;
+					if (RichTextFileProjection::hasDiskFiles($values[$fieldName] ?? $this->entity->get($fieldName)))
+					{
+						$field['editable'] = false;
+					}
 				}
 				elseif ($field['type'] === 'double')
 				{
@@ -493,6 +562,7 @@ final class ProviderDecorator implements ReturnsEditorFields
 				];
 
 				$field['data']['links'] = $isCombinedV2 ? $this->prepareMenuSelectLinks($fieldName) : [];
+				$field['data']['defaultValueType'] = $this->getDefaultValueType($fieldName);
 			}
 			elseif ($field['type'] === self::REQUISITE_FIELD || $field['type'] === self::REQUISITE_ADDRESS_FIELD)
 			{
@@ -513,6 +583,7 @@ final class ProviderDecorator implements ReturnsEditorFields
 
 			if ($field['type'] === self::CLIENT_FIELD)
 			{
+				$field['data']['multifieldDefaultsByEntityType'] = $this->getClientMultifieldDefaults();
 				$permissions = [];
 				$entityTypeIds = [];
 				$categoryParams = $field['data']['categoryParams'] ?? [];
@@ -569,7 +640,16 @@ final class ProviderDecorator implements ReturnsEditorFields
 				$field['data']['autoCapitalize'] = 'words';
 			}
 
-			if ($fieldName === Company::FIELD_NAME_LOGO || $fieldName === Contact::FIELD_NAME_PHOTO)
+			$isManagedPersonPhoto = $fieldItem !== null && $this->isManagedPersonPhoto($fieldItem);
+			if ($isManagedPersonPhoto)
+			{
+				$field['type'] = Field\FileField::TYPE;
+				$field['visibilityPolicy'] = 'always';
+				$field['data']['DYNAMIC_PERSON_PHOTO'] = true;
+				$field['data']['mediaType'] = 'image';
+				unset($field['data']['controller'], $field['data']['controllerOptionNames']);
+			}
+			elseif ($fieldName === Company::FIELD_NAME_LOGO || $fieldName === Contact::FIELD_NAME_PHOTO)
 			{
 				$field['visibilityPolicy'] = 'edit';
 				$field['data']['mediaType'] = 'image';
@@ -588,7 +668,7 @@ final class ProviderDecorator implements ReturnsEditorFields
 				$field['data']['hasSolidBorder'] = true;
 			}
 
-			if ($field['type'] === Field\FileField::TYPE)
+			if ($field['type'] === Field\FileField::TYPE && !$isManagedPersonPhoto)
 			{
 				$field['data']['controller']['entityId'] = 'crm-entity';
 				$field['data']['controllerOptionNames'] = [
@@ -612,6 +692,49 @@ final class ProviderDecorator implements ReturnsEditorFields
 		}
 	}
 
+	private function isManagedPersonPhoto(\Bitrix\Crm\Field $field): bool
+	{
+		return PersonPhoto::isSupported()
+			&& $this->factory instanceof Factory\Dynamic
+			&& PersonPhoto::isDiskManaged($field);
+	}
+
+	private function getDefaultValueType(string $fieldName): ?string
+	{
+		try
+		{
+			$channel = CommunicationChannel::from($fieldName);
+		}
+		catch (\ValueError)
+		{
+			return null;
+		}
+
+		return (new MultifieldDefaults())->getConfig(
+			new EntityType($this->getEntityTypeId()),
+			$channel,
+		)['defaultValueType'];
+	}
+
+	private function getClientMultifieldDefaults(): array
+	{
+		$result = [];
+		foreach ([\CCrmOwnerType::Contact, \CCrmOwnerType::Company] as $entityTypeId)
+		{
+			$owner = new EntityType($entityTypeId);
+			$entityTypeName = mb_strtolower(\CCrmOwnerType::ResolveName($entityTypeId));
+			foreach ([CommunicationChannel::Phone, CommunicationChannel::Email] as $channel)
+			{
+				$result[$entityTypeName][$channel->value] = (new MultifieldDefaults())->getConfig(
+					$owner,
+					$channel,
+				)['defaultValueType'];
+			}
+		}
+
+		return $result;
+	}
+
 	private function prepareStageFieldInfo(array $field): array
 	{
 		$field['type'] = 'crm-stage';
@@ -623,17 +746,17 @@ final class ProviderDecorator implements ReturnsEditorFields
 		return $field;
 	}
 
-	private function isInitialReadOnlyField($fieldType, $fieldName): bool
+	private function isInitialReadOnlyField(mixed $fieldType, mixed $fieldName): bool
 	{
 		return $fieldType === self::OPPORTUNITY_FIELD;
 	}
 
-	private function isOpportunityField($fieldName): bool
+	private function isOpportunityField(mixed $fieldName): bool
 	{
 		return $fieldName === 'OPPORTUNITY_WITH_CURRENCY' || $fieldName === 'REVENUE_WITH_CURRENCY';
 	}
 
-	private function isCombinedV2($fieldName): bool
+	private function isCombinedV2(string $fieldName): bool
 	{
 		return in_array($this->getFmPrimaryFieldType($fieldName), self::COMBINED_V2_FIELDS);
 	}

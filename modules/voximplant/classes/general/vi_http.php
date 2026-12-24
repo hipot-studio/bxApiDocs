@@ -11,7 +11,7 @@ class CVoxImplantHttp
 {
 	const TYPE_BITRIX24 = 'B24';
 	const TYPE_CP = 'CP';
-	const VERSION = 21;
+	const VERSION = 22;
 
 	const CONTROLLER_RU = 'https://telephony.bitrix24.tech/telephony/portal.php';
 	const CONTROLLER_OTHER = 'https://telephony.bitrix.info/telephony/portal.php';

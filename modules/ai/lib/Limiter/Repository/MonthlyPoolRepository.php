@@ -2,6 +2,7 @@
 
 namespace Bitrix\AI\Limiter\Repository;
 
+use Bitrix\AI\Limiter\Grant\MonthlyPoolGrantRepository;
 use Bitrix\AI\Limiter\SharedMonthlyPoolService;
 use Bitrix\AI\Limiter\SharedMonthlyReservation;
 use Bitrix\AI\Model\MonthlyPoolReceiptTable;
@@ -24,6 +25,7 @@ class MonthlyPoolRepository
 		private readonly string $usageClass = UsageTable::class,
 		private readonly string $totalClass = MonthlyPoolTotalTable::class,
 		private readonly string $receiptClass = MonthlyPoolReceiptTable::class,
+		private readonly ?MonthlyPoolGrantRepository $grantRepository = null,
 	)
 	{
 		$this->connection = $connection ?? Application::getConnection();
@@ -118,11 +120,44 @@ class MonthlyPoolRepository
 		$this->check($class::update($period, ['TOTAL' => $total + $delta]));
 	}
 
-	public function reserve(int $userId, string $period, int $cost, int $limit): ?SharedMonthlyReservation
+	/**
+	 * Checks the pool with the grant of the period applied, without writing the grant.
+	 *
+	 * @param string $period Period code, 'Y-m'.
+	 * @param int $cost Units to check.
+	 * @param int $limit Monthly limit of the current edition.
+	 * @param int|null $rank Rank of the current edition; null does not apply the grant rule.
+	 * @return bool
+	 */
+	public function checkWithGrant(string $period, int $cost, int $limit, ?int $rank): bool
 	{
-		return $this->transaction(function () use ($userId, $period, $cost, $limit) {
+		return $this->transaction(
+			fn(): bool => $this->grantedUsage($period, $rank, $this->readyTotal($period), false) + $cost <= $limit,
+		);
+	}
+
+	/**
+	 * Reserves units of the pool. With a rank the grant of the period is applied and written inside the same
+	 * transaction and pool lock, so concurrent reservations of a month share one grant.
+	 *
+	 * @param int $userId User identifier.
+	 * @param string $period Period code, 'Y-m'.
+	 * @param int $cost Units to reserve.
+	 * @param int $limit Monthly limit of the current edition.
+	 * @param int|null $rank Rank of the current edition; null does not apply the grant rule.
+	 * @return SharedMonthlyReservation|null Null when the pool is exhausted.
+	 */
+	public function reserve(
+		int $userId,
+		string $period,
+		int $cost,
+		int $limit,
+		?int $rank = null,
+	): ?SharedMonthlyReservation
+	{
+		return $this->transaction(function () use ($userId, $period, $cost, $limit, $rank) {
 			$total = $this->readyTotal($period);
-			if ($total + $cost > $limit)
+			if ($this->grantedUsage($period, $rank, $total, true) + $cost > $limit)
 			{
 				return null;
 			}
@@ -329,6 +364,25 @@ class MonthlyPoolRepository
 
 			return count($ids);
 		});
+	}
+
+	protected function getGrantRepository(): MonthlyPoolGrantRepository
+	{
+		return $this->grantRepository ?? new MonthlyPoolGrantRepository();
+	}
+
+	/**
+	 * Returns the usage of the period to compare with the limit. Runs inside the pool transaction and
+	 * writes a changed grant only with $persist; no lock of its own (a nested lock breaks MySQL 5.6).
+	 */
+	private function grantedUsage(string $period, ?int $rank, int $total, bool $persist): int
+	{
+		$this->assertTransaction();
+
+		return $rank === null
+			? $total
+			: $this->getGrantRepository()->effectiveUsage($period, $rank, $total, $persist)
+		;
 	}
 
 	protected function insertReceipt(array $data): void

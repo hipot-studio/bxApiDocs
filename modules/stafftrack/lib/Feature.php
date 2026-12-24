@@ -9,7 +9,14 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\ORM\Fields\CryptoField;
+use Bitrix\StaffTrack\Internal\Integration\Rest\RestSchemaCache;
+use Bitrix\StaffTrack\Public\Feature\CheckInRestFlag;
+use Bitrix\StaffTrack\Public\Feature\DeliveriesFlag;
+use Bitrix\StaffTrack\Public\Feature\DeliveriesRoutingFlag;
+use Bitrix\StaffTrack\Public\Feature\MobileDeliveriesFlag;
+use Bitrix\StaffTrack\Public\Feature\OfficeDayStartFlag;
 use Bitrix\StaffTrack\Public\Feature\OfficesFlag;
+use Bitrix\StaffTrack\Public\Feature\WebPresenceFlag;
 use Bitrix\StaffTrack\Public\Provider\CheckInTargetPortalProvider;
 use Bitrix\StaffTrack\Public\Services\DepartmentFeatureToggle;
 use Bitrix\StaffTrack\Service\CheckIn\RegionAvailabilityService;
@@ -95,13 +102,47 @@ class Feature
 		return Config\Feature::isEnabled(OfficesFlag::class);
 	}
 
+	public static function isWebPresenceFlagEnabled(): bool
+	{
+		return Config\Feature::isEnabled(WebPresenceFlag::class);
+	}
+
+	public static function isDeliveriesFlagEnabled(): bool
+	{
+		return Config\Feature::isEnabled(DeliveriesFlag::class);
+	}
+
+	public static function isMobileDeliveriesFlagEnabled(int $userId): bool
+	{
+		return Config\Feature::isEnabled(MobileDeliveriesFlag::class, new Config\Feature\Context($userId));
+	}
+
+	public static function isDeliveriesRoutingFlagEnabled(): bool
+	{
+		return Config\Feature::isEnabled(DeliveriesRoutingFlag::class);
+	}
+
+	public static function isCheckInRestFlagEnabled(): bool
+	{
+		return Config\Feature::isEnabled(CheckInRestFlag::class);
+	}
+
+	/**
+	 * The flag of the start of the work day from the office, asked from the private zone the same way as the flag of
+	 * the office directory above.
+	 */
+	public static function isOfficeDayStartFlagEnabled(): bool
+	{
+		return Config\Feature::isEnabled(OfficeDayStartFlag::class);
+	}
+
 	/**
 	 * @return void
 	 * @throws \Bitrix\Main\ArgumentOutOfRangeException
 	 */
 	public static function turnCheckInSettingOn(): void
 	{
-		Option::set(self::MODULE_ID, self::CHECK_IN_SETTINGS_KEY, 'Y');
+		self::writeCheckInSetting('Y');
 	}
 
 	/**
@@ -110,7 +151,21 @@ class Feature
 	 */
 	public static function turnCheckInSettingOff(): void
 	{
-		Option::set(self::MODULE_ID, self::CHECK_IN_SETTINGS_KEY, 'N');
+		self::writeCheckInSetting('N');
+	}
+
+	/**
+	 * @throws \Bitrix\Main\ArgumentOutOfRangeException
+	 */
+	private static function writeCheckInSetting(string $value): void
+	{
+		$storedValue = Option::getRealValue(self::MODULE_ID, self::CHECK_IN_SETTINGS_KEY, '');
+		Option::set(self::MODULE_ID, self::CHECK_IN_SETTINGS_KEY, $value);
+
+		if ($storedValue !== $value)
+		{
+			RestSchemaCache::clean();
+		}
 	}
 
 	/**

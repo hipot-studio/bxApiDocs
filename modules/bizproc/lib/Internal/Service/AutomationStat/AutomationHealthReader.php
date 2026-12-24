@@ -130,15 +130,12 @@ final class AutomationHealthReader
 	{
 		try
 		{
-			$rows = $this->instanceTable::query()
+			$query = $this->instanceTable::query()
 				->addSelect('WORKFLOW_TEMPLATE_ID')
 				->addSelect(Query::expr(self::RUNNING_ALIAS)->count('ID'))
 				->whereIn('WORKFLOW_TEMPLATE_ID', $ids)
-				// A debug run is not counted as a start either.
-				->where('STARTED_EVENT_TYPE', '!=', \CBPDocumentEventType::Debug)
-				// States marked for deletion are told apart by ENTITY alone: MODULE_ID is nullable, so
-				// `MODULE_ID != 'bizproc'` would silently drop every row where it is NULL.
-				->where('STATE.ENTITY', '!=', WorkflowStateTable::ZOMBIE_DOCUMENT_ID[1])
+			;
+			$rows = RunningInstanceCondition::apply($query)
 				->setGroup(['WORKFLOW_TEMPLATE_ID'])
 				->fetchAll()
 			;

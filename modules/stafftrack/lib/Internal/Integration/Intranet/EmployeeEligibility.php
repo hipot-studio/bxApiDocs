@@ -65,7 +65,6 @@ class EmployeeEligibility
 		}
 
 		$hasIntranet = $this->hasIntranet();
-		/** @var Query $query */
 		$query = $hasIntranet ? IntranetUserTable::query() : UserTable::query();
 
 		$row = $query
@@ -96,7 +95,9 @@ class EmployeeEligibility
 	{
 		if ($this->hasIntranet())
 		{
-			return IntranetUserTable::query()->where('USER_TYPE', self::EMPLOYEE_USER_TYPE);
+			$query = IntranetUserTable::query();
+
+			return $query->where('USER_TYPE', self::EMPLOYEE_USER_TYPE);
 		}
 
 		return UserTable::query()->where('IS_REAL_USER', 'Y');

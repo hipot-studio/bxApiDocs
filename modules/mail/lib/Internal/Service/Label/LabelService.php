@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Internal\Service\Label;
 
-use Bitrix\Mail\Helper\Label\LabelsFeature;
 use Bitrix\Mail\Helper\MailboxAccess;
+use Bitrix\Mail\Helper\Message\Loader\QueryBuilder;
 use Bitrix\Mail\Internal\Service\SourceGeneration\GenerationScope;
 use Bitrix\Mail\Internals\MessageLabelTable;
 use Bitrix\Mail\Internals\UserLabelTable;
+use Bitrix\Mail\MailboxTable;
 use Bitrix\Mail\MailMessageTable;
 use Bitrix\Mail\MailMessageUidTable;
 use Bitrix\Main\Application;
@@ -17,6 +18,7 @@ use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Error;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 
@@ -26,13 +28,16 @@ class LabelService
 	public const ERROR_NOT_FOUND = 'LABEL_NOT_FOUND';
 	public const ERROR_MAILBOX_MISMATCH = 'LABEL_MAILBOX_MISMATCH';
 	public const ERROR_NAME_EMPTY = 'LABEL_NAME_EMPTY';
+	public const ERROR_NAME_TOO_LONG = 'LABEL_NAME_TOO_LONG';
 	public const ERROR_NAME_NOT_UNIQUE = 'LABEL_NAME_NOT_UNIQUE';
+	public const ERROR_MAILBOX_ACCESS_DENIED = 'LABEL_MAILBOX_ACCESS_DENIED';
 	public const ERROR_LIMIT_EXCEEDED = 'LABEL_LIMIT_EXCEEDED';
 	public const ERROR_BATCH_TOO_LARGE = 'LABEL_BATCH_TOO_LARGE';
 	public const ERROR_COLOR_INVALID = 'LABEL_COLOR_INVALID';
+	public const ERROR_BINDINGS_FAILED = 'LABEL_BINDINGS_FAILED';
 
-	private const DEFAULT_LIMIT = 20;
-	private const NAME_MAX_LENGTH = 128;
+	private const DEFAULT_LIMIT = 30;
+	private const NAME_MAX_LENGTH = LabelNameStorage::MAX_LENGTH;
 
 	/**
 	 * Checked before any query: the write path materializes labels x messages per mailbox.
@@ -53,17 +58,53 @@ class LabelService
 	private array $pendingRuleMessages = [];
 
 	/**
+	 * @return array{limit: int, count: int}
+	 */
+	public function getLimitState(int $userId): array
+	{
+		return [
+			'limit' => max(0, (int)Option::get('mail', 'user_labels_limit', self::DEFAULT_LIMIT)),
+			'count' => UserLabelTable::getCount(['=USER_ID' => $userId]),
+		];
+	}
+
+	/**
 	 * Not gated on LabelsFeature: the flag guards writes and onboarding, not the own label listing.
-	 * Unread counters are summed across the user's mailboxes.
+	 * Unread is always summed across mailboxes; mailboxUnread additionally scopes a mailbox listing.
 	 */
 	public function getList(int $userId, ?int $mailboxId = null): Result
+	{
+		return $this->readList($userId, $mailboxId, $mailboxId === null ? null : [$mailboxId]);
+	}
+
+	/**
+	 * @param int[]|null $mailboxIds Mailboxes already resolved by the message list component, if available.
+	 */
+	public function getListForAllMail(int $userId, ?array $mailboxIds = null): Result
+	{
+		$mailboxIds ??= array_keys(MailboxTable::getUserMailboxes($userId));
+
+		return $this->readList($userId, null, $mailboxIds);
+	}
+
+	public function getListForMailboxGrid(int $userId, int $mailboxId): Result
+	{
+		if ($mailboxId !== 0 && !isset(MailboxTable::getUserMailboxes($userId)[$mailboxId]))
+		{
+			$mailboxId = 0;
+		}
+
+		return $this->getList($userId, $mailboxId);
+	}
+
+	private function readList(int $userId, ?int $mailboxId, ?array $mailboxIds): Result
 	{
 		$result = new Result();
 
 		$filter = ['=USER_ID' => $userId];
-		if ($mailboxId !== null)
+		if ($mailboxIds !== null)
 		{
-			$filter['@MAILBOX_ID'] = array_values(array_unique([0, $mailboxId]));
+			$filter['@MAILBOX_ID'] = array_values(array_unique([0, ...$mailboxIds]));
 		}
 
 		$rows = UserLabelTable::getList([
@@ -72,15 +113,21 @@ class LabelService
 			'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
 		])->fetchAll();
 
-		$counters = $this->getCountersService()->getCountersForLabelIds(
-			array_map(static fn (array $row): int => (int)$row['ID'], $rows),
-		);
+		$labelIds = array_map(static fn (array $row): int => (int)$row['ID'], $rows);
+		$counters = $this->getCountersService()->getCountersForLabelIds($labelIds);
+		$mailboxCounters = $mailboxId > 0
+			? $this->getCountersService()->getCountersForLabelIds($labelIds, $mailboxId)
+			: [];
 
 		$labels = [];
 		foreach ($rows as $row)
 		{
 			$dto = $this->toDto($row);
 			$dto['unread'] = $counters[(int)$row['ID']] ?? 0;
+			if ($mailboxId > 0)
+			{
+				$dto['mailboxUnread'] = $mailboxCounters[(int)$row['ID']] ?? 0;
+			}
 			$labels[] = $dto;
 		}
 
@@ -378,7 +425,7 @@ class LabelService
 				}
 				else
 				{
-					$this->recalculateCounters($mailboxId, $fittingLabelIds);
+					$this->getCountersService()->recalculateForLabels($mailboxId, $fittingLabelIds);
 				}
 			}
 		}
@@ -488,6 +535,19 @@ class LabelService
 
 			return $result;
 		}
+		if (mb_strlen($name) > self::NAME_MAX_LENGTH)
+		{
+			$result->addError($this->error(self::ERROR_NAME_TOO_LONG, 'Label name is too long'));
+
+			return $result;
+		}
+		$encodeName = LabelNameStorage::requiresEncoding();
+		if (($storageError = $this->validateStoredName($name, $encodeName)) !== null)
+		{
+			$result->addError($storageError);
+
+			return $result;
+		}
 
 		$color = $this->normalizeColor($color);
 		if ($color === null)
@@ -497,23 +557,15 @@ class LabelService
 			return $result;
 		}
 
-		if ($mailboxId < 0 || ($mailboxId > 0 && !MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true)))
+		if ($mailboxId < 0)
 		{
 			$result->addError($this->error(self::ERROR_ACCESS_DENIED, 'Access denied'));
 
 			return $result;
 		}
-
-		if ($this->isLimitReached($userId))
+		if ($mailboxId > 0 && !MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true))
 		{
-			$result->addError($this->error(self::ERROR_LIMIT_EXCEEDED, 'Labels limit exceeded'));
-
-			return $result;
-		}
-
-		if ($this->nameExists($userId, $mailboxId, $name))
-		{
-			$result->addError($this->error(self::ERROR_NAME_NOT_UNIQUE, 'Label name is not unique'));
+			$result->addError($this->error(self::ERROR_MAILBOX_ACCESS_DENIED, 'Mailbox access denied'));
 
 			return $result;
 		}
@@ -526,7 +578,7 @@ class LabelService
 			return $result;
 		}
 
-		$labelId = $this->writeLabelWithRules($userId, $mailboxId, $name, $color, $normalizedRules, $result);
+		$labelId = $this->writeLabelWithRules($userId, $mailboxId, $name, $color, $normalizedRules, $result, $encodeName);
 		if (!$result->isSuccess())
 		{
 			return $result;
@@ -551,6 +603,7 @@ class LabelService
 		string $color,
 		array $normalizedRules,
 		Result $result,
+		bool $encodeName,
 	): int
 	{
 		$connection = Application::getConnection();
@@ -558,6 +611,24 @@ class LabelService
 
 		try
 		{
+			$this->lockUserRow($userId);
+
+			if (($reachedLimit = $this->getReachedLimit($userId)) !== null)
+			{
+				$result->addError(new Error('Labels limit exceeded', self::ERROR_LIMIT_EXCEEDED, ['limit' => $reachedLimit]));
+				$connection->commitTransaction();
+
+				return 0;
+			}
+
+			if ($this->nameExists($userId, $mailboxId, $name, $encodeName))
+			{
+				$result->addError($this->error(self::ERROR_NAME_NOT_UNIQUE, 'Label name is not unique'));
+				$connection->commitTransaction();
+
+				return 0;
+			}
+
 			$addResult = UserLabelTable::add([
 				'USER_ID' => $userId,
 				'MAILBOX_ID' => $mailboxId,
@@ -627,6 +698,7 @@ class LabelService
 
 		try
 		{
+			$this->lockUserRow($userId);
 			$result = $this->writeRename($userId, $labelId, $name, $color);
 		}
 		catch (\Throwable $exception)
@@ -643,6 +715,56 @@ class LabelService
 			return $result;
 		}
 
+		$connection->commitTransaction();
+
+		return $result;
+	}
+
+	/**
+	 * Saves a label and its rule changes atomically, preserving the standalone rename contract.
+	 * Lock order: user, label, existing rules by id, conditions, then rule generation.
+	 */
+	public function saveForm(
+		int $userId,
+		int $labelId,
+		string $name,
+		?string $color = null,
+		array $deletedRuleIds = [],
+		array $rules = [],
+	): Result
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$this->lockUserRow($userId);
+			$result = $this->writeRename($userId, $labelId, $name, $color);
+			if ($result->isSuccess())
+			{
+				$rulesResult = $this->getRuleService()->writeFormChanges($userId, $labelId, $deletedRuleIds, $rules);
+				if ($rulesResult->isSuccess())
+				{
+					$result->setData($result->getData() + $rulesResult->getData());
+				}
+				else
+				{
+					$result->addErrors($rulesResult->getErrors());
+				}
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$this->rollback($connection);
+
+			throw $exception;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$this->rollback($connection);
+
+			return $result;
+		}
 		$connection->commitTransaction();
 
 		return $result;
@@ -673,8 +795,25 @@ class LabelService
 
 			return $result;
 		}
+		$encodeName = LabelNameStorage::requiresEncoding();
+		$fields = [];
+		if ($name !== ($this->findLabelRow($labelId)['NAME'] ?? null))
+		{
+			if (mb_strlen($name) > self::NAME_MAX_LENGTH)
+			{
+				$result->addError($this->error(self::ERROR_NAME_TOO_LONG, 'Label name is too long'));
 
-		$fields = ['NAME' => $name];
+				return $result;
+			}
+			if (($storageError = $this->validateStoredName($name, $encodeName)) !== null)
+			{
+				$result->addError($storageError);
+
+				return $result;
+			}
+
+			$fields['NAME'] = $name;
+		}
 		if ($color !== null)
 		{
 			$color = $this->normalizeColor($color);
@@ -688,7 +827,7 @@ class LabelService
 			$fields['COLOR'] = $color;
 		}
 
-		if ($this->nameExists($userId, (int)$label['MAILBOX_ID'], $name, $labelId))
+		if (isset($fields['NAME']) && $this->nameExists($userId, (int)$label['MAILBOX_ID'], $name, $encodeName, $labelId))
 		{
 			$result->addError($this->error(self::ERROR_NAME_NOT_UNIQUE, 'Label name is not unique'));
 
@@ -741,29 +880,24 @@ class LabelService
 
 	/**
 	 * Bindings of every user in the mailbox and labels pinned to it go away; global labels only lose
-	 * their bindings. Must run before the mailbox counter rows are wiped: the push reads their diff.
+	 * their bindings. Counter removal queues a push that reads the totals after the transaction.
 	 */
 	public function deleteByMailbox(int $mailboxId): void
 	{
-		if ($mailboxId <= 0 || !LabelsFeature::isEnabled())
+		if ($mailboxId <= 0)
 		{
 			return;
 		}
 
-		$boundLabelIds = $this->findBoundLabelIds($mailboxId);
-		$globalLabelIds = $boundLabelIds === []
-			? []
-			: $this->findLabelIds(['@ID' => $boundLabelIds, '=MAILBOX_ID' => 0]);
-
 		MessageLabelTable::deleteByFilter(['=MAILBOX_ID' => $mailboxId]);
 
 		$this->deleteLabels($this->findLabelIds(['=MAILBOX_ID' => $mailboxId]));
-		$this->recalculateCounters($mailboxId, $globalLabelIds);
+		$this->getCountersService()->deleteForMailbox($mailboxId);
 	}
 
 	public function deleteByUser(int $userId): void
 	{
-		if ($userId <= 0 || !LabelsFeature::isEnabled())
+		if ($userId <= 0)
 		{
 			return;
 		}
@@ -774,10 +908,11 @@ class LabelService
 	/**
 	 * Owner change: the previous owner loses his bindings here and his labels pinned to the mailbox.
 	 * Bindings of other users in the same mailbox are untouched.
+	 * The caller is responsible for handling exceptions, including counter recalculation failures.
 	 */
 	public function detachUserFromMailbox(int $userId, int $mailboxId): void
 	{
-		if ($userId <= 0 || $mailboxId <= 0 || !LabelsFeature::isEnabled())
+		if ($userId <= 0 || $mailboxId <= 0)
 		{
 			return;
 		}
@@ -798,7 +933,7 @@ class LabelService
 		}
 
 		$this->deleteLabels($pinnedLabelIds);
-		$this->recalculateCounters(
+		$this->getCountersService()->recalculateForLabels(
 			$mailboxId,
 			array_values(array_intersect($globalLabelIds, $boundLabelIds)),
 		);
@@ -950,9 +1085,21 @@ class LabelService
 		$groups = [];
 		foreach ($grouped as $mailboxId => $group)
 		{
+			$messageIdsByUid = $this->resolveMessageIdsByUid($mailboxId, $group['uidIds']);
+			$messageIds = [];
+			$compositeIds = [];
+			foreach ($group['uidIds'] as $index => $uidId)
+			{
+				if (isset($messageIdsByUid[$uidId]))
+				{
+					$messageIds[$messageIdsByUid[$uidId]] = true;
+					$compositeIds[] = $group['compositeIds'][$index];
+				}
+			}
+
 			$groups[$mailboxId] = [
-				'messageIds' => $this->resolveMessageIds($mailboxId, $group['uidIds']),
-				'compositeIds' => $group['compositeIds'],
+				'messageIds' => array_keys($messageIds),
+				'compositeIds' => $compositeIds,
 			];
 		}
 
@@ -1010,10 +1157,9 @@ class LabelService
 	}
 
 	/**
-	 * Shared write path of both entry points. Every group is checked before the first write, so a
-	 * rejected batch writes nothing; the writes themselves are not transactional - a nested rollback
-	 * is unsupported, and the remedy for a failure midway is an idempotent retry. processedIds echoes
-	 * the caller's composite ids (empty for the message-id path).
+	 * Shared write path of both entry points. Every group is checked before the first write.
+	 * The entire batch is written in one transaction under label locks; a failure rolls back every
+	 * mailbox. processedIds echoes visible composite ids (empty for the message-id path).
 	 *
 	 * @param int[] $labelIds
 	 * @param array<int, array{messageIds: int[], compositeIds: string[]}> $groups
@@ -1061,26 +1207,40 @@ class LabelService
 			return $result->setData(['processedIds' => []]);
 		}
 
+		$connection = Application::getConnection();
+		$connection->startTransaction();
 		$processedIds = [];
-		$affectedMailboxIds = [];
-
-		foreach ($groups as $mailboxId => $group)
+		try
 		{
-			$mailboxId = (int)$mailboxId;
-			if ($group['messageIds'] === [])
+			if (count($this->lockLabelRows($labelIds)) !== count($labelIds))
 			{
-				continue;
+				$this->rollback($connection);
+
+				return $result->addError($this->error(self::ERROR_NOT_FOUND, 'Label not found'))
+					->setData(['processedIds' => []]);
 			}
 
-			$this->writeBindings($mailboxId, $group['messageIds'], $labelIds, $assign);
+			foreach ($groups as $mailboxId => $group)
+			{
+				if ($group['messageIds'] === [])
+				{
+					continue;
+				}
 
-			$processedIds = array_merge($processedIds, $group['compositeIds']);
-			$affectedMailboxIds[$mailboxId] = true;
+				$this->writeBindings((int)$mailboxId, $group['messageIds'], $labelIds, $assign);
+				$this->getCountersService()->recalculateForLabels((int)$mailboxId, $labelIds);
+				$processedIds = array_merge($processedIds, $group['compositeIds']);
+			}
+
+			$connection->commitTransaction();
 		}
-
-		foreach (array_keys($affectedMailboxIds) as $mailboxId)
+		catch (\Throwable $exception)
 		{
-			$this->recalculateCounters($mailboxId, $labelIds);
+			$this->rollback($connection);
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return $result->addError($this->error(self::ERROR_BINDINGS_FAILED, 'Failed to update label bindings'))
+				->setData(['processedIds' => []]);
 		}
 
 		return $result->setData(['processedIds' => $processedIds]);
@@ -1104,21 +1264,6 @@ class LabelService
 			'=MAILBOX_ID' => $mailboxId,
 			'@MESSAGE_ID' => $messageIds,
 		]);
-	}
-
-	/**
-	 * @param int[] $labelIds
-	 */
-	private function recalculateCounters(int $mailboxId, array $labelIds): void
-	{
-		try
-		{
-			$this->getCountersService()->recalculateForLabels($mailboxId, $labelIds);
-		}
-		catch (\Throwable $exception)
-		{
-			\Bitrix\Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
-		}
 	}
 
 	/**
@@ -1276,8 +1421,17 @@ class LabelService
 	 */
 	private function resolveMessageIds(int $mailboxId, array $uidIds): array
 	{
+		return array_values(array_unique($this->resolveMessageIdsByUid($mailboxId, $uidIds)));
+	}
+
+	/**
+	 * @param string[] $uidIds
+	 * @return array<string, int>
+	 */
+	private function resolveMessageIdsByUid(int $mailboxId, array $uidIds): array
+	{
 		$rows = MailMessageUidTable::getList([
-			'select' => ['MESSAGE_ID'],
+			'select' => ['ID', 'MESSAGE_ID'],
 			/*
 				The scope belongs here as it does in every other command over a placement: a request
 				from a page opened before the source of the mailbox changed names a placement of the
@@ -1287,15 +1441,11 @@ class LabelService
 			'filter' => GenerationScope::forMailbox($mailboxId)->apply([
 				'=MAILBOX_ID' => $mailboxId,
 				'@ID' => $uidIds,
-				'>MESSAGE_ID' => 0,
-				'!@IS_OLD' => MailMessageUidTable::HIDDEN_STATUSES,
+				...QueryBuilder::VISIBLE_UID_FILTERS_DRIVER,
 			]),
 		])->fetchAll();
 
-		return array_values(array_unique(array_map(
-			static fn (array $row): int => (int)$row['MESSAGE_ID'],
-			$rows,
-		)));
+		return array_map('intval', array_column($rows, 'MESSAGE_ID', 'ID'));
 	}
 
 	/**
@@ -1337,35 +1487,23 @@ class LabelService
 			}
 		}
 
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
 		foreach (array_chunk($rows, self::BINDINGS_INSERT_CHUNK_SIZE) as $chunk)
 		{
-			try
+			$values = [];
+			foreach ($chunk as $row)
 			{
-				// The second argument mutes events, not duplicates: a parallel assign of the same pair
-				// still collides on the primary key, and then the chunk has to go row by row.
-				MessageLabelTable::addMulti($chunk, true);
+				[$fields, $value] = $sqlHelper->prepareInsert(MessageLabelTable::getTableName(), $row);
+				$values[] = '(' . $value . ')';
 			}
-			catch (DuplicateEntryException)
-			{
-				$this->insertBindingsRowByRow($chunk);
-			}
-		}
-	}
 
-	/**
-	 * @param array<int, array<string, mixed>> $rows
-	 */
-	private function insertBindingsRowByRow(array $rows): void
-	{
-		foreach ($rows as $row)
-		{
-			try
-			{
-				MessageLabelTable::add($row);
-			}
-			catch (DuplicateEntryException)
-			{
-			}
+			// A duplicate must not abort the transaction on PostgreSQL.
+			$connection->queryExecute($sqlHelper->getInsertIgnore(
+				MessageLabelTable::getTableName(),
+				' (' . $fields . ') ',
+				' VALUES ' . implode(', ', $values),
+			));
 		}
 	}
 
@@ -1443,50 +1581,90 @@ class LabelService
 
 	private function normalizeName(string $name): string
 	{
-		$name = trim($name);
-		if (mb_strlen($name) > self::NAME_MAX_LENGTH)
-		{
-			$name = mb_substr($name, 0, self::NAME_MAX_LENGTH);
-		}
-
-		return $name;
+		return preg_replace(
+			'/^[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]+|[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]+$/u',
+			'',
+			$name,
+		) ?? '';
 	}
 
-	private function isLimitReached(int $userId): bool
+	private function getReachedLimit(int $userId): ?int
 	{
-		$limit = (int)Option::get('mail', 'user_labels_limit', self::DEFAULT_LIMIT);
-		if ($limit <= 0)
-		{
-			return false;
-		}
+		['limit' => $limit, 'count' => $count] = $this->getLimitState($userId);
 
-		return UserLabelTable::getCount(['=USER_ID' => $userId]) >= $limit;
+		return $limit > 0 && $count >= $limit ? $limit : null;
 	}
 
 	/**
 	 * Uniqueness spans {global, target mailbox}: both are visible together in that mailbox. The unique
 	 * key guards a single (USER_ID, MAILBOX_ID), so the cross-scope check lives here.
 	 */
-	private function nameExists(int $userId, int $mailboxId, string $name, ?int $excludeId = null): bool
+	private function nameExists(int $userId, int $mailboxId, string $name, bool $encodeName, ?int $excludeId = null): bool
 	{
-		$filter = [
-			'=USER_ID' => $userId,
-			'=NAME' => $name,
+		$storedName = LabelNameStorage::encode($name, $encodeName);
+		$name = mb_strtolower(LabelNameStorage::decode($storedName, $encodeName));
+		$query = [
+			'select' => ['ID', 'MAILBOX_ID', $encodeName ? 'NAME_HEX' : 'NAME'],
+			'filter' => ['=USER_ID' => $userId],
 		];
-		if ($mailboxId > 0)
+		if ($encodeName)
 		{
-			$filter['@MAILBOX_ID'] = [0, $mailboxId];
-		}
-		if ($excludeId !== null)
-		{
-			$filter['!=ID'] = $excludeId;
+			// Read legacy raw emoji without conversion by character_set_results.
+			$query['runtime'] = [new ExpressionField('NAME_HEX', 'HEX(%s)', 'NAME')];
 		}
 
-		return UserLabelTable::getRow(['select' => ['ID'], 'filter' => $filter]) !== null;
+		foreach (UserLabelTable::getList($query)->fetchAll() as $label)
+		{
+			if ((int)$label['ID'] === $excludeId)
+			{
+				continue;
+			}
+			if ($mailboxId > 0 && !in_array((int)$label['MAILBOX_ID'], [0, $mailboxId], true))
+			{
+				continue;
+			}
+
+			$labelName = $encodeName
+				? LabelNameStorage::decode(hex2bin($label['NAME_HEX']), true)
+				: $label['NAME']
+			;
+			if (mb_strtolower($labelName) === $name)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * A stable row exists before the first label. The guard precedes the transaction's first
+	 * consistent read so a waiting creator sees the labels committed by the previous creator.
+	 */
+	private function lockUserRow(int $userId): void
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$connection->query(sprintf(
+			'SELECT %1$s FROM %2$s WHERE %1$s = %3$u FOR UPDATE',
+			$sqlHelper->quote('ID'),
+			$sqlHelper->quote(\Bitrix\Main\UserTable::getTableName()),
+			$userId,
+		))->fetch();
 	}
 
 	private function error(string $code, string $message): Error
 	{
 		return new Error($message, $code);
+	}
+
+	private function validateStoredName(string $name, bool $encodeName): ?Error
+	{
+		if ($encodeName && !LabelNameStorage::fitsColumn($name, true))
+		{
+			return new Error('Encoded label name is too long', self::ERROR_NAME_TOO_LONG, ['reason' => 'emoji']);
+		}
+
+		return null;
 	}
 }

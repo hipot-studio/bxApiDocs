@@ -448,14 +448,32 @@ class ScheduleRepository
 	}
 
 	/**
+	 * Finds the schedules for each employee as a single-user lookup would.
+	 *
+	 * @param list<int> $userIds
+	 * @return array<string, array<int, Schedule>> schedules by user entity code and by schedule id
+	 */
+	public function findSchedulesByUserIds(array $userIds, bool $useCache = true): array
+	{
+		$entityCodes = EntityCodesHelper::buildUserCodes($userIds);
+
+		return $this->findSchedulesByEntityCodes(
+			$entityCodes,
+			['individualCommonSchedule' => true, 'useCache' => $useCache],
+		) + array_fill_keys($entityCodes, []);
+	}
+
+	/**
 	 * @param $entityCodesParams
-	 * @return Schedule[]
+	 * @return array<string, array<int, Schedule>>
 	 * @throws \Bitrix\Main\ArgumentException
 	 * @throws \Bitrix\Main\ObjectPropertyException
 	 * @throws \Bitrix\Main\SystemException
 	 */
 	public function findSchedulesByEntityCodes($entityCodesParams, $options = [])
 	{
+		$individualCommonSchedule = !empty($options['individualCommonSchedule']);
+		$useCache = $options['useCache'] ?? true;
 		$userIdsParams = EntityCodesHelper::extractUserIdsFromEntityCodes($entityCodesParams);
 		$departmentIdsParams = EntityCodesHelper::extractDepartmentIdsFromEntityCodes($entityCodesParams);
 		$allDepartmentIdsForEntities = $departmentIdsParams;
@@ -464,12 +482,21 @@ class ScheduleRepository
 
 		if (!empty($userIdsParams))
 		{
+			$userTrees = $individualCommonSchedule
+				? $this->departmentRepository->buildUserDepartmentsPriorityTreesByIds($userIdsParams)
+				: null;
 			foreach ($userIdsParams as $userIdForSearch)
 			{
-				$entitiesPriorityTree['U' . $userIdForSearch] = $this->departmentRepository->buildUserDepartmentsPriorityTrees($userIdForSearch);
-				$allDepartmentIdsForEntities = array_merge($allDepartmentIdsForEntities, $this->departmentRepository->getAllUserDepartmentIds($userIdForSearch));
+				$trees = $userTrees === null
+					? $this->departmentRepository->buildUserDepartmentsPriorityTrees($userIdForSearch)
+					: $userTrees[$userIdForSearch];
+				$entitiesPriorityTree['U' . $userIdForSearch] = $trees;
+				$departmentIds = $individualCommonSchedule
+					? EntityCodesHelper::extractDepartmentIdsFromEntityCodes(array_merge(...$trees))
+					: $this->departmentRepository->getAllUserDepartmentIds($userIdForSearch);
+				$allDepartmentIdsForEntities = array_merge($allDepartmentIdsForEntities, $departmentIds);
 			}
-			$userAssignments = $this->findUserAssignmentsByIds($userIdsParams);
+			$userAssignments = $this->findUserAssignmentsByIds($userIdsParams, null, $useCache);
 			foreach ($userAssignments as $userAssignment)
 			{
 				$assignments[$userAssignment['SCHEDULE_ID']]['U' . $userAssignment['USER_ID']] = (int)$userAssignment['STATUS'];
@@ -487,15 +514,19 @@ class ScheduleRepository
 		$allDepartmentIdsForEntities = array_unique($allDepartmentIdsForEntities);
 		if (!empty($allDepartmentIdsForEntities))
 		{
-			$departmentsAssignments = $this->findDepartmentAssignmentsByIds($allDepartmentIdsForEntities);
+		$departmentsAssignments = $this->findDepartmentAssignmentsByIds($allDepartmentIdsForEntities, null, $useCache);
 			foreach ($departmentsAssignments as $assignment)
 			{
 				$assignments[$assignment['SCHEDULE_ID']]['DR' . $assignment['DEPARTMENT_ID']] = (int)$assignment['STATUS'];
 			}
 		}
 
-		$commonScheduleId = $this->findFirstScheduleIdForAllUsers();
-		if ($commonScheduleId)
+		$commonScheduleId = $this->findFirstScheduleIdForAllUsers($useCache);
+		if ($commonScheduleId && $individualCommonSchedule)
+		{
+			$assignments[$commonScheduleId] ??= [];
+		}
+		elseif ($commonScheduleId)
 		{
 			$firstTree = reset($entitiesPriorityTree);
 			if (is_array($firstTree))
@@ -513,13 +544,24 @@ class ScheduleRepository
 		{
 			foreach ($entitiesPriorityTree as $entityAssignCode => $departmentsPriorityTreeData)
 			{
+				$entityAssignments = $scheduleAssignData;
+				if ($individualCommonSchedule && (int)$scheduleId === (int)$commonScheduleId)
+				{
+					// The implicit root applies to this employee only, as in a single-user lookup.
+					$firstTree = reset($departmentsPriorityTreeData);
+					if ($firstTree)
+					{
+						$entityAssignments[end($firstTree)] = ScheduleDepartmentTable::INCLUDED;
+					}
+				}
+
 				foreach ($departmentsPriorityTreeData as $priorityTree)
 				{
 					foreach ($priorityTree as $assignCode)
 					{
-						if (array_key_exists($assignCode, $scheduleAssignData))
+						if (array_key_exists($assignCode, $entityAssignments))
 						{
-							if ($scheduleAssignData[$assignCode] === ScheduleDepartmentTable::EXCLUDED)
+							if ($entityAssignments[$assignCode] === ScheduleDepartmentTable::EXCLUDED)
 							{
 								break;
 							}
@@ -536,7 +578,11 @@ class ScheduleRepository
 			return [];
 		}
 
-		$schedules = $this->findSchedulesByIdsForEntity($uniqueScheduleIds, empty($options['select']) ? [] : $options['select']);
+		$schedules = $this->findSchedulesByIdsForEntity(
+			$uniqueScheduleIds,
+			empty($options['select']) ? [] : $options['select'],
+			$useCache,
+		);
 
 		$res = [];
 		foreach ($entityToSchedulesMap as $entityMapCode => $schedulesIdsOfEntity)
@@ -605,7 +651,7 @@ class ScheduleRepository
 		return (new Result());
 	}
 
-	public function findUserAssignmentsByIds($userIds, $exceptScheduleId = null)
+	public function findUserAssignmentsByIds($userIds, $exceptScheduleId = null, bool $useCache = true)
 	{
 		if (empty($userIds))
 		{
@@ -623,13 +669,13 @@ class ScheduleRepository
 			$result->whereNot('SCHEDULE_ID', $exceptScheduleId);
 		}
 
-		$result->setCacheTtl(3600 * 12);
-		$result->cacheJoins(true);
+		$result->setCacheTtl($useCache ? 3600 * 12 : 0);
+		$result->cacheJoins($useCache);
 
 		return $result->exec()->fetchCollection();
 	}
 
-	public function findDepartmentAssignmentsByIds($departmentIds, $exceptScheduleId = null)
+	public function findDepartmentAssignmentsByIds($departmentIds, $exceptScheduleId = null, bool $useCache = true)
 	{
 		if (empty($departmentIds))
 		{
@@ -644,8 +690,8 @@ class ScheduleRepository
 		{
 			$departmentAssignmentsResult->whereNot('SCHEDULE_ID', $exceptScheduleId);
 		}
-		$departmentAssignmentsResult->setCacheTtl(3600 * 12);
-		$departmentAssignmentsResult->cacheJoins(true);
+		$departmentAssignmentsResult->setCacheTtl($useCache ? 3600 * 12 : 0);
+		$departmentAssignmentsResult->cacheJoins($useCache);
 		return $departmentAssignmentsResult
 			->exec()
 			->fetchCollection();
@@ -674,12 +720,12 @@ class ScheduleRepository
 		return ScheduleTable::query()->where('DELETED', ScheduleTable::DELETED_NO);
 	}
 
-	protected function findFirstScheduleIdForAllUsers()
+	protected function findFirstScheduleIdForAllUsers(bool $useCache = true)
 	{
 		$res = $this->getActiveSchedulesQuery()
 			->addSelect('ID')
 			->where('IS_FOR_ALL_USERS', true)
-			->setCacheTtl(3600 * 12)
+			->setCacheTtl($useCache ? 3600 * 12 : 0)
 			->exec()
 			->fetch();
 		if ($res)
@@ -707,7 +753,7 @@ class ScheduleRepository
 		);
 	}
 
-	protected function findSchedulesByIdsForEntity($userScheduleIds, $fieldsToSelect = [])
+	protected function findSchedulesByIdsForEntity($userScheduleIds, $fieldsToSelect = [], bool $useCache = true)
 	{
 		$query = $this->getActiveSchedulesQuery();
 		if (empty($fieldsToSelect))
@@ -731,8 +777,8 @@ class ScheduleRepository
 				$query->addSelect($fieldName);
 			}
 		}
-		$query->setCacheTtl(3600 * 12);
-		$query->cacheJoins(true);
+		$query->setCacheTtl($useCache ? 3600 * 12 : 0);
+		$query->cacheJoins($useCache);
 		return $query
 			->whereIn('ID', $userScheduleIds)
 			->exec()

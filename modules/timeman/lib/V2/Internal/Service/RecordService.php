@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Timeman\V2\Internal\Service;
 
 use Bitrix\Main\Result;
+use Bitrix\Main\Type\Date;
 use Bitrix\Timeman\Form\Worktime\WorktimeRecordForm as LegacyWorktimeRecordForm;
 use Bitrix\Timeman\Helper\TimeHelper;
 use Bitrix\Timeman\Service\DependencyManager;
+use Bitrix\Timeman\Service\Worktime\DailyReportSnapshot;
 use Bitrix\Timeman\Service\Worktime\Result\WorktimeServiceResult;
 use Bitrix\Timeman\Service\Worktime\WorktimeService as LegacyWorktimeService;
 use Bitrix\Timeman\Model\Schedule\Schedule;
@@ -60,6 +62,7 @@ class RecordService
 				'OnAfterTMDayEnd',
 				$result,
 			);
+			DailyReportSnapshot::saveForClosedRecord((int)$result->getWorktimeRecord()->getId());
 		}
 
 		return $result;
@@ -123,24 +126,19 @@ class RecordService
 
 		// For expired records legacy requires:
 		// non-empty reason and explicit end time (recordedStopSeconds / recordedStopTime)
-		if ($recordForm->stopTimestamp !== null)
+		$stopTimestamp = $recordForm->stopTimestamp;
+		if ($stopTimestamp !== null && $stopTimestamp > 0)
 		{
-			$stopTimestamp = $recordForm->stopTimestamp;
-			if ($stopTimestamp > 0)
-			{
-				$form->recordedStopTimestamp = $stopTimestamp;
+			$timeHelper = TimeHelper::getInstance();
+			$userDateTime = (new \DateTime('@' . $stopTimestamp))
+				->setTimezone($timeHelper->getUserDateTimeZone($userId))
+			;
+			$dateFormat = $timeHelper->getDateFormat() ?: Date::getFormat();
 
-				$userDateTime = TimeHelper::getInstance()->createUserDateTimeFromFormat('U', $stopTimestamp, $userId);
-				if ($userDateTime)
-				{
-					$form->recordedStopDateFormatted = $userDateTime->format('Y-m-d');
-					$form->recordedStopTime = $userDateTime->format('H:i');
-					$form->recordedStopSeconds =
-						((int)$userDateTime->format('H') * 3600)
-						+ ((int)$userDateTime->format('i') * 60)
-						+ (int)$userDateTime->format('s');
-				}
-			}
+			$form->recordedStopTimestamp = $stopTimestamp;
+			$form->recordedStopDateFormatted = $userDateTime->format(Date::convertFormatToPhp($dateFormat));
+			$form->recordedStopTime = $userDateTime->format('H:i');
+			$form->recordedStopSeconds = $timeHelper->getSecondsFromDateTime($userDateTime);
 		}
 
 		return $form;

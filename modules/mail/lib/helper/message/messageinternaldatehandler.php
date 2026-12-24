@@ -79,7 +79,23 @@ final class MessageInternalDateHandler
 
 		if ($startInternalData['IS_DATE_CACHED'])
 		{
-			return $startInternalData['INTERNAL_START_DATE'] ?? null;
+			$cachedDate = $startInternalData['INTERNAL_START_DATE'] ?? null;
+			/*
+			 * A cached date is kept only while a countable letter still lies on or before it. Removals that
+			 * bypass the invalidation points would otherwise leave the counter window open from the date of a
+			 * letter that is gone. A cached null needs no probe: a new countable letter invalidates it.
+			 */
+			if (
+				!($cachedDate instanceof DateTime)
+				|| self::hasCountableAtOrBefore(
+					(int)$mailboxId,
+					(string)($startInternalData['DIR_MD5'] ?? ''),
+					$cachedDate,
+				)
+			)
+			{
+				return $cachedDate;
+			}
 		}
 
 		// The row just read is the folder itself, so its own DIR_MD5 is what keys its letters
@@ -245,12 +261,60 @@ final class MessageInternalDateHandler
 		return $minInternalDate;
 	}
 
+	/**
+	 * Whether the folder still has a countable letter dated on or before the given date. Same filters as
+	 * getMinCountableInternalDateForDir(), but one query over every scope at once: an existence check needs no
+	 * order, so the generations and statuses become a few short ranges of the same placement index.
+	 */
+	private static function hasCountableAtOrBefore(int $mailboxId, string $dirMd5, DateTime $date): bool
+	{
+		$found = self::buildCountableScopeQuery(
+			$mailboxId,
+			$dirMd5,
+			GenerationScope::forMailbox($mailboxId)->getGenerationIds(),
+			self::COUNTABLE_STATUSES,
+		)
+			->setSelect(['ID'])
+			->where('INTERNALDATE', '<=', $date)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return (bool)$found;
+	}
+
 	private static function getMinExistingInternalDateForScope(
 		int $mailboxId,
 		string $dirMd5,
 		?int $generationId,
 		string $status,
 	): ?DateTime
+	{
+		$candidate = self::buildCountableScopeQuery(
+			$mailboxId,
+			$dirMd5,
+			$generationId === null ? null : [$generationId],
+			[$status],
+		)
+			->setSelect(['INTERNALDATE'])
+			->setOrder(['INTERNALDATE' => 'ASC', 'MESSAGE_ID' => 'ASC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return $candidate['INTERNALDATE'] ?? null;
+	}
+
+	/**
+	 * @param int[]|null $generationIds Null for a mailbox whose rows carry no generation to tell apart.
+	 * @param string[] $statuses
+	 */
+	private static function buildCountableScopeQuery(
+		int $mailboxId,
+		string $dirMd5,
+		?array $generationIds,
+		array $statuses,
+	): ORM\Query\Query
 	{
 		$query = MailMessageUidTable::query()
 			->registerRuntimeField('EXISTING_MESSAGE', new ORM\Fields\Relations\Reference(
@@ -260,26 +324,21 @@ final class MessageInternalDateHandler
 					->whereColumn('this.MAILBOX_ID', 'ref.MAILBOX_ID'),
 				['join_type' => ORM\Query\Join::TYPE_INNER],
 			))
-			->setSelect(['INTERNALDATE'])
 			->where('MAILBOX_ID', $mailboxId)
 			->where('DIR_MD5', $dirMd5)
 			->where('DELETE_TIME', 0)
-			->where('IS_OLD', $status)
+			->whereIn('IS_OLD', $statuses)
 			->whereNotNull('INTERNALDATE')
 			->where('MESSAGE_ID', '>', 0)
 			->whereNotNull('EXISTING_MESSAGE.ID')
-			->setOrder(['INTERNALDATE' => 'ASC', 'MESSAGE_ID' => 'ASC'])
-			->setLimit(1)
 		;
 
-		if ($generationId !== null)
+		if ($generationIds !== null)
 		{
-			$query->where('GENERATION_ID', $generationId);
+			$query->whereIn('GENERATION_ID', $generationIds);
 		}
 
-		$candidate = $query->fetch();
-
-		return $candidate['INTERNALDATE'] ?? null;
+		return $query;
 	}
 
 	public static function clearStartInternalDate(?int $mailboxId = null, ?string $dirMd5 = null): ORM\Data\UpdateResult

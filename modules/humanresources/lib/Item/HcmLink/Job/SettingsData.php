@@ -6,6 +6,8 @@ class SettingsData implements \JsonSerializable
 {
 	public function __construct(
 		public ?array $documentIdByEmployeeId = null,
+		public ?array $salaryVacationRecovery = null,
+		private array $additionalData = [],
 	)
 	{
 	}
@@ -14,16 +16,22 @@ class SettingsData implements \JsonSerializable
 	{
 		return new self(
 			documentIdByEmployeeId: $data['documentIdByEmployeeId'] ?? null,
+			salaryVacationRecovery: $data['salaryVacationRecovery'] ?? null,
+			additionalData: array_diff_key($data, array_flip(['documentIdByEmployeeId', 'salaryVacationRecovery'])),
 		);
 	}
 
 	public function toArray(): array
 	{
-		$data = [];
+		$data = $this->additionalData;
 
 		if (!empty($this->documentIdByEmployeeId))
 		{
 			$data['documentIdByEmployeeId'] = $this->documentIdByEmployeeId;
+		}
+		if ($this->salaryVacationRecovery !== null)
+		{
+			$data['salaryVacationRecovery'] = $this->salaryVacationRecovery;
 		}
 
 		return $data;

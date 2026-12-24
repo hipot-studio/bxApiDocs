@@ -25,29 +25,31 @@ class Product
 			return;
 		}
 
-		$crmCatalogIblockId = \Bitrix\Crm\Product\Catalog::getDefaultId();
-		$crmCatalogIblockOfferId = \Bitrix\Crm\Product\Catalog::getDefaultOfferId();
-		if (!$crmCatalogIblockId)
-		{
-			return;
-		}
-		$basePriceId = \Bitrix\Catalog\GroupTable::getBasePriceTypeId();
-
 		$params = $event->getParameters();
 		$manager = $params[0];
 		$result = &$params[1];
 		$languageId = $params[2];
 
-		$eventTableName = $params[3];
+		$eventTableName = $params[3] ?? null;
 		if (!empty($eventTableName) && $eventTableName !== 'crm_product')
 		{
 			return;
 		}
 
+		$crmCatalogIblockId = \Bitrix\Crm\Product\Catalog::getDefaultId();
+		if (!$crmCatalogIblockId)
+		{
+			return;
+		}
+
+		$skuInfo = self::getSkuBinding($crmCatalogIblockId);
+		$crmCatalogIblockOfferId = $skuInfo['iblockId'] ?? null;
+		$skuBinding = !empty($skuInfo['propertyId']) ? $skuInfo : null;
+		$basePriceId = \Bitrix\Catalog\GroupTable::getBasePriceTypeId();
+
 		$connection = $manager->getDatabaseConnection();
 		/** @var \Bitrix\Main\DB\SqlHelper&\Bitrix\BIConnector\DB\BiSqlHelperInterface $helper */
 		$helper = $connection->getSqlHelper();
-		$skuBinding = self::getSkuBinding($crmCatalogIblockOfferId);
 		$sectionSource = self::getSectionSource($helper, $skuBinding, $crmCatalogIblockId);
 
 		$result['crm_product'] = [
@@ -180,43 +182,24 @@ class Product
 	}
 
 	/**
-	 * Offer iblock binding: which property of which storage version points to the parent product.
+	 * Offer iblock information: its id and which property of which storage version points to the parent product.
 	 *
-	 * @param int|null $crmCatalogIblockOfferId Offer iblock id.
+	 * @param int $crmCatalogIblockId Product iblock id.
 	 *
 	 * @return array{iblockId: int, propertyId: int, version: int}|null
 	 */
-	private static function getSkuBinding(?int $crmCatalogIblockOfferId): ?array
+	private static function getSkuBinding(int $crmCatalogIblockId): ?array
 	{
-		if (!$crmCatalogIblockOfferId)
-		{
-			return null;
-		}
-
-		$catalogIblockTableElement = \Bitrix\Catalog\CatalogIblockTable::getRow([
-			'select' => ['SKU_PROPERTY_ID'],
-			'filter' => ['=IBLOCK_ID' => $crmCatalogIblockOfferId],
-		]);
-		if (!$catalogIblockTableElement || !$catalogIblockTableElement['SKU_PROPERTY_ID'])
-		{
-			return null;
-		}
-
-		$crmCatalogIblockOffer = \Bitrix\Iblock\IblockTable::getRow([
-			'select' => ['VERSION'],
-			'filter' => [
-				'=ID' => $crmCatalogIblockOfferId,
-			],
-		]);
-		if (!$crmCatalogIblockOffer)
+		$skuInfo = \CCatalogSku::GetInfoByProductIBlock($crmCatalogIblockId);
+		if (!$skuInfo)
 		{
 			return null;
 		}
 
 		return [
-			'iblockId' => $crmCatalogIblockOfferId,
-			'propertyId' => (int)$catalogIblockTableElement['SKU_PROPERTY_ID'],
-			'version' => (int)$crmCatalogIblockOffer['VERSION'],
+			'iblockId' => (int)$skuInfo['IBLOCK_ID'],
+			'propertyId' => (int)$skuInfo['SKU_PROPERTY_ID'],
+			'version' => (int)$skuInfo['VERSION'],
 		];
 	}
 

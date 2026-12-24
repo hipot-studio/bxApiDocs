@@ -51,6 +51,7 @@ use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\RelationCreateTargetType;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\RuleContentBlock;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\SavedPanelProperties;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\SettingsAccess;
 use Bitrix\BizprocDesigner\Internal\Service\Container as DesignerContainer;
 use Bitrix\BizprocDesigner\Internal\Service\RelationAutofillMatcher;
@@ -376,10 +377,6 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		$searcher = Container::instance()->getActivitySearcherService();
 		$actionCatalogMap = Container::instance()->getActionCatalogMapService();
 
-		// isRelationCreate feeds the autofill consumer only, which is itself gated behind the
-		// relation-connections feature. With the feature off the flag stays false and the map is skipped.
-		$relationsAvailable = Feature::instance()->areComplexNodeConnectionsAvailable();
-
 		$actionDictionary = [];
 		$hasRelationCreateAction = false;
 		foreach ($nodeActionCollection as $nodeAction)
@@ -393,8 +390,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 			// A relation "Create" sub-action is flagged by CREATES_DOCUMENT in its node-action settings
 			// (design-time metadata), so its class is never loaded just to detect it and any create-kind
 			// activity qualifies regardless of its base class (e.g. SPA create extends BaseActivity).
-			$isRelationCreate = $relationsAvailable
-				&& ($nodeAction->getNodeActionSettings()['CREATES_DOCUMENT'] ?? false);
+			$isRelationCreate = (bool)($nodeAction->getNodeActionSettings()['CREATES_DOCUMENT'] ?? false);
 			$hasRelationCreateAction = $hasRelationCreateAction || $isRelationCreate;
 			$actionDictionary[$nodeAction->getClass()] = new ActionDictionaryEntryDto(
 				id: $nodeAction->getClass(),
@@ -424,7 +420,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		// relation data saved before the availability gates existed would round-trip through the
 		// settings form of a node whose UI can neither show nor edit it.
 		$relationPortRuleDtoDictionary = [];
-		if ($this->isRelationsSurfaceAvailable($nodeDescription, $relationsAvailable))
+		if ($this->isRelationsSurfaceAvailable($nodeDescription))
 		{
 			$relationsRaw = $activity->properties['Relations'] ?? [];
 			if (is_array($relationsRaw))
@@ -445,7 +441,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		$availableBlocks = Container::instance()->getCapabilityCatalogService()->getAvailableBlocksForNode(
 			activityType: $activity->type,
 			filterAvailable: $filterRuntimeAvailable,
-			relationsAvailable: $relationsAvailable,
+			relationsAvailable: true,
 			documentType: $effectiveDocumentType,
 			filterModuleSupported: $filterAvailability->supportsModule($fixedDocumentType, $documentType),
 		);
@@ -454,7 +450,6 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 
 		if ($availableBlocks !== null && $viewSchema === null)
 		{
-			$availableBlocks = $filterAvailability->hideFilterUntilRolledOut($availableBlocks);
 			$availableBlocks = (new NodeLoopAvailability())->hideLoopUntilRolledOut($availableBlocks);
 		}
 
@@ -471,7 +466,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		$autofillMap = [];
 		$autofillRequiredFields = [];
 		$autofillConflicts = [];
-		$targetDocumentType = $relationsAvailable && $hasRelationCreateAction && $sources
+		$targetDocumentType = $hasRelationCreateAction && $sources
 			? (new RelationCreateTargetType())->resolveTargetDocumentType($activity, $fixedDocumentType)
 			: null;
 		if (is_array($targetDocumentType))
@@ -589,6 +584,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 				? LoopActivityData::resolveReturnProperties()
 				: [],
 			baseSettingsSummary: $baseSettingsSummary,
+			outputByOutcome: $nodeSettings?->outputByOutcome === true,
 		);
 	}
 
@@ -1190,12 +1186,11 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		}
 
 		$filterAvailability = DesignerContainer::getNodeFilterAvailability();
-		$relationsAvailable = Feature::instance()->areComplexNodeConnectionsAvailable();
 
 		$catalog = Container::instance()->getCapabilityCatalogService()->getCatalogForNode(
 			activityType: $activity->type,
 			filterAvailable: $filterAvailability->isRuntimeAvailable($fixedDocumentType, $documentType),
-			relationsAvailable: $relationsAvailable,
+			relationsAvailable: true,
 			documentType: $filterAvailability->resolveEffectiveDocumentType($publishedDocumentType, $documentType),
 			filterModuleSupported: $filterAvailability->supportsModule($fixedDocumentType, $documentType),
 		);
@@ -1397,15 +1392,12 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 			return null;
 		}
 
-		// Runtime gate of the relations surface, the same one loadSettingsAction() and the capability
-		// catalog apply: with the feature off - or the node declaring no relation action - the node has
-		// no relations block, so a payload carrying relations is ignored instead of being normalised and
-		// written. Already stored relations are not part of that payload: they remain opaque while the
-		// surface is unavailable and are restored after the other blocks have been converted.
-		$relationsSurfaceAvailable = $this->isRelationsSurfaceAvailable(
-			$nodeDescription,
-			Feature::instance()->areComplexNodeConnectionsAvailable(),
-		);
+		// Gate of the relations surface, the same one loadSettingsAction() and the capability catalog apply:
+		// a node declaring no relation action has no relations block, so a payload carrying relations is
+		// ignored instead of being normalised and written. Already stored relations are not part of that
+		// payload: they remain opaque while the surface is unavailable and are restored after the other
+		// blocks have been converted.
+		$relationsSurfaceAvailable = $this->isRelationsSurfaceAvailable($nodeDescription);
 		// Cut here and once: the same payload becomes both the property of the node and the relation cards
 		// the conversion builds its children from.
 		$relationPortRuleCollectionDictionary = [];
@@ -1448,6 +1440,12 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 			}
 		}
 
+		$savedPanelProperties = new SavedPanelProperties(
+			$templateId,
+			$activity->name,
+			(int)($this->getCurrentUser()?->getId() ?? 0),
+		);
+
 		$originalActivity = $activity;
 		$activity = $this->applySettingsToActivity(
 			$configurator,
@@ -1455,6 +1453,8 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 			$saveSettingsRequest,
 			$relationPortRuleCollectionDictionary,
 			$relationsSurfaceAvailable,
+			$savedPanelProperties,
+			$documentType,
 		);
 		if (!$activity)
 		{
@@ -1530,6 +1530,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 						$documentType,
 						[$activity->toArray()],
 						$grant,
+						savedPanelProperties: $savedPanelProperties,
 					))->run();
 				}
 				catch (Exception)
@@ -1738,6 +1739,12 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 				$documentType,
 				$activity === null ? [] : [$activity->toArray()],
 				$grant,
+				isNodeActivated: $activity?->activated ?? true,
+				savedPanelProperties: new SavedPanelProperties(
+					$templateId,
+					$activity?->name ?? '',
+					(int)($this->getCurrentUser()?->getId() ?? 0),
+				),
 			))->run();
 		}
 		catch (Exception)
@@ -2146,20 +2153,16 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 	}
 
 	/**
-	 * The relations surface exists for a node only when the runtime feature flag allows it and the
-	 * node's descriptor declares both a relation action and the relations block - the same gate the
-	 * capability catalog reports to the frontend via availableBlocks. A node the portal has no
-	 * description for declares nothing, so it has no relations surface either: the controller answers
-	 * by the resolver alone and never by the feature flag on its own.
+	 * The relations surface exists for a node only when the node's descriptor declares both a relation
+	 * action and the relations block - the same gate the capability catalog reports to the frontend via
+	 * availableBlocks. A node the portal has no description for declares nothing, so it has no relations
+	 * surface either.
 	 *
 	 * The null case is the load path: a legacy node is served for display by the configurator alone, and
 	 * its saved relations are the ones this answer keeps out of the response. saveSettingsAction()
 	 * refuses a null description before it ever gets here.
 	 */
-	private function isRelationsSurfaceAvailable(
-		?ActivityDescription $nodeDescription,
-		bool $relationsAvailable,
-	): bool
+	private function isRelationsSurfaceAvailable(?ActivityDescription $nodeDescription): bool
 	{
 		if ($nodeDescription === null)
 		{
@@ -2168,7 +2171,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 
 		return Container::instance()
 			->getCapabilityCatalogService()
-			->getRelationsAvailabilityForNode($nodeDescription, $relationsAvailable)
+			->getRelationsAvailabilityForNode($nodeDescription, true)
 		;
 	}
 
@@ -2256,9 +2259,8 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 	 * A non-empty properties map is deliberately not synthesised for such a node - see
 	 * {@see ComplexActivityService::resolveRuleProperty()}.
 	 *
-	 * A node with a descriptor is answered by the rollout gate of the panel alone and never by its configurator:
-	 * a translated node with the feature rolled back has to be refused even though its class renders a form of
-	 * its own, otherwise the very settings the panel is not offering could still be sent in
+	 * A node with a descriptor is answered by the unified panel alone and never by its configurator, even
+	 * though its class may render a form of its own
 	 * ({@see UnifiedPanelSurfaceAvailability::isAvailableForNode()}).
 	 *
 	 * @param ?ActivityDescription $nodeDescription Description of the node, already gated on owning a
@@ -2289,6 +2291,8 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 		SaveSettingsRequestDto $saveSettingsRequestDto,
 		array $relationPortRuleCollectionDictionary,
 		bool $relationsSurfaceAvailable,
+		SavedPanelProperties $savedPanelProperties,
+		array $documentType,
 	): ?ActivityData
 	{
 		$rulePropertyName = $this->resolveRuleProperty($configurator, $activity->type)['FieldName'] ?? null;
@@ -2308,7 +2312,7 @@ class Complex extends \Bitrix\Main\Engine\JsonController
 
 		$newProperties = [
 			...($newActivity['Properties'] ?? []),
-			$rulePropertyName => $portRuleCollectionDictionary,
+			$rulePropertyName => $savedPanelProperties->restoreRules($portRuleCollectionDictionary, $documentType),
 			'Title' => $saveSettingsRequestDto->title,
 			'EditorComment' => $saveSettingsRequestDto->description,
 		];

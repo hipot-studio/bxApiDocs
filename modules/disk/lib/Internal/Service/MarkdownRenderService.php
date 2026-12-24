@@ -61,6 +61,17 @@ class MarkdownRenderService
 		.disk-markdown-diagram { margin: 16px 0; text-align: center; overflow-x: auto; }
 		.disk-markdown-diagram svg { max-width: 100%; height: auto; }
 		.disk-markdown-diagram--error { margin: 16px 0; padding: 12px; border: 1px solid #e6b8ba; border-radius: 4px; background: #fdf0f0; color: #a3494c; text-align: left; }
+		html[data-theme="dark"] { color-scheme: dark; background: #262626; }
+		html[data-theme="dark"] body { color: #e6e6e6; background: #262626; }
+		html[data-theme="dark"] a { color: #6cb4ff; }
+		html[data-theme="dark"] pre { background: #1f1f1f; }
+		html[data-theme="dark"] code { color: #a9c9e8; background: rgba(255, 255, 255, .08); }
+		html[data-theme="dark"] pre code { color: inherit; background: none; }
+		html[data-theme="dark"] th, html[data-theme="dark"] td { border-color: #444; }
+		html[data-theme="dark"] blockquote { border-left-color: #444; color: #a7a9ab; }
+		html[data-theme="dark"] hr { border: 0; border-top: 1px solid #444; }
+		html[data-theme="dark"] .disk-markdown-diagram svg { box-sizing: border-box; padding: 12px; border-radius: 6px; background: #fff; }
+		html[data-theme="dark"] .disk-markdown-diagram--error { border-color: #6b3a3d; background: #3a2224; color: #f1a3a6; }
 		CSS;
 
 	public static function isAvailable(): bool

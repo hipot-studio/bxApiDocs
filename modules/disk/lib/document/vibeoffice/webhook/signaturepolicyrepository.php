@@ -34,12 +34,12 @@ final class SignaturePolicyRepository
 	}
 
 	public function recordOpenRecoveryStatus(
-		array $status, string $connectionIdentity, bool $confirmLegacy = false, ?Configuration $configuration = null,
+		array $status, string $connectionIdentity, ?Configuration $configuration = null,
 	): array
 	{
 		$status = $this->validateStatus($status);
 		return $this->transaction(function () use (
-			$status, $connectionIdentity, $confirmLegacy, $configuration,
+			$status, $connectionIdentity, $configuration,
 		): array {
 			$currentIdentity = ($configuration ?? new Configuration())->getConnectionIdentity(true);
 			if ($configuration !== null && $currentIdentity !== $connectionIdentity)
@@ -55,10 +55,6 @@ final class SignaturePolicyRepository
 			}
 			$binding ??= ['version' => 1, 'connectionIdentity' => $connectionIdentity,
 				'connectionRevision' => 1, 'legacyConfirmedRevision' => 0];
-			if ($confirmLegacy)
-			{
-				$binding['legacyConfirmedRevision'] = $binding['connectionRevision'];
-			}
 
 			return $this->update($row, [
 				'OPEN_RECOVERY_PROTOCOL' => isset($status['openRecovery']) ? 1 : 0,

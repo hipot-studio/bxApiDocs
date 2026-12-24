@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\DockedUpload;
 
+use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Integration\Bitrix24Manager;
+use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
+use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\ProxyType;
+use Bitrix\Disk\RightsManager;
 use Bitrix\Disk\Storage;
+use Bitrix\Main\DI\ServiceLocator;
 
 /**
  * Shared target-folder / storage resolution for uploads.
@@ -163,12 +168,87 @@ class FolderResolverService
 		return $folder->canAdd($storage->getSecurityContext($userId));
 	}
 
+	public function canAddToUnifiedLinkFolder(Folder $folder, int $userId, int $scopeFolderId): bool
+	{
+		return $this->checkUnifiedLinkFolderAdd($folder, $userId, $scopeFolderId, false);
+	}
+
+	/** The caller owns the write transaction, so the source's locks survive the check. */
+	public function canAddToLockedUnifiedLinkFolder(Folder $folder, int $userId): bool
+	{
+		return $this->checkUnifiedLinkFolderAdd($folder, $userId, (int)$folder->getId(), true);
+	}
+
+	private function checkUnifiedLinkFolderAdd(Folder $folder, int $userId, int $scopeFolderId, bool $locked): bool
+	{
+		if ($scopeFolderId <= 0 || $scopeFolderId !== (int)$folder->getId() || $folder->isDeleted() || $folder->isLink())
+		{
+			return false;
+		}
+
+		$accessService = ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class);
+		[$accessLevel, $storageId] = $locked
+			? $accessService->checkFreshUnifiedLinkSourceWithLockedStorage($folder, $userId)
+			: [$accessService->checkFreshUnifiedLinkSource($folder, $userId), null]
+		;
+		$allowedLevels = $this->driver->getRightsManager()->getUnifiedLinkAccessLevelsByOperation(RightsManager::OP_ADD);
+		if (!in_array($accessLevel->value, $allowedLevels, true))
+		{
+			return false;
+		}
+		if (!$locked)
+		{
+			return true;
+		}
+
+		// A fresh document transaction may have checked access without taking object locks.
+		if ($storageId === null)
+		{
+			$row = DocumentStateRepository::lockObjectsForShare([$scopeFolderId], ['ID', 'STORAGE_ID'])[0] ?? null;
+			$storageId = $row === null ? null : (int)$row['STORAGE_ID'];
+		}
+
+		// Quota and BizProc were checked for the storage resolved before the source was locked.
+		return $storageId === (int)$folder->getStorageId();
+	}
+
 	/**
 	 * Whether $userId is allowed to write a new version of the file right now.
 	 */
 	public function canUpdateFile(File $file, Storage $storage, int $userId): bool
 	{
 		return $file->canUpdate($storage->getSecurityContext($userId));
+	}
+
+	public function isFileInScopeFolder(File $file, Folder $folder): bool
+	{
+		return !$file->isLink()
+			&& !$file->isDeleted()
+			&& (int)$file->getParentId() === (int)$folder->getId()
+			&& (int)$file->getStorageId() === (int)$folder->getStorageId()
+		;
+	}
+
+	/** The caller holds the scope's ancestor locks and owns the write transaction. */
+	public function lockFileInScopeFolder(int $fileId, Folder $folder, int $userId): ?File
+	{
+		$row = DocumentStateRepository::fetchForUpdate(
+			ObjectTable::query()->setSelect(['*'])->where('ID', $fileId)->where('TYPE', ObjectTable::TYPE_FILE),
+		);
+		if ($row === null)
+		{
+			return null;
+		}
+
+		$file = File::buildFromArray($row);
+		if (!$this->isFileInScopeFolder($file, $folder) || ($storage = $file->getStorage()) === null)
+		{
+			return null;
+		}
+
+		$context = $storage->getProxyType()->getSecurityContextByUser($userId);
+
+		return $file->canUpdate($context) ? $file : null;
 	}
 
 	/**

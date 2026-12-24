@@ -13,6 +13,7 @@ use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 
 use Bitrix\MessageService;
+use Bitrix\MessageService\Providers;
 use Bitrix\MessageService\Providers\Twilio\ErrorInformant;
 use Bitrix\MessageService\Sender;
 use Bitrix\MessageService\Sender\Result\MessageStatus;
@@ -67,6 +68,9 @@ class Twilio extends Sender\BaseConfigurable
 	{
 		$sid = (string)$fields['account_sid'];
 		$token = (string)$fields['account_token'];
+
+		$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+		(new Providers\CallbackAuth\TokenManager($this->getId(), $this->optionManager))->ensure();
 
 		$result = $this->callExternalMethod(
 			HttpClient::HTTP_GET,
@@ -256,7 +260,13 @@ class Twilio extends Sender\BaseConfigurable
 		return $this;
 	}
 
-	private function callExternalMethod($httpMethod, $apiMethod, array $params = array(), $sid = null, $token = null): Sender\Result\HttpRequestResult
+	protected function callExternalMethod(
+		$httpMethod,
+		$apiMethod,
+		array $params = array(),
+		$sid = null,
+		$token = null
+	): Sender\Result\HttpRequestResult
 	{
 		$url = $this->getRequestUrl($apiMethod);
 
@@ -377,8 +387,12 @@ class Twilio extends Sender\BaseConfigurable
 			'To' => $messageFields['MESSAGE_TO'],
 			'Body' => $this->prepareMessageBodyForSend($messageFields['MESSAGE_BODY']),
 			'From' => $messageFields['MESSAGE_FROM_ALPHANUMERIC'],
-			'StatusCallback' => $this->getCallbackUrl()
 		];
+		$callbackUrl = $this->findCallbackUrl();
+		if ($callbackUrl !== null)
+		{
+			$params['StatusCallback'] = $callbackUrl;
+		}
 
 		return $this->callExternalMethod(
 			HttpClient::HTTP_POST,
@@ -398,8 +412,12 @@ class Twilio extends Sender\BaseConfigurable
 			'To' => $messageFields['MESSAGE_TO'],
 			'Body' => $this->prepareMessageBodyForSend($messageFields['MESSAGE_BODY']),
 			'From' => $messageFields['MESSAGE_FROM'],
-			'StatusCallback' => $this->getCallbackUrl()
 		];
+		$callbackUrl = $this->findCallbackUrl();
+		if ($callbackUrl !== null)
+		{
+			$params['StatusCallback'] = $callbackUrl;
+		}
 
 		if (!$params['From'])
 		{

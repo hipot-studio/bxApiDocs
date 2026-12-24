@@ -4,7 +4,9 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Timeman\Helper\TimeHelper;
 use Bitrix\Timeman\Integration\Intranet\Settings;
+use Bitrix\Timeman\Model\Report\FullReportTable;
 use Bitrix\Timeman\V2\Internal\Integration\HumanResources\Service\NodeSettingsService;
+use Bitrix\Timeman\V2\Internal\Entity\FullReport\FullReportTaskUrl;
 use Bitrix\Timeman\V2\Internal\Entity\Report\RecordReportType;
 use Bitrix\Timeman\V2\Internal\Service\ReportTextHtmlRenderer;
 use Bitrix\Timeman\V2\Internal\Service\ReportTextNormalizerService;
@@ -61,10 +63,11 @@ class CTimeManReportFull
 
 		$res = $DB->Query($strSql);
 
-		return $res;
+		return new CTimeManReportFullDBResult($res);
 	}
 
-	public static function Update($ID, $arFields)
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	public static function Update($ID, $arFields, ?array $expectedPeriod = null)
 	{
 		global $DB;
 
@@ -77,24 +80,32 @@ class CTimeManReportFull
 		if (!self::CheckFields('UPDATE', $arFields))
 				return false;
 
+		$dbFields = self::encodeTexts($arFields);
 		CTimeZone::Disable();
-		$strUpdate = $DB->PrepareUpdate('b_timeman_report_full', $arFields);
+		$strUpdate = $DB->PrepareUpdate('b_timeman_report_full', $dbFields);
 		CTimeZone::Enable();
 
 		$query = 'UPDATE b_timeman_report_full SET '.$strUpdate.' WHERE ID=\''.intval($ID).'\'';
+		if ($expectedPeriod !== null)
+		{
+			$query .= ' AND ' . FullReportTable::buildDraftPeriodCondition(
+				$expectedPeriod['dateFrom'],
+				$expectedPeriod['dateTo'],
+			);
+		}
 
 		$arBinds = array();
-		if(isset($arFields['REPORT']))
+		if(isset($dbFields['REPORT']))
 		{
-			$arBinds['REPORT'] = $arFields['REPORT'];
+			$arBinds['REPORT'] = $dbFields['REPORT'];
 		}
-		if(isset($arFields['REPORT_EXTENDED']))
+		if(isset($dbFields['REPORT_EXTENDED']))
 		{
-			$arBinds['REPORT_EXTENDED'] = $arFields['REPORT_EXTENDED'];
+			$arBinds['REPORT_EXTENDED'] = $dbFields['REPORT_EXTENDED'];
 		}
-		if(isset($arFields['PLANS']))
+		if(isset($dbFields['PLANS']))
 		{
-			$arBinds['PLANS'] = $arFields['PLANS'];
+			$arBinds['PLANS'] = $dbFields['PLANS'];
 		}
 		if(isset($arFields['TASKS']))
 		{
@@ -369,7 +380,7 @@ class CTimeManReportFull
 		}
 		if (is_array($arFields['TASKS'] ?? null))
 		{
-			$arFields['TASKS'] = serialize($arFields['TASKS']);
+			$arFields['TASKS'] = serialize(FullReportTaskUrl::normalizeTasks($arFields['TASKS']));
 		}
 		if (is_array($arFields['EVENTS'] ?? null))
 		{
@@ -389,10 +400,9 @@ class CTimeManReportFull
 		return true;
 	}
 
-	public static function Add($arFields)
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	public static function Add($arFields, ?array $expectedPeriod = null)
 	{
-		global $DB;
-
 		$tm_user = new CUserReportFull($arFields["USER_ID"] ?? null);
 		$arReportDate = $tm_user->GetReportInfo();
 
@@ -415,28 +425,16 @@ class CTimeManReportFull
 		if (!self::CheckFields('ADD', $arFields))
 				return false;
 
+		$created = FullReportTable::withCreationLock(
+			(int)$arFields['USER_ID'],
+			static fn () => self::insertFullReport($arFields, $shortFormat, $expectedPeriod),
+		);
+		if (!$created)
+		{
+			return false;
+		}
 
-		//we try to find report with DATE_TO>DATE_FROM-of-current-report
-		$dbreport = CTimeManReportFull::GetList(
-					Array("DATE_FROM"=>"DESC"),
-					Array(
-						">=DATE_TO"=>$arFields["DATE_FROM"],
-						"USER_ID"=>$arFields["USER_ID"],
-						"ACTIVE"=>"Y"
-					),
-					Array("ID","DATE_TO"),
-					Array("nTopCount"=>1)
-			);
-		if ($last_report = $dbreport->Fetch())//if we found it
-		//fix date from
-			$arFields["DATE_FROM"] = ConvertTimeStamp(strtotime("next day", MakeTimeStamp($last_report["DATE_TO"])),"SHORT");
-		if (MakeTimeStamp($arFields["DATE_FROM"])>MakeTimeStamp($arFields["DATE_TO"]))
-		//fix date to
-			$arFields["DATE_TO"] = $arFields["DATE_FROM"];
-
-		CTimeZone::Disable();
-		$ID = $DB->Add('b_timeman_report_full', $arFields, array('REPORT', 'REPORT_EXTENDED', 'TASKS', 'EVENTS','FILES'));
-		CTimeZone::Enable();
+		[$ID, $arFields] = $created;
 		if ($ID > 0)
 		{
 
@@ -457,6 +455,88 @@ class CTimeManReportFull
 		}
 
 		return $ID;
+	}
+
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	private static function insertFullReport(array $fields, string $shortFormat, ?array $expectedPeriod): array|false
+	{
+		global $DB;
+
+		$fields = FullReportTable::withPrimaryReads(
+			static fn () => self::prepareReportFields($fields, $shortFormat, $expectedPeriod),
+		);
+		if ($fields === false)
+		{
+			return false;
+		}
+
+		CTimeZone::Disable();
+		try
+		{
+			$id = $DB->Add(
+				'b_timeman_report_full',
+				self::encodeTexts($fields),
+				['REPORT', 'REPORT_EXTENDED', 'TASKS', 'EVENTS', 'FILES'],
+			);
+		}
+		finally
+		{
+			CTimeZone::Enable();
+		}
+
+		return [$id, $fields];
+	}
+
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
+	private static function prepareReportFields(array $fields, string $shortFormat, ?array $expectedPeriod): array|false
+	{
+		if ($expectedPeriod !== null)
+		{
+			if (
+				MakeTimeStamp($fields['DATE_FROM'], $shortFormat) !== $expectedPeriod['dateFrom']
+				|| MakeTimeStamp($fields['DATE_TO'], $shortFormat) !== $expectedPeriod['dateTo']
+			)
+			{
+				return false;
+			}
+
+			$from = DateTime::createFromTimestamp($expectedPeriod['dateFrom']);
+			$to = DateTime::createFromTimestamp($expectedPeriod['dateTo']);
+			$to->setTime(23, 59, 59);
+			$conflict = FullReportTable::query()
+				->addSelect('ID')
+				->where('USER_ID', (int)$fields['USER_ID'])
+				->where('DATE_FROM', '<=', $to)
+				->where('DATE_TO', '>=', $from)
+				->setLimit(1)
+				->exec()
+				->fetch()
+			;
+			if ($conflict)
+			{
+				return false;
+			}
+		}
+		else
+		{
+			$lastReport = self::GetList(
+				['DATE_FROM' => 'DESC'],
+				['>=DATE_TO' => $fields['DATE_FROM'], 'USER_ID' => $fields['USER_ID'], 'ACTIVE' => 'Y'],
+				['ID', 'DATE_TO'],
+				['nTopCount' => 1],
+			)->Fetch();
+			if ($lastReport)
+			{
+				$nextDay = strtotime('next day', MakeTimeStamp($lastReport['DATE_TO']));
+				$fields['DATE_FROM'] = ConvertTimeStamp($nextDay, 'SHORT');
+			}
+			if (MakeTimeStamp($fields['DATE_FROM']) > MakeTimeStamp($fields['DATE_TO']))
+			{
+				$fields['DATE_TO'] = $fields['DATE_FROM'];
+			}
+		}
+
+		return $fields;
 	}
 
 	public static function SetPeriodSection($arFields)
@@ -538,6 +618,41 @@ class CTimeManReportFull
 	function Delete($ID = false)
 	{
 		//todo
+	}
+
+	private static function encodeTexts(array $fields): array
+	{
+		foreach (CTimeManReportFullDBResult::TEXT_FIELDS as $field)
+		{
+			if (isset($fields[$field]))
+			{
+				$fields[$field] = \Bitrix\Main\Text\Emoji::encode($fields[$field]);
+			}
+		}
+
+		return $fields;
+	}
+}
+
+class CTimeManReportFullDBResult extends CDBResult
+{
+	public const TEXT_FIELDS = ['REPORT', 'REPORT_EXTENDED', 'PLANS'];
+
+	public function Fetch()
+	{
+		$row = parent::Fetch();
+		if (is_array($row))
+		{
+			foreach (self::TEXT_FIELDS as $field)
+			{
+				if (isset($row[$field]))
+				{
+					$row[$field] = \Bitrix\Main\Text\Emoji::decode($row[$field]);
+				}
+			}
+		}
+
+		return $row;
 	}
 }
 

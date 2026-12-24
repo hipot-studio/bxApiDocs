@@ -30,7 +30,7 @@ final class UserRepository
 	{
 		$model = UserTable::getById($userId)->fetch();
 
-		return $model !== null ? $this->extractItemFromModel($model) : null;
+		return $model !== false ? $this->extractItemFromModel($model) : null;
 	}
 
 	/**

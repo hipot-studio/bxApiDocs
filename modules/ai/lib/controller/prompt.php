@@ -2,6 +2,7 @@
 
 namespace Bitrix\AI\Controller;
 
+use Bitrix\AI\BaseRequest;
 use Bitrix\AI\Config;
 use Bitrix\AI\Context;
 use Bitrix\AI\Engine;
@@ -28,10 +29,12 @@ use Bitrix\AI\SharePrompt\Service\CategoryService;
 use Bitrix\AI\SharePrompt\Service\GridPrompt\PartGridPromptService;
 use Bitrix\AI\SharePrompt\Service\OwnerOptionService;
 use Bitrix\AI\SharePrompt\Service\OwnerService;
+use Bitrix\AI\SharePrompt\Service\PromptAuthorship;
 use Bitrix\AI\SharePrompt\Service\PromptService;
 use Bitrix\AI\SharePrompt\Service\ShareService;
 use Bitrix\Main\Application;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\SystemException;
@@ -129,39 +132,31 @@ class Prompt extends Controller
 	): array
 	{
 		$requestDTO = $request->getData($this->request, $this->getCurrentUser());
+		$promptCreateResult = $promptService->createPrompt($requestDTO);
 		$event = new SaveAnalyticEvent(
 			$requestDTO->analyticCategoryData,
 			$requestDTO->shareType
 		);
 
-		$connection = Application::getConnection();
-		$connection->startTransaction();
-		try
+		if (!$promptCreateResult->isSuccess())
 		{
-			$result = $promptService->createPrompt($requestDTO);
-			if ($result->isSuccess())
-			{
-				$requestDTO->promptId = $result->getId();
-				$result = $shareService->create($requestDTO);
-			}
-		}
-		catch (\Throwable $exception)
-		{
-			$connection->rollbackTransaction();
-
-			throw $exception;
-		}
-
-		if (!$result->isSuccess())
-		{
-			$connection->rollbackTransaction();
 			$event->send(Status::ERROR, $requestDTO->userCreatorId);
-			$this->addErrors($result->getErrors());
+			$this->addErrors($promptCreateResult->getErrors());
 
 			return [];
 		}
 
-		$connection->commitTransaction();
+		$requestDTO->promptId = $promptCreateResult->getId();
+
+		$shareCreateResult = $shareService->create($requestDTO);
+		if (!$shareCreateResult->isSuccess())
+		{
+			$event->send(Status::ERROR, $requestDTO->userCreatorId);
+			$this->addErrors($shareCreateResult->getErrors());
+
+			return [];
+		}
+
 		$event->send(Status::SUCCESS, $requestDTO->userCreatorId);
 
 		return [
@@ -194,6 +189,21 @@ class Prompt extends Controller
 
 		try
 		{
+			// The request was checked by the author read before the transaction; a prompt without an author
+			// may have got one since. The locked read makes the check and the first authorship atomic.
+			$authorId = $promptService->lockAuthorId($requestDTO->promptId);
+			if ($authorId === null || !PromptAuthorship::canChange($authorId, $requestDTO->userCreatorId))
+			{
+				$connection->rollbackTransaction();
+				$event->send(Status::ERROR, $requestDTO->userCreatorId);
+				$this->addError(new Error(
+					'promptCode: user is not the author of this prompt',
+					BaseRequest::ERROR_BAD_REQUEST,
+				));
+
+				return;
+			}
+
 			$result = $promptService->savePrompt($requestDTO);
 			if ($result->isSuccess())
 			{

@@ -7,6 +7,7 @@ use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Integration\ImManager;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderResolverService;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\Quota\PersonalQuotaService;
@@ -17,6 +18,7 @@ use Bitrix\Disk\Internal\Service\UploadCleanup\MarkerService;
 use Bitrix\Disk\Uf\FileUserType;
 use Bitrix\Disk\Ui\Text;
 use Bitrix\Disk\UI\Viewer\Renderer\Board;
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\ArgumentOutOfRangeException;
@@ -44,6 +46,8 @@ use Bitrix\UI\FileUploader\PreviewImage;
 use Bitrix\UI\FileUploader\PreviewImageOptions;
 use Bitrix\UI\FileUploader\RemoveResult;
 use Bitrix\UI\FileUploader\RemoveResultCollection;
+use Bitrix\UI\FileUploader\TempFile;
+use Bitrix\UI\FileUploader\Uploader;
 use Bitrix\UI\FileUploader\UploaderController;
 use Bitrix\UI\FileUploader\UploaderError;
 use Bitrix\UI\FileUploader\UploadRequest;
@@ -61,6 +65,8 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 	public const ERROR_DISK_QUOTA_EXCEEDED = 'DISK_QUOTA_EXCEEDED';
 
 	private Disk\UrlManager $urlManager;
+	private array $legacyOptions;
+	private ?int $candidateChatId = null;
 
 	/** @var array<int, Disk\ObjectLock|null> Lock map keyed by disk object ID; populated by preloadLocks(). */
 	private array $lockMap = [];
@@ -99,9 +105,117 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 			}
 		}
 
+		if (
+			static::class === self::class
+			&& $controllerOptions['folderId'] > 0
+			&& is_array($options['chat'] ?? null)
+			&& (int)CurrentUser::get()->getId() > 0
+		)
+		{
+			$this->candidateChatId = $this->normalizeChatId($options['chat']['chatId'] ?? null);
+		}
+
 		$this->urlManager = Driver::getInstance()->getUrlManager();
 
+		$this->legacyOptions = $controllerOptions;
 		parent::__construct($controllerOptions);
+
+		if (!method_exists(UploaderController::class, 'onBeforeTokenValidation'))
+		{
+			$this->prepareCollabRecoveryOptions();
+		}
+	}
+
+	public function onBeforeTokenValidation(string $token, string $guid): void
+	{
+		if (static::class !== self::class)
+		{
+			return;
+		}
+
+		$this->options = $this->legacyOptions;
+		if ($this->candidateChatId === null)
+		{
+			return;
+		}
+
+		$confirmed = false;
+		try
+		{
+			$this->options['chatId'] = $this->candidateChatId;
+			$tempFile = new TempFile();
+			$tempFile->setGuid($guid);
+			$expectedToken = (new Uploader($this))->generateToken($tempFile);
+			$confirmed = hash_equals($expectedToken, $token);
+		}
+		finally
+		{
+			if (!$confirmed)
+			{
+				$this->options = $this->legacyOptions;
+			}
+		}
+	}
+
+	private function prepareCollabRecoveryOptions(): void
+	{
+		if (static::class !== self::class)
+		{
+			return;
+		}
+
+		$this->options = $this->legacyOptions;
+		if (
+			$this->candidateChatId !== null
+			&& $this->isUploadFolderMissing($this->legacyOptions['folderId'])
+		)
+		{
+			$this->options['chatId'] = $this->candidateChatId;
+		}
+	}
+
+	private function normalizeChatId(mixed $chatId): ?int
+	{
+		if (is_int($chatId))
+		{
+			return $chatId > 0 ? $chatId : null;
+		}
+
+		if (!is_string($chatId) || !preg_match('/\A[0-9]+\z/', $chatId))
+		{
+			return null;
+		}
+
+		$chatId = ltrim($chatId, '0');
+		$normalizedChatId = (int)$chatId;
+
+		return (string)$normalizedChatId === $chatId ? $normalizedChatId : null;
+	}
+
+	private function isUploadFolderMissing(int $folderId): bool
+	{
+		return self::withPrimary(
+			static fn(): bool => Disk\Internals\ObjectTable::getByPrimary($folderId, ['select' => ['ID']])->fetch() === false,
+		);
+	}
+
+	private function withPrimaryForCollabRecovery(callable $operation): mixed
+	{
+		return $this->getOption('chatId') === null ? $operation() : self::withPrimary($operation);
+	}
+
+	private static function withPrimary(callable $operation): mixed
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return $operation();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	public function isAvailable(): bool
@@ -121,7 +235,20 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 
 	public function canUpload(UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
-		[$folder, $storage] = $this->getFolderAndStorage($uploadRequest ? $uploadRequest->getName() : '');
+		if (method_exists(UploaderController::class, 'onBeforeTokenValidation'))
+		{
+			$this->prepareCollabRecoveryOptions();
+		}
+
+		return $this->withPrimaryForCollabRecovery(fn() => $this->checkUploadTarget($uploadRequest));
+	}
+
+	private function checkUploadTarget(?UploadRequest $uploadRequest): CanUploadResult|bool
+	{
+		$chatId = $this->getOption('chatId');
+		[$folder, $storage] = $chatId === null
+			? $this->getFolderAndStorage($uploadRequest ? $uploadRequest->getName() : '')
+			: $this->resolveCollabFolderAndStorage($chatId, allowCreate: true);
 
 		if ($folder === null || $storage === null)
 		{
@@ -303,6 +430,11 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 	}
 
 	public function onUploadComplete(UploadResult $uploadResult): void
+	{
+		$this->withPrimaryForCollabRecovery(fn() => $this->saveUploadedFile($uploadResult));
+	}
+
+	private function saveUploadedFile(UploadResult $uploadResult): void
 	{
 		$tempFile = $uploadResult->getTempFile();
 		[$folder, $storage] = $this->getFolderAndStorage($tempFile->getFilename());
@@ -528,6 +660,16 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 	}
 
 	public function remove(array $ids): RemoveResultCollection
+	{
+		if (method_exists(UploaderController::class, 'onBeforeTokenValidation'))
+		{
+			$this->prepareCollabRecoveryOptions();
+		}
+
+		return $this->withPrimaryForCollabRecovery(fn() => $this->removeUploadedFiles($ids));
+	}
+
+	private function removeUploadedFiles(array $ids): RemoveResultCollection
 	{
 		$currentUserId = (int)CurrentUser::get()->getId();
 		$results = new RemoveResultCollection();
@@ -1387,10 +1529,24 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 
 	protected function getFolderAndStorage(string $filename): array
 	{
+		$chatId = $this->getOption('chatId');
+		if ($chatId !== null)
+		{
+			return $this->resolveCollabFolderAndStorage($chatId, allowCreate: false);
+		}
+
 		$folderId = (int)$this->getOption('folderId', 0);
 		$userId = (int)CurrentUser::get()->getId();
 
 		return $this->getFolderResolver()->resolveFolderAndStorage($folderId, $filename, $userId);
+	}
+
+	private function resolveCollabFolderAndStorage(int $chatId, bool $allowCreate): array
+	{
+		$userId = (int)CurrentUser::get()->getId();
+		$folder = (new ImManager())->resolveCollabUploadFolder($chatId, $userId, $allowCreate);
+
+		return [$folder, $folder?->getStorage()];
 	}
 
 	private function getFolderResolver(): FolderResolverService

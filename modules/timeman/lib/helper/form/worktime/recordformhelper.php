@@ -27,6 +27,24 @@ class RecordFormHelper
 	 */
 	public function buildTimeDifferenceHint(User $mainUser, $oppositeUser, $format, $firstDateTime, $secondDateTime = null)
 	{
+		return implode('<br>', $this->buildTimeDifferenceHintLines(
+			$mainUser,
+			$oppositeUser instanceof User ? $oppositeUser : null,
+			$format,
+			$firstDateTime,
+			$secondDateTime,
+		));
+	}
+
+	/** @return list<string> */
+	public function buildTimeDifferenceHintLines(
+		User $mainUser,
+		?User $oppositeUser,
+		mixed $format,
+		mixed $firstDateTime,
+		mixed $secondDateTime = null,
+	): array
+	{
 		// Each interval boundary gets its OWN offset: the start edge from resolveDisplayOffset() and the
 		// end edge from resolveSecondBoundaryOffset(). Previously the interval reused the start-edge offset
 		// for the end edge, so an interval crossing a DST change (e.g. Berlin spring/fall, where
@@ -51,22 +69,20 @@ class RecordFormHelper
 			&& $mainFirstOffset === $mainSecondOffset
 			&& $oppositeFirstOffset === $oppositeSecondOffset)
 		{
-			return $this->formatInterval($firstDateTime, $secondDateTime, $format, $mainFirstOffset, $mainSecondOffset);
+			return [$this->formatInterval($firstDateTime, $secondDateTime, $format, $mainFirstOffset, $mainSecondOffset)];
 		}
 
-		$resultText = $this->renderUserSegment(
+		$lines = [$this->renderUserSegment(
 			$mainUser, $format, $firstDateTime, $secondDateTime, $mainFirstOffset, $mainSecondOffset
-		);
-		if (!($oppositeUser instanceof User))
+		)];
+		if ($oppositeUser !== null)
 		{
-			return $resultText;
+			$lines[] = $this->renderUserSegment(
+				$oppositeUser, $format, $firstDateTime, $secondDateTime, $oppositeFirstOffset, $oppositeSecondOffset
+			);
 		}
 
-		$resultText .= '<br>' . $this->renderUserSegment(
-			$oppositeUser, $format, $firstDateTime, $secondDateTime, $oppositeFirstOffset, $oppositeSecondOffset
-		);
-
-		return $resultText;
+		return $lines;
 	}
 
 	/**

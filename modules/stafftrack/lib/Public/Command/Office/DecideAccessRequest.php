@@ -92,7 +92,7 @@ class DecideAccessRequest
 			$this->useMasterOnly(false);
 		}
 
-		if ($office === null)
+		if ($request === null || $office === null)
 		{
 			return $result->setData(['decided' => false]);
 		}

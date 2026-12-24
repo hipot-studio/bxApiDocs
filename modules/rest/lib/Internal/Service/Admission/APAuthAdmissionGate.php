@@ -22,15 +22,25 @@ final class APAuthAdmissionGate extends BaseAdmissionGate
 	{
 		$restServer = \CRestServer::instance();
 
-		yield new InactiveRulesStrategy();
-		yield new AlwaysAvailableMethodStrategy($restServer?->getMethod());
+		yield AdmissionCheck::InactiveRules => new InactiveRulesStrategy();
+		yield AdmissionCheck::AlwaysAvailableMethod => new AlwaysAvailableMethodStrategy($restServer?->getMethod());
 
 		$container = ServiceContainer::getInstance();
 		$tariffAccessService = $container->getVibePlusTariffAccessService();
 		$passwordService = $container->getAPAuthPasswordService();
 
-		yield new TariffStrategy($this->passwordId, $tariffAccessService, $passwordService, $restServer);
-		yield new MarketSubscriptionStrategy($this->passwordId, $tariffAccessService, $passwordService, $restServer);
+		yield AdmissionCheck::Tariff => new TariffStrategy(
+			$this->passwordId,
+			$tariffAccessService,
+			$passwordService,
+			$restServer,
+		);
+		yield AdmissionCheck::MarketSubscription => new MarketSubscriptionStrategy(
+			$this->passwordId,
+			$tariffAccessService,
+			$passwordService,
+			$restServer,
+		);
 	}
 
 	protected function getGrantingStrategies(): iterable

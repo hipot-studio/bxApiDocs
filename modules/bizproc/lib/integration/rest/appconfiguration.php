@@ -2,11 +2,14 @@
 
 namespace Bitrix\Bizproc\Integration\Rest;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Script;
 use Bitrix\Bizproc\Script\Entity\ScriptTable;
 use Bitrix\Crm\Automation\Trigger\Entity\TriggerTable;
 use Bitrix\Crm\Integration\Rest\Configuration\Helper;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Loader;
@@ -581,7 +584,11 @@ class AppConfiguration
 						'AUTO_EXECUTE' => \CBPDocumentEventType::None,
 						'NAME' => $name,
 					],
-					$errorsTmp
+					$errorsTmp,
+					TemplateChangeAttribution::forUser(
+						(int)CurrentUser::get()->getId(),
+						TemplateChangeRequestSource::Import,
+					),
 				);
 			}
 		}

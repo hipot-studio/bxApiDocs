@@ -47,6 +47,7 @@ final class MigrationNoticeProvider
 		'buttons' => [],
 		'dismissHint' => '',
 		'reactionToken' => '',
+		'analytics' => null,
 	];
 
 	public function __construct(private ?LoggerInterface $logger = null)

@@ -22,6 +22,7 @@ use Bitrix\AI\Repository\PromptRepository;
 use Bitrix\AI\Repository\RoleRepository;
 use Bitrix\AI\Services\AvailableRuleService;
 use Bitrix\AI\ShareRole\Model\OwnerTable;
+use Bitrix\AI\ShareRole\Model\ShareTable;
 use Bitrix\AI\ShareRole\Repository\UserAccessRepository;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
@@ -43,6 +44,7 @@ class RoleManager
 	private const LIBRARY_SYSTEM_ROLE_CODE = 'library_system_role';
 	private const RECENT_ROLE_LIMIT = 10;
 	private const FLAG_IS_NOT_SYSTEM = 'N';
+	private const FLAG_IS_SYSTEM = 'Y';
 	private const FLAG_IS_ACTIVE = 1;
 	private const ROLES_AVATARS_CACHE_KEY = 'roleCodesWithAvatars';
 	private int $userId;
@@ -188,6 +190,7 @@ class RoleManager
 			->setFilter([
 				'=CODE' => $roleCode,
 			])
+			->where($this->getAvailableRoleCondition())
 		;
 		$query = $this->addTranslateReferenceFields($query);
 		$role = $query->fetchObject();
@@ -495,6 +498,7 @@ class RoleManager
 				'!=CODE' => [self::UNIVERSAL_ROLE_CODE, 'copilot_assistant_chat'],
 				'RECENT_ROLE.USER_ID' => $this->userId
 			])
+			->where($this->getAvailableRoleCondition())
 			->setOrder(['RECENT_ROLE.DATE_TOUCH' => 'DESC']);
 
 		$query = $this->addTranslateReferenceFields($query);
@@ -503,14 +507,27 @@ class RoleManager
 	}
 
 	/**
-	 * Add role to favorite role table.
+	 * Add role to favorite role table if the role is available to the user.
 	 *
 	 * @param Prompt\Role $role
 	 *
-	 * @return void
+	 * @return bool True if the role is in favorites, false if the role is not available to the user.
 	 */
-	public function addFavoriteRole(Prompt\Role $role): void
+	public function addFavoriteRole(Prompt\Role $role): bool
 	{
+		$availableRole = RoleTable::query()
+			->setSelect(['ID'])
+			->where('CODE', $role->getCode())
+			->where($this->getAvailableRoleCondition())
+			->setLimit(1)
+			->fetch()
+		;
+
+		if (!$availableRole)
+		{
+			return false;
+		}
+
 		$exists = RoleFavoriteTable::query()
 			->setSelect(['ID'])
 			->setFilter([
@@ -522,13 +539,13 @@ class RoleManager
 
 		if ($exists !== null)
 		{
-			return;
+			return true;
 		}
 
-		RoleFavoriteTable::add([
+		return RoleFavoriteTable::add([
 			'ROLE_CODE' => $role->getCode(),
 			'USER_ID' => $this->userId,
-		]);
+		])->isSuccess();
 	}
 
 	/**
@@ -580,6 +597,7 @@ class RoleManager
 			->setFilter([
 				'ROLE_FAVORITE.USER_ID' => $this->userId
 			])
+			->where($this->getAvailableRoleCondition())
 			->setOrder(['ROLE_FAVORITE.DATE_CREATE' => 'DESC']);
 
 		$query = $this->addTranslateReferenceFields($query);
@@ -782,6 +800,23 @@ class RoleManager
 					->where('ROLE_OWNERS.IS_DELETED', 0)
 					->whereNull('ROLE_OWNERS.ID')
 			)
+		;
+	}
+
+	/**
+	 * System roles and roles shared with the user, the same access as the role check of the generation payload.
+	 */
+	private function getAvailableRoleCondition(): ConditionTree
+	{
+		$sharedRoleIds = ShareTable::query()
+			->setSelect(['ROLE_ID'])
+			->where($this->getUserAccessRepository()->getAccessConditionsForUser($this->userId, ''))
+		;
+
+		return Query::filter()
+			->logic('or')
+			->where('IS_SYSTEM', self::FLAG_IS_SYSTEM)
+			->whereIn('ID', $sharedRoleIds)
 		;
 	}
 

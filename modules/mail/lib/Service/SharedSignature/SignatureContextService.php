@@ -8,11 +8,13 @@ use Bitrix\Mail\Dto\MobileSignatureContextDto;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Internals\SharedSignatureAssignmentTable;
 use Bitrix\Mail\Internals\SharedSignatureTable;
+use Bitrix\Mail\Internal\Exception\LockNotAcquiredException;
+use Bitrix\Mail\Internal\Service\Lock\MasterNamedLock;
 use Bitrix\Mail\Internal\Service\Signature\Template\SignatureTemplateContext;
 use Bitrix\Mail\Service\Signature\SignatureTemplateResolver;
-use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Error;
+use Bitrix\Main\Mail\Converter;
 use Bitrix\Main\Mail\Sender\UserSenderDataProvider;
 use Bitrix\Main\Result;
 
@@ -41,6 +43,8 @@ final class SignatureContextService
 
 	private \Closure $senderProvider;
 
+	private MasterNamedLock $lock;
+
 	public function __construct(
 		?SignatureResolver $resolver = null,
 		?SignatureMigrator $migrator = null,
@@ -48,8 +52,10 @@ final class SignatureContextService
 		?callable $senderProvider = null,
 		?SharedSignatureService $signatureService = null,
 		?SignatureTemplateResolver $templateResolver = null,
+		?MasterNamedLock $lock = null,
 	)
 	{
+		$this->lock = $lock ?? new MasterNamedLock();
 		$this->choiceStorage = $choiceStorage ?? new SignatureChoiceStorage();
 		$this->resolver = $resolver ?? new SignatureResolver(choiceStorage: $this->choiceStorage);
 		$this->migrator = $migrator ?? new SignatureMigrator(choiceStorage: $this->choiceStorage);
@@ -66,6 +72,209 @@ final class SignatureContextService
 	public function getContext(int $userId): MobileSignatureContextDto
 	{
 		return MobileSignatureContextDto::fromResolvedContext($this->resolveContext($userId, true));
+	}
+
+	/**
+	 * Completes context preparation before the caller releases the session.
+	 *
+	 * @param array|null $senders Already loaded core senders, when preparing its event response.
+	 * @return array{userId: int, context: MobileSignatureContextDto, resolvedContext: array}
+	 */
+	public function prepareRead(int $userId, ?array $senders = null): array
+	{
+		$context = $this->resolveContext($userId, true, $senders);
+
+		return [
+			'userId' => $userId,
+			'context' => MobileSignatureContextDto::fromResolvedContext($context),
+			'resolvedContext' => $context,
+		];
+	}
+
+	/** Prepares detached HTML or an eager fallback from the same resolution. */
+	public function prepareReadSnapshot(int $userId, ?array $senders = null): array
+	{
+		if ($userId <= 0)
+		{
+			throw new \InvalidArgumentException('Invalid signature snapshot owner.');
+		}
+		$context = $this->resolveContext($userId, true, $senders);
+		class_exists(MobileSignatureContextDto::class);
+		class_exists(Converter::class);
+		try
+		{
+			$copy = self::copySnapshotArray($context, true);
+			$signatures = [];
+			foreach ($copy['signatures'] ?? [] as $signature)
+			{
+				if (!is_array($signature))
+				{
+					throw new \InvalidArgumentException('Invalid signature snapshot signature.');
+				}
+				$item = [
+					'id' => $signature['id'] ?? null,
+					'signature' => $signature['signature'] ?? null,
+					'scope' => $signature['scope'] ?? null,
+					'senderKey' => $signature['senderKey'] ?? null,
+					'senderKeys' => $signature['senderKeys']
+						?? (($signature['senderKey'] ?? null) === null ? [] : [$signature['senderKey']]),
+				];
+				if (is_array($item['senderKeys']))
+				{
+					$item['senderKeys'] = array_values($item['senderKeys']);
+				}
+				if (array_key_exists('senderTexts', $signature))
+				{
+					$item['senderTexts'] = $signature['senderTexts'];
+				}
+				$signatures[] = $item;
+			}
+			$copy['signatures'] = $signatures;
+			$copy['senders'] = array_values($copy['senders'] ?? []);
+			self::assertSnapshotContext($copy);
+		}
+		catch (\InvalidArgumentException)
+		{
+			return ['mode' => 'ready', 'prepared' => [
+				'userId' => $userId,
+				'context' => MobileSignatureContextDto::fromResolvedContext($context),
+				'resolvedContext' => $context,
+			]];
+		}
+
+		return ['mode' => 'snapshot', 'snapshot' => [
+			'version' => 1,
+			'ownerId' => $userId,
+			'resolvedContext' => $copy,
+		]];
+	}
+
+	public static function materializeReadSnapshot(int $userId, array $snapshot): MobileSignatureContextDto
+	{
+		if ($userId <= 0 || ($snapshot['ownerId'] ?? null) !== $userId || ($snapshot['version'] ?? null) !== 1)
+		{
+			throw new \InvalidArgumentException('Invalid signature snapshot owner or version.');
+		}
+		self::copySnapshotArray($snapshot);
+		if (!is_array($snapshot['resolvedContext'] ?? null))
+		{
+			throw new \InvalidArgumentException('Invalid signature snapshot context.');
+		}
+		self::assertSnapshotContext($snapshot['resolvedContext']);
+
+		return MobileSignatureContextDto::fromResolvedContext($snapshot['resolvedContext']);
+	}
+
+	private static function copySnapshotArray(array $values, bool $detachReferences = false, int $depth = 0): array
+	{
+		if ($depth > 64)
+		{
+			throw new \InvalidArgumentException('Invalid signature snapshot depth.');
+		}
+		$copy = [];
+		foreach ($values as $key => $value)
+		{
+			if (!$detachReferences && \ReflectionReference::fromArrayElement($values, $key) !== null)
+			{
+				throw new \InvalidArgumentException('References are not allowed in a signature snapshot.');
+			}
+			if (is_array($value))
+			{
+				$copy[$key] = self::copySnapshotArray($value, $detachReferences, $depth + 1);
+			}
+			elseif (is_scalar($value) || $value === null)
+			{
+				$copy[$key] = $value;
+			}
+			else
+			{
+				throw new \InvalidArgumentException('Invalid signature snapshot value.');
+			}
+		}
+
+		return $copy;
+	}
+
+	private static function assertSnapshotContext(array $context): void
+	{
+		if (!is_array($context['signatures'] ?? null) || !is_array($context['senders'] ?? null))
+		{
+			throw new \InvalidArgumentException('Invalid signature snapshot context.');
+		}
+		foreach ($context['signatures'] as $signature)
+		{
+			if (
+				!is_array($signature)
+				|| !is_int($signature['id'] ?? null)
+				|| !is_string($signature['signature'] ?? null)
+				|| !is_string($signature['scope'] ?? null)
+				|| !array_key_exists('senderKey', $signature)
+				|| ($signature['senderKey'] !== null && !is_string($signature['senderKey']))
+				|| !is_array($signature['senderKeys'] ?? null)
+			)
+			{
+				throw new \InvalidArgumentException('Invalid signature snapshot signature.');
+			}
+			foreach ($signature['senderKeys'] as $key)
+			{
+				if (!is_string($key))
+				{
+					throw new \InvalidArgumentException('Invalid signature snapshot sender key.');
+				}
+			}
+			if (array_key_exists('senderTexts', $signature))
+			{
+				if (!is_array($signature['senderTexts']))
+				{
+					throw new \InvalidArgumentException('Invalid signature snapshot sender texts.');
+				}
+				foreach ($signature['senderTexts'] as $text)
+				{
+					if (!is_string($text))
+					{
+						throw new \InvalidArgumentException('Invalid signature snapshot sender text.');
+					}
+				}
+			}
+		}
+		foreach ($context['senders'] as $sender)
+		{
+			if (
+				!is_array($sender)
+				|| !is_string($sender['key'] ?? null)
+				|| !is_string($sender['email'] ?? null)
+				|| !is_string($sender['name'] ?? null)
+				|| !is_array($sender['availableSignatureIds'] ?? null)
+				|| !array_key_exists('selectedSignatureId', $sender)
+				|| ($sender['selectedSignatureId'] !== null && !is_int($sender['selectedSignatureId']))
+			)
+			{
+				throw new \InvalidArgumentException('Invalid signature snapshot sender.');
+			}
+			foreach ($sender['availableSignatureIds'] as $id)
+			{
+				if (!is_int($id))
+				{
+					throw new \InvalidArgumentException('Invalid signature snapshot signature id.');
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns the ready request-local context without repeating preparation.
+	 *
+	 * @param array{userId: int, context: MobileSignatureContextDto} $prepared
+	 */
+	public function getPreparedContext(int $userId, array $prepared): MobileSignatureContextDto
+	{
+		$context = $prepared['context'] ?? null;
+		if (($prepared['userId'] ?? null) !== $userId || !$context instanceof MobileSignatureContextDto)
+		{
+			throw new \InvalidArgumentException('Invalid prepared signature context.');
+		}
+
+		return $context;
 	}
 
 	/**
@@ -254,7 +463,7 @@ final class SignatureContextService
 	/**
 	 * @return array{signatures: array, senders: array}
 	 */
-	private function resolveContext(int $userId, bool $resolveTemplates = false): array
+	private function resolveContext(int $userId, bool $resolveTemplates = false, ?array $senders = null): array
 	{
 		if ($userId <= 0)
 		{
@@ -263,7 +472,7 @@ final class SignatureContextService
 
 		$this->migrator->migrateUser($userId);
 
-		$senders = $this->normalizeSenders(($this->senderProvider)($userId));
+		$senders = $this->normalizeSenders($senders ?? ($this->senderProvider)($userId));
 		$context = $this->resolver->resolveForSenders(
 			$userId,
 			$senders,
@@ -341,66 +550,52 @@ final class SignatureContextService
 	 */
 	private function addOwnerUnderLock(int $userId, string $signature, array $assignments, Result $result): ?int
 	{
-		$application = Application::getInstance();
-		$pool = $application->getConnectionPool();
-		$pool->useMasterOnly(true);
-		$connection = $application->getConnection();
-		$lockName = 'mail.owner_signature_limit.' . $userId;
-		$isLocked = false;
-
 		try
 		{
-			$isLocked = $connection->lock($lockName, 5);
-			if (!$isLocked)
-			{
-				$result->addError(new Error('', self::ERROR_OPERATION_FAILED));
-
-				return null;
-			}
-
-			$this->migrator->migrateUser($userId);
-			$limit = (int)Option::get('mail', 'user_signatures_limit', self::DEFAULT_OWNER_SIGNATURE_LIMIT);
-			if (
-				$limit > 0
-				&& $this->signatureService->getTotalCountByOwner(
-					$userId,
-					SharedSignatureTable::SCOPE_OWNER,
-				) >= $limit
-			)
-			{
-				$result->addError(new Error('', self::ERROR_LIMIT_REACHED));
-
-				return null;
-			}
-
-			$addResult = $this->signatureService->add([
-				'signature' => $signature,
-				'scope' => SharedSignatureTable::SCOPE_OWNER,
-				'ownerId' => $userId,
-			], $assignments);
-			if (!$addResult->isSuccess())
-			{
-				$result->addError(new Error('', self::ERROR_OPERATION_FAILED));
-
-				return null;
-			}
-
-			return (int)($addResult->getData()['id'] ?? 0);
+			return $this->lock->run(
+				'mail.owner_signature_limit.' . $userId,
+				5,
+				fn (): ?int => $this->addOwnerLocked($userId, $signature, $assignments, $result),
+			);
 		}
-		finally
+		catch (LockNotAcquiredException)
 		{
-			try
-			{
-				if ($isLocked)
-				{
-					$connection->unlock($lockName);
-				}
-			}
-			finally
-			{
-				$pool->useMasterOnly(false);
-			}
+			$result->addError(new Error('', self::ERROR_OPERATION_FAILED));
+
+			return null;
 		}
+	}
+
+	private function addOwnerLocked(int $userId, string $signature, array $assignments, Result $result): ?int
+	{
+		$this->migrator->migrateUser($userId);
+		$limit = (int)Option::get('mail', 'user_signatures_limit', self::DEFAULT_OWNER_SIGNATURE_LIMIT);
+		if (
+			$limit > 0
+			&& $this->signatureService->getTotalCountByOwner(
+				$userId,
+				SharedSignatureTable::SCOPE_OWNER,
+			) >= $limit
+		)
+		{
+			$result->addError(new Error('', self::ERROR_LIMIT_REACHED));
+
+			return null;
+		}
+
+		$addResult = $this->signatureService->add([
+			'signature' => $signature,
+			'scope' => SharedSignatureTable::SCOPE_OWNER,
+			'ownerId' => $userId,
+		], $assignments);
+		if (!$addResult->isSuccess())
+		{
+			$result->addError(new Error('', self::ERROR_OPERATION_FAILED));
+
+			return null;
+		}
+
+		return (int)($addResult->getData()['id'] ?? 0);
 	}
 
 	/**

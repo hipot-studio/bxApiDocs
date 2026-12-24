@@ -4,12 +4,16 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
+use Bitrix\BIConnector\Superset\Dashboard\ReportSliceLink;
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartPeriodConfirmation;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Filter\AppliedFilters;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Operation\OperationImpact;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\ChatChartData;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\DashboardDataTransformer;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Postprocess\TransformerConfig;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\UrlParameter\UrlParameters;
@@ -122,6 +126,13 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 
 	protected function executeStructured(int $userId, ?RequestSubjectDto $subject, array $args): array
 	{
+		$data = $this->readChartData($userId, $subject, $args);
+
+		return self::isPrivateChatRead($subject) ? ChatChartData::omitUnstableRows($data) : $data;
+	}
+
+	private function readChartData(int $userId, ?RequestSubjectDto $subject, array $args): array
+	{
 		// A digest run keeps the previous path: its time budget and failure journal live there only.
 		if (
 			!(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_OPERATIONS, $userId)
@@ -159,7 +170,7 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 				is_string($args['sortBy'] ?? null) ? $args['sortBy'] : null,
 				is_string($args['sortOrder'] ?? null) ? $args['sortOrder'] : 'desc',
 			),
-			new Actor($userId, Channel::Mcp),
+			new Actor($userId, Channel::Mcp, self::isPrivateChatRead($subject)),
 		);
 		if (!$result->isSuccess())
 		{
@@ -263,13 +274,11 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 				throw self::toMcpException($validateResult);
 			}
 		}
-		$resolveResult = $filters->resolve($dashboard, $dashboardDto, $callerFilters);
-		if (!$resolveResult->isSuccess())
+		$periodValidation = $filters->validateCallerPeriod($callerFilters);
+		if (!$periodValidation->isSuccess())
 		{
-			throw self::toMcpException($resolveResult);
+			throw self::toMcpException($periodValidation);
 		}
-		$appliedFilters = $resolveResult->getData()['filters'];
-		$supersetFilters = $filters->convertToSupersetExtraFormData($appliedFilters);
 
 		$urlParamsResult = (new UrlParameters($userId))->resolve($dashboardId, $urlParamOverrides);
 		if (!$urlParamsResult->isSuccess())
@@ -295,8 +304,58 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 			throw $exhausted;
 		}
 
+		$employee = self::requireSupersetUser($userId);
+		if ($employee->id !== $userId || !$employee->active)
+		{
+			throw new McpException('Access denied.');
+		}
+
+		$supersetUser = Feature::isTablePermissionsEnabled() ? $employee : null;
+		$periodConfirmations = (new ChartPeriodConfirmation(IntegratorFactory::getInstance()))
+			->collect($requestedChartIds, $supersetUser, $budget, arbitrateServiceFailure: $runId === null)
+		;
+
+		$exhausted = $pinnedArguments->findExhaustedBudget(
+			$runId,
+			$userId,
+			$budget,
+			['stage' => 'get_chart_data.chart_metadata', 'dashboard_id' => $dashboardId, 'user_id' => $userId],
+		);
+		if ($exhausted !== null)
+		{
+			throw $exhausted;
+		}
+
+		$existenceResult = ChartPeriodConfirmation::checkExistence($periodConfirmations);
+		if (!$existenceResult->isSuccess())
+		{
+			throw self::toMcpException($existenceResult);
+		}
+
+		$resolveResult = $filters->resolve(
+			$dashboard, $dashboardDto, $callerFilters, forChartData: true,
+			chartIds: ChartPeriodConfirmation::chartIdsForDashboard($periodConfirmations, $externalId),
+		);
+		if (!$resolveResult->isSuccess())
+		{
+			throw self::toMcpException($resolveResult);
+		}
+		$appliedFilters = $resolveResult->getData()['filters'];
+		$supersetFilters = $filters->convertToSupersetExtraFormData($appliedFilters);
+
+		$exhausted = $pinnedArguments->findExhaustedBudget(
+			$runId,
+			$userId,
+			$budget,
+			['stage' => 'get_chart_data.overview', 'dashboard_id' => $dashboardId, 'user_id' => $userId],
+		);
+		if ($exhausted !== null)
+		{
+			throw $exhausted;
+		}
+
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
-			self::findActAsUser($userId),
+			$supersetUser,
 			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$supersetFilters,
@@ -422,6 +481,13 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 
 		$transformer = new DashboardDataTransformer($config);
 		$result = $transformer->transform($filteredData);
+		$result['meta']['period'] = array_merge(
+			$result['meta']['period'] ?? [],
+			$resolveResult->getData()['period'],
+		);
+		$result['meta']['period_confirmed'] = ChartPeriodConfirmation::areConfirmed(
+			$periodConfirmations, array_column($matchedCharts, 'id'),
+		);
 
 		if (!empty($missing))
 		{
@@ -430,6 +496,18 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 		if (!empty($noAccess))
 		{
 			$result['no_access_chart_ids'] = $noAccess;
+		}
+
+		if (self::isPrivateChatRead($subject))
+		{
+			$result['dashboard'] += ReportSliceLink::fields(
+				$dashboardId,
+				$appliedFilters,
+				$urlParams,
+				$matchedCharts,
+				$rawData,
+				$dashboardDto->nativeFilterConfig,
+			);
 		}
 
 		$pinnedArguments->completeRunCall($runId, $userId, true);

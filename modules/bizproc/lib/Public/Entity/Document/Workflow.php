@@ -12,6 +12,7 @@ use Bitrix\Bizproc\Internal\Integration\Tasks\DocumentFieldTypes\ProjectType;
 use Bitrix\Bizproc\Public\Event\Document\OnGetDocumentFieldTypesEvent\OnGetDocumentFieldTypesEvent;
 use Bitrix\Bizproc\Starter;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Loader;
 use Bitrix\Main\NotImplementedException;
 use Bitrix\Main\Localization\Loc;
 
@@ -20,12 +21,16 @@ class Workflow implements \IBPWorkflowDocument
 	private const DOCUMENT_TYPE = 'WORKFLOW';
 	private const MODULE_ID = 'bizproc';
 
-	// Authoring operations on the WORKFLOW pseudo type are admin-only; view/start stay open.
+	// Authoring operations on the WORKFLOW pseudo type are admin-only; view/start stay open to intranet employees,
+	// an extranet user gets no operation at all.
 	private const AUTHORING_OPERATIONS = [
 		\CBPCanUserOperateOperation::CreateWorkflow,
 		\CBPCanUserOperateOperation::CreateAutomation,
 		\CBPCanUserOperateOperation::WriteDocument,
 	];
+
+	/** @var array<int, bool> */
+	private static array $intranetUsers = [];
 
 	public static function getEntityName(): string
 	{
@@ -160,12 +165,50 @@ class Workflow implements \IBPWorkflowDocument
 
 	private static function canUserOperate($operation, $userId): bool
 	{
-		if (!in_array((int)$operation, self::AUTHORING_OPERATIONS, true))
+		if ((new \CBPWorkflowTemplateUser((int)$userId))->isAdmin())
 		{
 			return true;
 		}
 
-		return (new \CBPWorkflowTemplateUser((int)$userId))->isAdmin();
+		if (!self::isIntranetUser((int)$userId))
+		{
+			return false;
+		}
+
+		return !in_array((int)$operation, self::AUTHORING_OPERATIONS, true);
+	}
+
+	private static function isIntranetUser(int $userId): bool
+	{
+		if (!Loader::includeModule('intranet'))
+		{
+			return true;
+		}
+
+		if ($userId <= 0)
+		{
+			return false;
+		}
+
+		return self::$intranetUsers[$userId] ??= self::checkIntranetUser($userId);
+	}
+
+	private static function checkIntranetUser(int $userId): bool
+	{
+		if (Loader::includeModule('humanresources'))
+		{
+			return \Bitrix\Intranet\Util::isIntranetUser($userId);
+		}
+
+		// Legacy org structure: Intranet\Util requires humanresources, an employee is a user with a department.
+		$user = \CUser::GetList(
+			'id',
+			'asc',
+			['ID_EQUAL_EXACT' => $userId],
+			['FIELDS' => ['ID'], 'SELECT' => ['UF_DEPARTMENT']],
+		)->fetch();
+
+		return !empty(array_filter((array)($user['UF_DEPARTMENT'] ?? [])));
 	}
 
 	public static function getDocumentAdminPage($documentId): string

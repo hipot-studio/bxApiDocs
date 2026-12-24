@@ -6,11 +6,11 @@ namespace Bitrix\BIConnector\Superset\Grid;
 
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\Table\TableVisibilityService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Configuration\Feature;
-use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\ExternalSource\SupersetServiceIntegration;
 
 /**
@@ -152,7 +152,7 @@ final class TableGroupRepository
 	public function fillTableCounts(array $groupRows): array
 	{
 		$groupIds = array_map(static fn(array $groupRow): int => (int)$groupRow['ID'], $groupRows);
-		$existingCodes = $this->getExistingTableCodes(
+		$existingCodes = TableCatalogService::getExistingTableCodes(
 			TableGroupMembershipService::getTableCodesByGroupIds($groupIds),
 		);
 
@@ -174,7 +174,8 @@ final class TableGroupRepository
 	 * subtitle of the group counts by the very same two lists - otherwise it promises tables the
 	 * opened group does not show.
 	 *
-	 * @param array<string, true> $existingCodes Result of getExistingTableCodes() for the drawn groups.
+	 * @param array<string, true> $existingCodes Result of TableCatalogService::getExistingTableCodes() for the
+	 *     drawn groups.
 	 */
 	private function countVisibleTables(int $groupId, array $existingCodes): int
 	{
@@ -188,64 +189,6 @@ final class TableGroupRepository
 		}
 
 		return $visibleCount;
-	}
-
-	/**
-	 * Which of these codes exist behind the bindings, as the grid of the section knows them.
-	 *
-	 * Both lists are read once for all the drawn group rows and not once per row: the catalog is
-	 * memoized for the hit by SupersetServiceIntegration, and the datasets are one query of a single
-	 * column. The datasets are read directly and not through the catalog because the grid reads them
-	 * that way: a dataset the catalog refused to publish still keeps its row. Only the codes of the
-	 * drawn groups the catalog does not publish are looked up among the datasets, row by row.
-	 *
-	 * @param string[] $tableCodes Composition of the drawn groups.
-	 *
-	 * @return array<string, true>
-	 */
-	private function getExistingTableCodes(array $tableCodes): array
-	{
-		if ($tableCodes === [])
-		{
-			return [];
-		}
-
-		$catalogCodes = [];
-		foreach (SupersetServiceIntegration::getTableList() as $tableCode)
-		{
-			$catalogCodes[(string)$tableCode] = true;
-		}
-
-		$existingCodes = [];
-		$datasetCodes = [];
-		foreach ($tableCodes as $tableCode)
-		{
-			if (isset($catalogCodes[$tableCode]))
-			{
-				$existingCodes[$tableCode] = true;
-			}
-			else
-			{
-				$datasetCodes[] = $tableCode;
-			}
-		}
-
-		if ($datasetCodes === [])
-		{
-			return $existingCodes;
-		}
-
-		$datasetResult = ExternalDatasetTable::query()
-			->setSelect(['NAME'])
-			->whereIn('NAME', $datasetCodes)
-			->exec()
-		;
-		while ($datasetRow = $datasetResult->fetch())
-		{
-			$existingCodes[(string)$datasetRow['NAME']] = true;
-		}
-
-		return $existingCodes;
 	}
 
 	/**

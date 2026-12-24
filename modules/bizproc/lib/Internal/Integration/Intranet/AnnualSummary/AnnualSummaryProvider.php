@@ -7,6 +7,7 @@ namespace Bitrix\Bizproc\Internal\Integration\Intranet\AnnualSummary;
 use Bitrix\Bizproc\Internal\Integration\Intranet\AnnualSummary\Counter\MetricCounterInterface;
 use Bitrix\Bizproc\Internal\Integration\Intranet\AnnualSummary\Counter\StartedWorkflowsCounter;
 use Bitrix\Intranet\Public\Provider\AnnualSummary\SummaryProviderInterface;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Entity\EntityCollection;
 use Bitrix\Main\Loader;
@@ -35,10 +36,9 @@ final class AnnualSummaryProvider implements SummaryProviderInterface
 	 * Employees per batch. The grouped query enters by ix_bp_ws_started_by, so a season reads the rows
 	 * of the table once whatever the batch is; what the batch does change is the number of agent steps,
 	 * and every step is paid for by intranet. Kept well below the share of the employees of a portal -
-	 * about a quarter - at which the optimizer gives up the index and scans the whole table on each
-	 * step, and equal to the write batch of the receiver, so that a step still writes in one query.
+	 * about a quarter - at which the optimizer gives up the index and scans the whole table on each step.
 	 */
-	private const USER_ID_LIMIT = 500;
+	private const DEFAULT_USER_ID_LIMIT = 200;
 
 	private const LOGGER_ID = 'bizproc.annual_summary';
 
@@ -72,7 +72,13 @@ final class AnnualSummaryProvider implements SummaryProviderInterface
 
 	public function getUserIdLimit(): int
 	{
-		return self::USER_ID_LIMIT;
+		$limit = filter_var(
+			Option::get('bizproc', 'annual_summary_batch_size', siteId: ''),
+			FILTER_VALIDATE_INT,
+			['options' => ['min_range' => 1]],
+		);
+
+		return $limit === false ? self::DEFAULT_USER_ID_LIMIT : $limit;
 	}
 
 	/**

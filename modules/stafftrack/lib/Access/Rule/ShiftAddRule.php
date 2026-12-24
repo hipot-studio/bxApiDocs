@@ -13,7 +13,7 @@ class ShiftAddRule extends AbstractRule
 	 * @param $params
 	 * @return bool
 	 */
-	public function execute(AccessibleItem $item = null, $params = null): bool
+	public function execute(AccessibleItem $item = null, mixed $params = null): bool
 	{
 		if (!$item instanceof ShiftModel)
 		{

@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Access\Service;
 
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
+use Bitrix\BIConnector\ExternalSource\SupersetServiceIntegration;
 use Bitrix\BIConnector\Manager;
 use Bitrix\BIConnector\Service;
 
@@ -16,8 +17,6 @@ use Bitrix\BIConnector\Service;
  */
 final class TableCatalogService
 {
-	private const SERVICE_ID = 'superset';
-
 	private const CACHE_TTL = 3600;
 
 	/** @var array<string, string>|null */
@@ -25,9 +24,6 @@ final class TableCatalogService
 
 	/** @var array<string, true>|null */
 	private static ?array $userTableCodes = null;
-
-	private static ?Service $service = null;
-	private static bool $isServiceCreated = false;
 
 	/**
 	 * Returns the name of every table of the catalog.
@@ -69,6 +65,68 @@ final class TableCatalogService
 	}
 
 	/**
+	 * Which of these codes exist behind the bindings, as the grid of the table groups knows them.
+	 *
+	 * A binding outlives the table it names: some are written for a code the catalog of this portal never
+	 * publishes, and some stay behind a dataset that has been deleted. Whoever counts the tables of a group
+	 * counts these codes, so the count matches the tables the opened group shows.
+	 *
+	 * Callers pass the codes of all their groups at once and not of one group at a time: the catalog is
+	 * memoized for the hit by SupersetServiceIntegration, and the datasets are one query of a single
+	 * column. The datasets are read directly and not through the catalog because the grid reads them
+	 * that way: a dataset the catalog refused to publish still keeps its row. Only the codes the catalog
+	 * does not publish are looked up among the datasets, row by row.
+	 *
+	 * @param string[] $tableCodes Composition of the groups.
+	 *
+	 * @return array<string, true>
+	 */
+	public static function getExistingTableCodes(array $tableCodes): array
+	{
+		if ($tableCodes === [])
+		{
+			return [];
+		}
+
+		$catalogCodes = [];
+		foreach (SupersetServiceIntegration::getTableList() as $tableCode)
+		{
+			$catalogCodes[(string)$tableCode] = true;
+		}
+
+		$existingCodes = [];
+		$datasetCodes = [];
+		foreach ($tableCodes as $tableCode)
+		{
+			if (isset($catalogCodes[$tableCode]))
+			{
+				$existingCodes[$tableCode] = true;
+			}
+			else
+			{
+				$datasetCodes[] = $tableCode;
+			}
+		}
+
+		if ($datasetCodes === [])
+		{
+			return $existingCodes;
+		}
+
+		$datasetResult = ExternalDatasetTable::query()
+			->setSelect(['NAME'])
+			->whereIn('NAME', $datasetCodes)
+			->exec()
+		;
+		while ($datasetRow = $datasetResult->fetch())
+		{
+			$existingCodes[(string)$datasetRow['NAME']] = true;
+		}
+
+		return $existingCodes;
+	}
+
+	/**
 	 * The service the catalog is read from. Its connectors are built by one round of the events of the data
 	 * sources, so whoever reads the descriptions of the tables of the catalog in the same request takes this
 	 * service and not a new one: the round is not made twice.
@@ -77,13 +135,7 @@ final class TableCatalogService
 	 */
 	public static function getService(): ?Service
 	{
-		if (!self::$isServiceCreated)
-		{
-			self::$service = Manager::getInstance()->createService(self::SERVICE_ID);
-			self::$isServiceCreated = true;
-		}
-
-		return self::$service;
+		return Manager::getInstance()->getSupersetService();
 	}
 
 	/**
@@ -93,8 +145,7 @@ final class TableCatalogService
 	{
 		self::$tableTitles = null;
 		self::$userTableCodes = null;
-		self::$service = null;
-		self::$isServiceCreated = false;
+		SupersetServiceIntegration::clearCache();
 
 		ExternalDatasetTable::cleanCache();
 	}
@@ -104,14 +155,8 @@ final class TableCatalogService
 	 */
 	private static function loadTableTitles(): array
 	{
-		$service = self::getService();
-		if ($service === null)
-		{
-			return [];
-		}
-
 		$titles = [];
-		foreach ($service->getTableList() as [$tableCode, $verboseName])
+		foreach (SupersetServiceIntegration::getTableRows() as [$tableCode, $verboseName])
 		{
 			$tableCode = (string)$tableCode;
 			if ($tableCode === '')

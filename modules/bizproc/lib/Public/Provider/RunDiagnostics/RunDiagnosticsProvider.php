@@ -7,38 +7,36 @@ namespace Bitrix\Bizproc\Public\Provider\RunDiagnostics;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Internal\Service\RunDiagnostics\ActivityOwnerMap;
 use Bitrix\Bizproc\Internal\Service\RunDiagnostics\JournalProjection;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\LiveState;
 use Bitrix\Bizproc\Internal\Service\RunDiagnostics\LiveStateReader;
 use Bitrix\Bizproc\Internal\Service\RunDiagnostics\NodeOutcome;
-use Bitrix\Bizproc\Internal\Service\RunDiagnostics\RunCursor;
-use Bitrix\Bizproc\Internal\Service\RunDiagnostics\RunListReader;
-use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateTrackingService;
-use Bitrix\Bizproc\Public\Command\WorkflowTemplate\SetTemplateTracking\SetTemplateTrackingCommand;
-use Bitrix\Bizproc\Public\Feature\Workflow\RunDiagnosticsFlag;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\NodeTaskReader;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\RunStateReader;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\SessionRunResolver;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\TraceAnchorReader;
+use Bitrix\Bizproc\Internal\Service\RunDiagnostics\TraceReading;
+use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Bizproc\Public\Provider\RunDiagnostics\Dto\RunDiagnostics;
-use Bitrix\Bizproc\Public\Provider\RunDiagnostics\Dto\RunItem;
-use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Service\Entity\TrackingTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Config\Feature;
-use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
-use Bitrix\Main\UserTable;
 
 /**
- * Diagnostics of production runs on the scheme of the designer: the runs of a template the user may see, the outcome
- * of one run by node, and the journal of the template switched on where the tracking of the portal is restricted.
+ * Diagnostics of the run of a debug session on the scheme of the designer: the outcome of the run by node, read from
+ * the journal of the run and overlaid with the live process, with the row of the trace of the session each node
+ * leads to.
  *
- * Every method is closed while {@see RunDiagnosticsFlag} is off. A run the user may not see, a run of another
- * template and a run that does not exist are told apart by nothing.
+ * Closed while {@see ProcessDebuggerFlag} is off. A session of another user or template, a test run, a session
+ * without a run, a run the user may not see and a session that does not exist are told apart by nothing.
  */
 final class RunDiagnosticsProvider
 {
 	public const ERROR_ACCESS_DENIED = 'ACCESS_DENIED';
 	public const ERROR_RUN_NOT_FOUND = 'RUN_NOT_FOUND';
 
-	public const JOURNAL_LIMIT = 5000;
-	public const RESTRICTED_LOG_LIMIT = 50;
+	private const JOURNAL_PAGE_SIZE = 1000;
 
 	private const JOURNAL_TYPES = [
 		\CBPTrackingType::CloseActivity,
@@ -48,76 +46,48 @@ final class RunDiagnosticsProvider
 	];
 
 	public function __construct(
-		private readonly RunListReader $runListReader = new RunListReader(),
+		private readonly SessionRunResolver $sessionRunResolver = new SessionRunResolver(),
 		private readonly LiveStateReader $liveStateReader = new LiveStateReader(),
 		private readonly JournalProjection $journalProjection = new JournalProjection(),
-		private readonly TemplateTrackingService $trackingService = new TemplateTrackingService(),
-		private readonly TemplateAccessService $templateAccessService = new TemplateAccessService(),
+		private readonly TraceAnchorReader $traceAnchorReader = new TraceAnchorReader(),
+		private readonly NodeTaskReader $nodeTaskReader = new NodeTaskReader(),
 	)
 	{
 	}
 
 	/**
-	 * Data: `items` - list of {@see RunItem}, `nextCursor` - ?string, `journal` - {restricted, activeTill, canEnable}.
-	 */
-	public function listRuns(int $templateId, int $userId, ?string $cursor): Result
-	{
-		$result = new Result();
-		if (!$this->isAvailable())
-		{
-			return $result->addError($this->accessDenied());
-		}
-
-		$page = $this->runListReader->read(
-			$templateId,
-			$userId,
-			$cursor === null || $cursor === '' ? null : RunCursor::decode($cursor),
-		);
-
-		return $result->setData([
-			'items' => $this->toRunItems($page['items']),
-			'nextCursor' => $page['next']?->encode(),
-			'journal' => $this->journalState($templateId, $userId),
-		]);
-	}
-
-	/**
 	 * Data: `run` - {@see RunDiagnostics}.
 	 */
-	public function getRun(int $templateId, string $workflowId, int $userId): Result
+	public function getSessionNodes(int $templateId, int $debugSessionId, int $userId): Result
 	{
 		$result = new Result();
-		if (!$this->isAvailable())
+		if (!Feature::isEnabled(ProcessDebuggerFlag::class))
 		{
-			return $result->addError($this->accessDenied());
+			return $result->addError(ErrorMessage::ACCESS_DENIED->getError([], self::ERROR_ACCESS_DENIED));
 		}
 
 		$template = $this->readTemplate($templateId);
-		$item = $template ? $this->runListReader->readRun($templateId, $workflowId, $userId) : null;
-		if ($item === null)
+		$resolved = $template ? $this->sessionRunResolver->resolve($templateId, $debugSessionId, $userId) : null;
+		if ($resolved === null)
 		{
 			return $result->addError(
 				ErrorMessage::BP_NOT_FOUND->getError([], self::ERROR_RUN_NOT_FOUND),
 			);
 		}
 
+		$workflowId = $resolved['workflowId'];
+		$status = $resolved['run']['status'];
 		$readAt = time();
-		$rows = $this->readJournal($workflowId);
-		$isTruncated = count($rows) > self::JOURNAL_LIMIT;
-		if ($isTruncated)
-		{
-			$rows = array_slice($rows, 0, self::JOURNAL_LIMIT);
-		}
 
 		$map = ActivityOwnerMap::fromTemplate((array)($template['TEMPLATE'] ?? []));
-		$projection = $this->journalProjection->project($rows, $map);
+		$projection = $this->journalProjection->project($this->readJournal($workflowId), $map);
 		$documentType = [$template['MODULE_ID'], $template['ENTITY'], $template['DOCUMENT_TYPE']];
-		$nodes = $this->toNodes($projection->nodes, $rows, $documentType);
+		$nodes = $this->toNodes($projection->nodes, $this->readEntries($projection->nodes), $documentType);
 
 		// A run that is over tells by its journal whether it ended on the error
 		$lastErrorNode = $projection->lastErrorNode;
 		if (
-			in_array($item['status'], [RunListReader::STATUS_COMPLETED, RunListReader::STATUS_FAILED], true)
+			in_array($status, [RunStateReader::STATUS_COMPLETED, RunStateReader::STATUS_FAILED], true)
 			&& $lastErrorNode !== null
 			&& isset($nodes[$lastErrorNode])
 			&& !$projection->isEndedOnLastError
@@ -126,88 +96,37 @@ final class RunDiagnosticsProvider
 			$nodes[$lastErrorNode]['stopPoint'] = false;
 		}
 
-		if ($item['status'] === RunListReader::STATUS_RUNNING)
+		$isLive = $status === RunStateReader::STATUS_RUNNING;
+		$traceApplies = $isLive && !$resolved['isEnded'];
+		$trace = $this->traceAnchorReader->readAll($resolved['sessionId'], $map);
+		if ($isLive)
 		{
 			$nodes = $this->overlayLiveState(
 				$nodes,
 				$projection->nodes,
-				$this->liveStateReader->read($workflowId) ?? [],
+				$this->liveStateReader->read($workflowId),
 				$map,
+				$trace,
+				$traceApplies,
 			);
 		}
 
-		$journal = $this->journalState($templateId, $userId);
-		$diagnostics = new RunDiagnostics(
-			$this->toRunItems([$item])[0],
-			$readAt,
-			$nodes,
-			$projection->unmatchedCount,
-			[
-				'empty' => $rows === [],
-				'truncated' => $isTruncated,
-				'capped' => $journal['restricted'] && $this->countRecords($workflowId) >= self::RESTRICTED_LOG_LIMIT,
-			] + $journal,
-		);
-
-		return $result->setData(['run' => $diagnostics]);
-	}
-
-	/**
-	 * Switches the journal of the template on for its term where the tracking of the portal is restricted; a repeated
-	 * switch does not prolong the term. Data: {restricted: bool, activeTill: ?int}.
-	 */
-	public function enableTemplateJournal(int $templateId, int $userId): Result
-	{
-		$result = new Result();
-		if (
-			!$this->isAvailable()
-			|| $templateId <= 0
-			|| !$this->templateAccessService->canPublish($templateId, $userId)
-		)
+		if ($traceApplies)
 		{
-			return $result->addError($this->accessDenied());
+			$nodes = $this->fillTasks($nodes, $this->nodeTaskReader->read($workflowId, $userId, $map));
 		}
 
-		if (!$this->trackingService->isRestricted())
+		foreach ($nodes as $name => $node)
 		{
-			return $result->setData(['restricted' => false, 'activeTill' => null]);
+			$nodes[$name]['traceId'] = TraceAnchorReader::anchorFor(
+				$trace->anchors[$name] ?? [],
+				(string)$node['state'],
+			);
 		}
 
-		$commandResult = (new SetTemplateTrackingCommand($templateId, true))->run();
-		if (!$commandResult->isSuccess())
-		{
-			return $result->addErrors($commandResult->getErrors());
-		}
-
-		return $result->setData(['restricted' => true, 'activeTill' => $commandResult->getData()['till'] ?? null]);
-	}
-
-	private function isAvailable(): bool
-	{
-		return Feature::isEnabled(RunDiagnosticsFlag::class);
-	}
-
-	private function accessDenied(): Error
-	{
-		return ErrorMessage::ACCESS_DENIED->getError([], self::ERROR_ACCESS_DENIED);
-	}
-
-	/**
-	 * @return array{restricted: bool, activeTill: ?int, canEnable: bool}
-	 */
-	private function journalState(int $templateId, int $userId): array
-	{
-		$isRestricted = $this->trackingService->isRestricted();
-		$activeTill = $isRestricted && $templateId > 0 ? $this->trackingService->getActiveTill($templateId) : null;
-
-		return [
-			'restricted' => $isRestricted,
-			'activeTill' => $activeTill,
-			'canEnable' => $isRestricted
-				&& $activeTill === null
-				&& $templateId > 0
-				&& $this->templateAccessService->canPublish($templateId, $userId),
-		];
+		return $result->setData([
+			'run' => new RunDiagnostics($resolved['sessionId'], $workflowId, $readAt, $isLive, $nodes),
+		]);
 	}
 
 	private function readTemplate(int $templateId): ?array
@@ -227,34 +146,69 @@ final class RunDiagnosticsProvider
 	}
 
 	/**
-	 * Records of the outcome of the nodes, one more than the limit to tell a truncated journal.
+	 * Records of the outcome of the nodes, the whole journal page by page: a long run is not held in memory at once.
 	 */
-	private function readJournal(string $workflowId): array
+	private function readJournal(string $workflowId): \Generator
 	{
-		return TrackingTable::getList([
-			'select' => ['ID', 'TYPE', 'MODIFIED', 'ACTION_NAME', 'ACTION_TITLE', 'ACTION_NOTE', 'EXECUTION_RESULT'],
-			'filter' => ['=WORKFLOW_ID' => $workflowId, '@TYPE' => self::JOURNAL_TYPES],
-			'order' => ['ID' => 'ASC'],
-			'limit' => self::JOURNAL_LIMIT + 1,
-		])->fetchAll();
-	}
+		$lastId = 0;
+		do
+		{
+			$rows = TrackingTable::getList([
+				'select' => ['ID', 'TYPE', 'ACTION_NAME', 'ACTION_NOTE', 'EXECUTION_RESULT'],
+				'filter' => ['=WORKFLOW_ID' => $workflowId, '@TYPE' => self::JOURNAL_TYPES, '>ID' => $lastId],
+				'order' => ['ID' => 'ASC'],
+				'limit' => self::JOURNAL_PAGE_SIZE,
+			])->fetchAll();
 
-	private function countRecords(string $workflowId): int
-	{
-		return TrackingTable::getCount(['=WORKFLOW_ID' => $workflowId]);
+			foreach ($rows as $row)
+			{
+				$lastId = (int)$row['ID'];
+
+				yield $row;
+			}
+		}
+		while (count($rows) === self::JOURNAL_PAGE_SIZE);
 	}
 
 	/**
 	 * @param array<string, NodeOutcome> $outcomes
+	 * @return array<int, array> journal records the outcomes refer to, by id
 	 */
-	private function toNodes(array $outcomes, array $rows, array $documentType): array
+	private function readEntries(array $outcomes): array
 	{
-		$rowsById = [];
-		foreach ($rows as $row)
+		$ids = [];
+		foreach ($outcomes as $outcome)
 		{
-			$rowsById[(int)$row['ID']] = $row;
+			if ($outcome->entryId !== null)
+			{
+				$ids[$outcome->entryId] = $outcome->entryId;
+			}
 		}
 
+		if ($ids === [])
+		{
+			return [];
+		}
+
+		$entries = [];
+		$rows = TrackingTable::getList([
+			'select' => ['ID', 'TYPE', 'MODIFIED', 'ACTION_TITLE', 'ACTION_NOTE'],
+			'filter' => ['@ID' => array_values($ids)],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$entries[(int)$row['ID']] = $row;
+		}
+
+		return $entries;
+	}
+
+	/**
+	 * @param array<string, NodeOutcome> $outcomes
+	 * @param array<int, array> $entries journal records by id
+	 */
+	private function toNodes(array $outcomes, array $entries, array $documentType): array
+	{
 		$nodes = [];
 		foreach ($outcomes as $name => $outcome)
 		{
@@ -263,7 +217,7 @@ final class RunDiagnosticsProvider
 				continue;
 			}
 
-			$entryRow = $outcome->entryId === null ? null : ($rowsById[$outcome->entryId] ?? null);
+			$entryRow = $outcome->entryId === null ? null : ($entries[$outcome->entryId] ?? null);
 			$nodes[(string)$name] = [
 				'state' => $outcome->state,
 				'attempts' => $outcome->attempts,
@@ -280,6 +234,7 @@ final class RunDiagnosticsProvider
 					'title' => (string)$entryRow['ACTION_TITLE'],
 					'note' => $this->plainText((string)$entryRow['ACTION_NOTE'], $documentType),
 				],
+				'tasks' => [],
 			];
 		}
 
@@ -287,27 +242,48 @@ final class RunDiagnosticsProvider
 	}
 
 	/**
-	 * The live process outranks its journal: the nodes it executes or waits on are where it stands now. Every ended
+	 * The live process outranks its journal: the nodes it waits on or executes are where it stands now. Every ended
 	 * attempt of such a node is a previous one, the failed last one included.
 	 *
+	 * While the trace of the session is written by the run, it outranks the stored state: an activity passed after
+	 * its last start no longer waits, and a node whose last start is not passed yet and is later than the last save of
+	 * the run executes while a hit holds the lock of the run. A waiting node is not shown running.
+	 *
 	 * @param array<string, NodeOutcome> $outcomes
-	 * @param array<string, array{state: string, waitKind: ?string}> $liveStates activity name => what it does
+	 * @param bool $traceApplies the session of the run is not ended: its trace follows the run
 	 */
-	private function overlayLiveState(array $nodes, array $outcomes, array $liveStates, ActivityOwnerMap $map): array
+	private function overlayLiveState(
+		array $nodes,
+		array $outcomes,
+		?LiveState $liveState,
+		ActivityOwnerMap $map,
+		TraceReading $trace,
+		bool $traceApplies,
+	): array
 	{
 		$live = [];
-		foreach ($liveStates as $activityName => $liveState)
+		foreach ($liveState?->activities ?? [] as $activityName => $activityState)
 		{
-			$owner = $map->ownerOf((string)$activityName);
-			if ($owner === null)
+			if ($traceApplies && isset($trace->closedActivities[$activityName]))
 			{
 				continue;
 			}
 
-			$isRunning = $liveState['state'] === LiveStateReader::STATE_RUNNING;
-			if (!isset($live[$owner]) || ($isRunning && $live[$owner]['state'] !== LiveStateReader::STATE_RUNNING))
+			$owner = $map->ownerOf((string)$activityName);
+			if ($owner !== null && !isset($live[$owner]))
 			{
-				$live[$owner] = $liveState;
+				$live[$owner] = $activityState;
+			}
+		}
+
+		if ($traceApplies && $liveState?->isLocked)
+		{
+			foreach (array_keys($trace->openStarts) as $owner)
+			{
+				if ($this->isStartedSinceSave($trace->openStartTimes[$owner] ?? null, $liveState->savedAt))
+				{
+					$live[$owner] ??= ['state' => LiveStateReader::STATE_RUNNING, 'waitKind' => null];
+				}
 			}
 		}
 
@@ -321,18 +297,52 @@ final class RunDiagnosticsProvider
 			$nodes[$name]['stopPoint'] = false;
 		}
 
-		foreach ($live as $owner => $liveState)
+		foreach ($live as $owner => $activityState)
 		{
+			$outcome = $outcomes[$owner] ?? null;
 			$nodes[$owner] = [
-				'state' => $liveState['state'],
+				'state' => $activityState['state'],
 				// the current pass of a live node is not ended, an error within it included
-				'attempts' => $outcomes[$owner]?->endedAttempts ?? 0,
-				'errorAttempts' => $outcomes[$owner]?->failedEndedAttempts ?? 0,
+				'attempts' => $outcome?->endedAttempts ?? 0,
+				'errorAttempts' => $outcome?->failedEndedAttempts ?? 0,
 				'stopPoint' => true,
 				'reason' => null,
-				'waitKind' => $liveState['waitKind'],
+				'waitKind' => $activityState['waitKind'],
 				'entry' => null,
+				'tasks' => [],
 			];
+		}
+
+		return $nodes;
+	}
+
+	/**
+	 * A start traced before the last save of the run is left by a hit that died before its outcome: a later hit has
+	 * stored the run since, and the node no longer runs, whatever hit holds the lock now. The save is stored in whole
+	 * seconds, so a start within the second of the save counts as later: the node a hit executes now is always
+	 * started after the last save, while a dead hit is followed by a save only once its lock has expired.
+	 */
+	private function isStartedSinceSave(?float $startedAt, ?int $savedAt): bool
+	{
+		return $startedAt === null || $savedAt === null || $startedAt >= $savedAt;
+	}
+
+	/**
+	 * Only a node that waits for the answer to a task leads to the tasks: one also executing is shown running.
+	 *
+	 * @param array<string, list<array{id: int, name: string}>> $tasks node name => tasks of the user
+	 */
+	private function fillTasks(array $nodes, array $tasks): array
+	{
+		foreach ($nodes as $name => $node)
+		{
+			if (
+				$node['state'] === LiveStateReader::STATE_WAITING
+				&& $node['waitKind'] === LiveStateReader::WAIT_TASK
+			)
+			{
+				$nodes[$name]['tasks'] = $tasks[$name] ?? [];
+			}
 		}
 
 		return $nodes;
@@ -353,95 +363,5 @@ final class RunDiagnosticsProvider
 		{
 			return $note;
 		}
-	}
-
-	/**
-	 * @param list<array> $items items of {@see RunListReader}
-	 * @return list<RunItem>
-	 */
-	private function toRunItems(array $items): array
-	{
-		$names = $this->readUserNames(array_filter(array_column($items, 'startedBy')));
-		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
-
-		$runItems = [];
-		foreach ($items as $item)
-		{
-			[$documentName, $documentUrl] = $this->describeDocument($documentService, $item['documentId']);
-			$startedBy = $item['startedBy'];
-			$runItems[] = new RunItem(
-				$item['workflowId'],
-				$item['startedAt'],
-				$startedBy,
-				$startedBy === null ? null : ($names[$startedBy] ?? null),
-				$documentName,
-				$documentUrl,
-				$item['status'],
-				$item['statusTitle'],
-			);
-		}
-
-		return $runItems;
-	}
-
-	/**
-	 * @return array{0: ?string, 1: ?string} name and url of the document; null - the document service did not answer
-	 */
-	private function describeDocument(\CBPDocumentService $documentService, array $documentId): array
-	{
-		if ($documentId === [])
-		{
-			return [null, null];
-		}
-
-		try
-		{
-			$name = $documentService->getDocumentName($documentId);
-		}
-		catch (\Throwable)
-		{
-			$name = null;
-		}
-
-		try
-		{
-			$url = $documentService->getDocumentAdminPage($documentId);
-		}
-		catch (\Throwable)
-		{
-			$url = null;
-		}
-
-		return [
-			is_scalar($name) && (string)$name !== '' ? (string)$name : null,
-			is_scalar($url) && (string)$url !== '' ? (string)$url : null,
-		];
-	}
-
-	/**
-	 * @param list<int> $userIds
-	 * @return array<int, string>
-	 */
-	private function readUserNames(array $userIds): array
-	{
-		$userIds = array_values(array_unique(array_map('intval', $userIds)));
-		if ($userIds === [])
-		{
-			return [];
-		}
-
-		$rows = UserTable::getList([
-			'select' => ['ID', 'LOGIN', 'NAME', 'LAST_NAME', 'SECOND_NAME', 'TITLE'],
-			'filter' => ['@ID' => $userIds],
-		])->fetchAll();
-
-		$format = \CSite::GetNameFormat(false);
-		$names = [];
-		foreach ($rows as $row)
-		{
-			$names[(int)$row['ID']] = (string)\CUser::FormatName($format, $row, true, false);
-		}
-
-		return $names;
 	}
 }

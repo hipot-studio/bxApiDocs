@@ -4,6 +4,7 @@ declare(strict_types = 1);
 
 namespace Bitrix\Intranet\Internal\Integration\AiAssistant;
 
+use Bitrix\AiAssistant\Config\BitrixGptV2Defaults;
 use Bitrix\AiAssistant\Config\Feature;
 use Bitrix\AiAssistant\Facade\PortalDetails;
 use Bitrix\AiAssistant\McpToken\Service\McpEntryPointAccess;
@@ -33,9 +34,13 @@ class RemoteMcp
 				&& $this->canUseLocalTokens((int)CurrentUser::get()->getId());
 		}
 
+		$default = class_exists(BitrixGptV2Defaults::class)
+			? BitrixGptV2Defaults::getOptionDefault('aiassistant', 'left_menu_mcp', 'N')
+			: 'N';
+
 		return Loader::includeModule('bitrix24')
 			&& Feature::getInstance()->isMCPEnabled()
-			&& Option::get('aiassistant', 'left_menu_mcp', 'N') === 'Y';
+			&& Option::get('aiassistant', 'left_menu_mcp', $default) === 'Y';
 	}
 
 	protected function isBox(): bool

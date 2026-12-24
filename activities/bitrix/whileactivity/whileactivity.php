@@ -6,8 +6,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Bizproc\Internal\Service\WorkflowState\IterationBudgetHolder;
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
+use Bitrix\Main\Localization\Loc;
 
-class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventListener
+class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventListener, HistorySettingTitlesProvider
 {
 	/** The one condition kind an AI agent composes for a loop; every other installed kind is carried verbatim. */
 	public const AI_AUTHORABLE_CONDITION = 'fieldcondition';
@@ -20,6 +22,15 @@ class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventL
 	{
 		parent::__construct($name);
 		$this->arProperties = ["Title" => "", "Condition" => null];
+	}
+
+	public static function getHistorySettingTitles(): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		return [
+			'Condition' => Loc::getMessage('BPWA_PD_TYPE') ?? '',
+		];
 	}
 
 	public function pullProperties(): array

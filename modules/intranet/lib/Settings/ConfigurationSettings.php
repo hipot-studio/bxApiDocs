@@ -2,12 +2,11 @@
 
 namespace Bitrix\Intranet\Settings;
 
-use Bitrix\Bitrix24\Integration\Network\ProfileService;
-use Bitrix\Bitrix24\Portal\Remove\Verification\VerificationFactory;
 use Bitrix\Intranet\CurrentUser;
 use Bitrix\Intranet\Integration\Market\Label;
 use Bitrix\Intranet\Internal\Integration\BIConnector\BIConnectorSettingsService;
 use Bitrix\Intranet\Internal\Integration\Bitrix24\ClosingDocuments;
+use Bitrix\Intranet\Internal\Integration\Bitrix24\Portal\DeletionStateService;
 use Bitrix\Intranet\Internal\Integration\Mail;
 use Bitrix\Intranet\Internal\Integration\Mail\MailConnectionRequestService;
 use Bitrix\Intranet\Service\ServiceContainer;
@@ -17,7 +16,6 @@ use Bitrix\Intranet\Settings\Controls\Switcher;
 use Bitrix\Intranet\Settings\Controls\Text;
 use Bitrix\Intranet\Settings\Search\SearchEngine;
 use Bitrix\Intranet\User;
-use Bitrix\Bitrix24\Portal;
 use Bitrix\Main;
 use Bitrix\Main\Application;
 use Bitrix\Main\Error;
@@ -574,55 +572,48 @@ class ConfigurationSettings extends AbstractSettings
 
 		if ($this->isBitrix24 && Option::get('bitrix24', 'is_delete_portal_feature_enabled') === 'Y')
 		{
-			$data['sectionDeletePortal'] = new Section(
-				'settings-configuration-section-delete-portal',
-				Loc::getMessage('INTRANET_SETTINGS_SECTION_TITLE_DELETE_PORTAL'),
-				'ui-icon-set --trash-bin',
-				false
-			);
-
-			$isEmployeesLeft = \Bitrix\Bitrix24\License\UserActive::getInstance()->getCount() > 1;
-			$isFreeLicense = \CBitrix24::isFreeLicense();
-			$verificationOptions = null;
-			$isBound = \Bitrix\Bitrix24\Holding\CurrentPortal::getInstance()->isBound();
-
-			if ($isFreeLicense && !$isBound)
+			$options = $this->getDeletePortalOptions();
+			if ($options !== null)
 			{
-				$verificationOptions = $this->getVerificationOptions();
+				$data['sectionDeletePortal'] = new Section(
+					'settings-configuration-section-delete-portal',
+					Loc::getMessage('INTRANET_SETTINGS_SECTION_TITLE_DELETE_PORTAL'),
+					'ui-icon-set --trash-bin',
+					false
+				);
+				$data['deletePortalOptions'] = $options;
 			}
-
-			$networkUrl = Loader::includeModule('socialservices')
-				? rtrim(\CSocServBitrix24Net::NETWORK_URL, '/') . '/passport/view/'
-				: null;
-
-			$data['deletePortalOptions'] = [
-				'isBound' => $isBound,
-				'isEmployeesLeft' => $isEmployeesLeft,
-				'portalUrl' => \Bitrix\Bitrix24\PortalSettings::getInstance()->getDomain()->getHostname(),
-				'isFreeLicense' => $isFreeLicense,
-				'mailForRequest' => Portal\Remove\RemoveValidator::getMailToRequest(),
-				'verificationOptions' => $verificationOptions,
-				'isAdmin' => \Bitrix\Bitrix24\CurrentUser::get()->isAdmin() && !\Bitrix\Bitrix24\CurrentUser::get()->isIntegrator(),
-				'networkUrl' => $networkUrl,
-			];
 		}
 
 		return new static($data);
 	}
 
-	private function getVerificationOptions(): ?array
+	protected function getDeletePortalOptions(): ?array
 	{
-		try
-		{
-			$userId = CurrentUser::get()->getId();
-			$profileContacts = ProfileService::getInstance()->fetchNetworkProfileContacts($userId);
-
-			return (new VerificationFactory())->getVerificationOptionsByNetworkProfileContacts($profileContacts);
-		}
-		catch (\Exception $exception)
+		$userId = CurrentUser::get()->getId();
+		$state = $this->getDeletionStateService()->getState($userId);
+		if ($state === null)
 		{
 			return null;
 		}
+
+		return [
+			'isBound' => $state->isBound,
+			'isEmployeesLeft' => $state->isEmployeesLeft,
+			'portalUrl' => \Bitrix\Bitrix24\PortalSettings::getInstance()->getDomain()->getHostname(),
+			'isFreeLicense' => $state->isAllowedByLicense,
+			'mailForRequest' => $state->mailForRequest,
+			'verificationOptions' => $state->verificationOptions,
+			'isAdmin' => \Bitrix\Bitrix24\CurrentUser::get()->isAdmin() && !\Bitrix\Bitrix24\CurrentUser::get()->isIntegrator(),
+			'networkUrl' => Loader::includeModule('socialservices')
+				? rtrim(\CSocServBitrix24Net::NETWORK_URL, '/') . '/passport/view/'
+				: null,
+		];
+	}
+
+	protected function getDeletionStateService(): DeletionStateService
+	{
+		return new DeletionStateService();
 	}
 
 	private function setMailConnectionResponsibleAdmin(): void

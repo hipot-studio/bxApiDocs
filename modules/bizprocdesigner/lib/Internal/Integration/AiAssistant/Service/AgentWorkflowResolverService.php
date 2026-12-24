@@ -10,7 +10,6 @@ use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\EO_WorkflowTemplateDraft;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplate;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolSnapshot;
@@ -67,6 +66,8 @@ final class AgentWorkflowResolverService
 	}
 
 	/**
+	 * @param int|null $userId not used: the agent follows the freshest draft of the template, whoever wrote it
+	 *
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
@@ -78,10 +79,7 @@ final class AgentWorkflowResolverService
 		{
 			return null;
 		}
-		$draft = $this->getNewestDraft(
-			$templateId,
-			Feature::instance()->isTemplateEditLockAvailable() ? null : $userId,
-		);
+		$draft = $this->getNewestDraft($templateId);
 
 		return new WorkflowTemplateIdentifier(
 			documentDescription: new DocumentDescription(
@@ -244,10 +242,14 @@ final class AgentWorkflowResolverService
 	 * to a node saved before that field existed: a size is kept only when the block is provably the same one,
 	 * and such a node is simply rebuilt from the catalog.
 	 *
+	 * `unsavedSettings` is the saved `Node.node.unsavedSettings` mark of a node the user added and never
+	 * configured: the agent input has no field for it, so a write keeps it only from here.
+	 *
 	 * @return array<string, array{
 	 *     type: string,
 	 *     presetId: string|null,
-	 *     dimensions: array{width: int|null, height: int|null}
+	 *     dimensions: array{width: int|null, height: int|null},
+	 *     unsavedSettings: bool
 	 * }>
 	 *
 	 * @throws ArgumentException
@@ -288,6 +290,7 @@ final class AgentWorkflowResolverService
 					'width' => self::readDimension($dimensions, 'width'),
 					'height' => self::readDimension($dimensions, 'height'),
 				],
+				'unsavedSettings' => is_array($node) && ($node['node']['unsavedSettings'] ?? null) === true,
 			];
 		}
 
@@ -671,26 +674,19 @@ final class AgentWorkflowResolverService
 	}
 
 	/**
-	 * With conflict protection enabled, the agent follows the freshest draft of the template, whoever wrote it
-	 * last. The legacy path keeps selecting the draft of the agent user.
+	 * The agent follows the freshest draft of the template, whoever wrote it last.
 	 *
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	private function getNewestDraft(int $templateId, ?int $userId): ?EO_WorkflowTemplateDraft
+	private function getNewestDraft(int $templateId): ?EO_WorkflowTemplateDraft
 	{
 		// CREATED holds whole seconds, so two drafts written within one second are equally new and the
 		// order between them would be up to the database. ID breaks the tie by the order of the writes.
-		$query = WorkflowTemplateDraftTable::query()
+		return WorkflowTemplateDraftTable::query()
 			->where('TEMPLATE_ID', $templateId)
-		;
-		if ($userId !== null)
-		{
-			$query->where('USER_ID', $userId);
-		}
-
-		return $query->setOrder(['CREATED' => 'DESC', 'ID' => 'DESC'])
+			->setOrder(['CREATED' => 'DESC', 'ID' => 'DESC'])
 			->setSelect(['ID'])
 			->setLimit(1)
 			->fetchObject()

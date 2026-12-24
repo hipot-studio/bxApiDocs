@@ -30,7 +30,8 @@ class EmployeeSearchRepository
 			return [];
 		}
 
-		$rows = UserTable::query()
+		$userQuery = UserTable::query();
+		$rows = $userQuery
 			->setSelect(['ID', 'ACTIVE'])
 			->setFilter($searchFilter)
 			->where('USER_TYPE_IS_EMPLOYEE', 1)

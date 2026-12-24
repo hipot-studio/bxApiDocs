@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TestRun;
 
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Web\Json;
 
 final class SafetyPolicy
@@ -172,7 +173,10 @@ final class SafetyPolicy
 
 	public function isSafeTaskOverlay(array $overlay): bool
 	{
-		if (!$this->isUserList($overlay['Users'] ?? null) || !$this->isUserList($overlay['ChainSource'] ?? null))
+		// the chain of a task node is a value of its executors now; an overlay of a former template may still
+		// carry the source of the steps, and then it is held to the very same list of employees
+		$isSafeChainSource = !array_key_exists('ChainSource', $overlay) || $this->isUserList($overlay['ChainSource']);
+		if (!$this->isUserList($overlay['Users'] ?? null) || !$isSafeChainSource)
 		{
 			return false;
 		}
@@ -191,6 +195,54 @@ final class SafetyPolicy
 
 		return array_key_exists('OverdueAction', $overlay)
 			&& ($overlay['DelegationType'] ?? null) === \CBPTaskDelegationType::None;
+	}
+
+	/**
+	 * The test values of a task chosen by the author, held to the guarantees of {@see self::isSafeTaskOverlay()}:
+	 * the task goes to the executors of the overrides, or else to the owner of the run, and nowhere further.
+	 *
+	 * @throws ArgumentException the overrides name executors other than employees, {@see self::refusedTaskOverlayOf()}
+	 */
+	public function secureTaskOverlay(array $overlay, int $ownerId): array
+	{
+		if ($this->refusedTaskOverlayOf($overlay) !== [])
+		{
+			throw new ArgumentException('Unsafe test executors of a task');
+		}
+
+		$users = \CBPHelper::isEmptyValue($overlay['Users'] ?? null) ? ['user_' . $ownerId] : $overlay['Users'];
+
+		return array_replace($overlay, [
+			'Users' => $users,
+			'ChainSource' => $users,
+			'DelegationType' => \CBPTaskDelegationType::None,
+			'OverdueAction' => [],
+		]);
+	}
+
+	/**
+	 * The overrides of a task leave the executors empty, the task then goes to the owner of the run, or name
+	 * the employees themselves, as {@see self::isSafeTaskOverlay()} requires: a group is refused, not replaced.
+	 *
+	 * @return list<string> the properties of the overlay a task of the test is refused
+	 */
+	public function refusedTaskOverlayOf(array $overlay): array
+	{
+		$users = $overlay['Users'] ?? null;
+
+		return \CBPHelper::isEmptyValue($users) || $this->isUserList($users) ? [] : ['Users'];
+	}
+
+	/** @return array<string, array> the handlers of {@see self::TASK_EVENTS} by the events */
+	public static function taskCallbacks(): array
+	{
+		$callbacks = [];
+		foreach (self::TASK_EVENTS as $event)
+		{
+			$callbacks[$event] = GetModuleEvents('bizproc', $event, true);
+		}
+
+		return $callbacks;
 	}
 
 	public function canRunTask(array $callbacks, array $documentType): bool

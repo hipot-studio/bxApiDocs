@@ -22,6 +22,15 @@ class InternalSelect extends Select
 	}
 
 	/**
+	 * Options are fields of a document type, so a value has no meaning outside of it.
+	 * @return bool
+	 */
+	public static function isContextFree(): bool
+	{
+		return false;
+	}
+
+	/**
 	 * @param FieldType $fieldType Document field type.
 	 * @param string $callbackFunctionName Client callback function name.
 	 * @param mixed $value Field value.

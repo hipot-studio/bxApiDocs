@@ -9,9 +9,10 @@ use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecord;
 use Bitrix\Timeman\Model\Worktime\Record\WorktimeRecordTable;
 use Bitrix\Timeman\Util\Form\CompositeForm;
 use Bitrix\Timeman\Util\Form\Filter;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
 
 /**
- * @property WorktimeEventForm[] events
+ * @property WorktimeEventForm[]|WorktimeEventForm|null $events
  */
 class WorktimeRecordForm extends CompositeForm
 {
@@ -53,6 +54,11 @@ class WorktimeRecordForm extends CompositeForm
 	public $tasks;
 	public $device;
 	public $isSystem;
+	public bool $isPlannedAutoClose = false;
+	/** Set by code only: no filter rule names it, so a request can never load it. */
+	public ?StartContext $startContext = null;
+	/** The period a start is the auto start of: set by the auto start command only, and no filter rule names it. */
+	public ?string $autoStartPeriodKey = null;
 
 	public static function createWithEventForm($eventName = null)
 	{
@@ -251,7 +257,13 @@ class WorktimeRecordForm extends CompositeForm
 	 */
 	public function getFirstEventForm()
 	{
-		return reset($this->events) ?: null;
+		$events = $this->events;
+		if (!is_array($events))
+		{
+			return $events;
+		}
+
+		return reset($events) ?: null;
 	}
 
 	public function initScheduleId($id)
@@ -272,12 +284,7 @@ class WorktimeRecordForm extends CompositeForm
 
 	public function getFirstEventName()
 	{
-		$eventForm = reset($this->events);
-		if ($eventForm !== null)
-		{
-			return $eventForm->eventName;
-		}
-		return null;
+		return $this->getFirstEventForm()?->eventName;
 	}
 
 	public function getUserUtcOffset()

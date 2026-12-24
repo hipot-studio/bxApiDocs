@@ -10,7 +10,6 @@ class ShiftStatistic implements Arrayable
 	private int $userId;
 	/** @var int $shiftCounter */
 	private int $shiftCounter = 0;
-	/** @var int[] $locationCounter */
 
 	/**
 	 * @param int $userId

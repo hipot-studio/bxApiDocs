@@ -245,7 +245,7 @@ class WorkflowTemplateTable extends Main\ORM\Data\DataManager
 	{
 		if (!empty($value))
 		{
-			if (self::shouldUseCompression())
+			if (!str_starts_with($value, 'a:') && function_exists('gzuncompress'))
 			{
 				$value1 = @gzuncompress($value);
 				if ($value1 !== false)

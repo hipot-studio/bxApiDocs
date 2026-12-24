@@ -11,7 +11,7 @@ class Integration implements EntityInterface
 	private ?int $id = null;
 
 	public function __construct(
-		private int $userId,
+		private ?int $userId,
 		private string $elementCode,
 		private string $title,
 		private ?int $passwordId = null,
@@ -19,14 +19,14 @@ class Integration implements EntityInterface
 		private array $scope = [],
 		private ?array $query = null,
 		private array $outgoingEvents = [],
-		private bool $outgoingNeeded = false,
+		private ?bool $outgoingNeeded = null,
 		private ?string $outgoingHandlerUrl = null,
-		private bool $widgetNeeded = false,
+		private ?bool $widgetNeeded = null,
 		private ?string $widgetHandlerUrl = null,
 		private array $widgetList = [],
 		private ?string $applicationToken = null,
-		private bool $applicationNeeded = false,
-		private bool $applicationOnlyApi = false,
+		private ?bool $applicationNeeded = null,
+		private ?bool $applicationOnlyApi = null,
 		private ?int $botId = null,
 		private ?string $botHandlerUrl = null,
 	)
@@ -45,12 +45,12 @@ class Integration implements EntityInterface
 		return $this;
 	}
 
-	public function getUserId(): int
+	public function getUserId(): ?int
 	{
 		return $this->userId;
 	}
 
-	public function setUserId(int $userId): self
+	public function setUserId(?int $userId): self
 	{
 		$this->userId = $userId;
 
@@ -141,12 +141,12 @@ class Integration implements EntityInterface
 		return $this;
 	}
 
-	public function isOutgoingNeeded(): bool
+	public function isOutgoingNeeded(): ?bool
 	{
 		return $this->outgoingNeeded;
 	}
 
-	public function setOutgoingNeeded(bool $outgoingNeeded): self
+	public function setOutgoingNeeded(?bool $outgoingNeeded): self
 	{
 		$this->outgoingNeeded = $outgoingNeeded;
 
@@ -165,12 +165,12 @@ class Integration implements EntityInterface
 		return $this;
 	}
 
-	public function isWidgetNeeded(): bool
+	public function isWidgetNeeded(): ?bool
 	{
 		return $this->widgetNeeded;
 	}
 
-	public function setWidgetNeeded(bool $widgetNeeded): self
+	public function setWidgetNeeded(?bool $widgetNeeded): self
 	{
 		$this->widgetNeeded = $widgetNeeded;
 
@@ -213,24 +213,24 @@ class Integration implements EntityInterface
 		return $this;
 	}
 
-	public function isApplicationNeeded(): bool
+	public function isApplicationNeeded(): ?bool
 	{
 		return $this->applicationNeeded;
 	}
 
-	public function setApplicationNeeded(bool $applicationNeeded): self
+	public function setApplicationNeeded(?bool $applicationNeeded): self
 	{
 		$this->applicationNeeded = $applicationNeeded;
 
 		return $this;
 	}
 
-	public function isApplicationOnlyApi(): bool
+	public function isApplicationOnlyApi(): ?bool
 	{
 		return $this->applicationOnlyApi;
 	}
 
-	public function setApplicationOnlyApi(bool $applicationOnlyApi): self
+	public function setApplicationOnlyApi(?bool $applicationOnlyApi): self
 	{
 		$this->applicationOnlyApi = $applicationOnlyApi;
 

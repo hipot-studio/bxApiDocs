@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\Debugger;
 
+use Bitrix\Bizproc\BaseType;
+use Bitrix\Bizproc\BaseType\Value\UserIterator;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Service\LastValues\Dto\CapturedValue;
 use Bitrix\Main\Web\Json;
@@ -29,6 +31,11 @@ final class TraceValueNormalizer
 		if ($mode !== 'trace' && $mode !== 'lastValues')
 		{
 			throw new \InvalidArgumentException('Unknown capture mode');
+		}
+
+		if ($value instanceof UserIterator)
+		{
+			return $this->captureUserIterator($value, $mode);
 		}
 
 		if ($this->isEmptyValue($value))
@@ -110,6 +117,14 @@ final class TraceValueNormalizer
 				continue;
 			}
 
+			if ($value instanceof UserIterator)
+			{
+				$normalized[$key] = $this->captureUserIterator($value, 'trace')->value;
+				$height = max($height, 2);
+
+				continue;
+			}
+
 			if (is_string($value))
 			{
 				[$normalizedValue] = $this->truncateScalar($value, 'trace');
@@ -149,6 +164,34 @@ final class TraceValueNormalizer
 		}
 
 		return $value === null || $value === '';
+	}
+
+	/**
+	 * A chain of employees is one value of its own type whatever multiplicity the field claims: its print, line by
+	 * line - the rules, then the steps given out. The print computes no step, so a read of the journal never
+	 * moves the chain. Lines past the value limit are dropped whole.
+	 */
+	private function captureUserIterator(UserIterator $value, string $mode): CapturedValue
+	{
+		$lines = [];
+		$size = 0;
+		$truncated = false;
+		foreach (BaseType\UserIterator::printLines($value) as $line)
+		{
+			[$line, $lineTruncated] = $this->truncateScalar($line, $mode);
+			if ($lines !== [] && $size + strlen($line) > $this->valueLimit)
+			{
+				$truncated = true;
+
+				break;
+			}
+
+			$lines[] = $line;
+			$size += strlen($line);
+			$truncated = $truncated || $lineTruncated;
+		}
+
+		return new CapturedValue($lines, FieldType::USER_ITERATOR, false, $truncated);
 	}
 
 	private function captureSingleValue(mixed $value, string $type, string $mode): ?CapturedValue

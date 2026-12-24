@@ -15,20 +15,31 @@ use Bitrix\Main\Result;
 
 final readonly class SettingsReader
 {
+	private \Closure $listServerFolders;
+
+	/**
+	 * @param null|\Closure(Mailbox): bool $listServerFolders lists the folders of the mail server into the
+	 *                                                        portal, false when the listing failed
+	 */
 	public function __construct(
 		private DirectorySerializer $serializer = new DirectorySerializer(),
+		?\Closure $listServerFolders = null,
 	)
 	{
+		$this->listServerFolders = $listServerFolders
+			?? static fn (Mailbox $helper): bool => $helper->cacheDirs() !== false;
 	}
 
 	/**
 	 * @param GenerationScope|null $scope Folders of one prepared generation. Such folders are
 	 *                                    already stored, and their source is not the one the
 	 *                                    mailbox connects to, so no live listing is made.
+	 * @param bool $listServer false reads only the folders stored in the portal, with no connection to the
+	 *                         mail server
 	 * @return Result Result data on success: DirectoriesSettings instance
 	 * @throws \Exception
 	 */
-	public function read(int $mailboxId, ?GenerationScope $scope = null): Result
+	public function read(int $mailboxId, ?GenerationScope $scope = null, bool $listServer = true): Result
 	{
 		$result = new Result();
 
@@ -40,7 +51,7 @@ final readonly class SettingsReader
 			return $result;
 		}
 
-		$cacheFailed = $scope === null && $mailboxHelper->cacheDirs() === false;
+		$cacheFailed = $scope === null && $listServer && !($this->listServerFolders)($mailboxHelper);
 
 		$dirHelper = new MailboxDirectoryHelper($mailboxId, null, $scope);
 		$dirHelper->reloadDirs();

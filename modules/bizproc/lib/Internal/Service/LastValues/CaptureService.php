@@ -64,7 +64,7 @@ class CaptureService
 		$id = null;
 		try
 		{
-			if (!$this->config->isEarlyCaptureEnabled() || $templateId <= 0 || $blockId === ''
+			if ($templateId <= 0 || $blockId === ''
 				|| strlen($blockId) > 255 || !$this->isCompleteDocumentId($sourceId)
 				|| !$this->isCompleteDocumentId($schema['documentType'] ?? [])
 				|| $sourceId[0] !== $schema['documentType'][0] || $sourceId[1] !== $schema['documentType'][1]
@@ -195,7 +195,7 @@ class CaptureService
 	{
 		try
 		{
-			if (!$this->config->isEarlyCaptureEnabled() || !$this->isProductionRun($trigger))
+			if (!$this->isProductionRun($trigger))
 			{
 				return;
 			}
@@ -581,7 +581,7 @@ class CaptureService
 	{
 		try
 		{
-			if (!$this->config->isEarlyCaptureEnabled() || !$this->isProductionRun($root)
+			if (!$this->isProductionRun($root)
 				|| !in_array($status, [\CBPWorkflowStatus::Completed, \CBPWorkflowStatus::Terminated], true))
 			{
 				return;
@@ -648,7 +648,7 @@ class CaptureService
 
 	private function captureSnapshot(\CBPActivity $rootActivity, int $status): void
 	{
-		if (!$this->config->isCaptureEnabled() || !$this->isProductionRun($rootActivity))
+		if (!$this->isProductionRun($rootActivity))
 		{
 			return;
 		}

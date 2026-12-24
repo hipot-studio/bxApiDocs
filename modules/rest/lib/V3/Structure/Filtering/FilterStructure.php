@@ -321,7 +321,10 @@ final class FilterStructure extends Structure implements ReferencesDtoFields
 	 */
 	private function createCondition(mixed $column, Operator|string|null $operator, mixed $value): Condition
 	{
-		$operator = $operator instanceof Operator ? $operator : FilterValidator::validateOperator($operator);
+		$operator = $operator instanceof Operator
+			? $operator
+			: FilterValidator::validateOperator($operator, allowLike: true)
+		;
 
 		return new Condition($column, $operator, $value);
 	}
@@ -623,7 +626,10 @@ final class FilterStructure extends Structure implements ReferencesDtoFields
 	 */
 	private static function createConditionWithOperatorAndValue(Dto $dto, mixed $fieldName, Operator|string|null $operator, mixed $value): Condition
 	{
-		$operator = $operator instanceof Operator ? $operator : FilterValidator::validateOperator($operator);
+		$operator = $operator instanceof Operator
+			? $operator
+			: FilterValidator::validateOperator($operator, allowLike: true)
+		;
 
 		$field = is_scalar($fieldName) ? $dto->getFields()->getMeta($fieldName) : null;
 

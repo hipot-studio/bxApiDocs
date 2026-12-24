@@ -172,7 +172,9 @@ final class WebhookScopeResolver
 	{
 		$session = $this->findOriginatingEditSession($state, $editorKey, $rev);
 		$ownerId = $session?->getOwnerId();
-		if (!$ownerId || !UserTable::getById($ownerId)->fetch())
+		// a session the revoke of rights left waiting for a repeated revoke has no save any more
+		$saveRevoked = $session && $session->isDropPending() && !$session->isDropPendingKeepingSave();
+		if (!$ownerId || $saveRevoked || !UserTable::getById($ownerId)->fetch())
 		{
 			return null;
 		}

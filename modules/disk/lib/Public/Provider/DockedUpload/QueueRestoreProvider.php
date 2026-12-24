@@ -10,6 +10,7 @@ use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItemCollection;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\CommitReconciler;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\FileCommitService;
@@ -131,7 +132,7 @@ final class QueueRestoreProvider
 		// commit whose process died between the durable transition and the queue completion:
 		// the only two writes are not one transaction. Such a queue is over but still stored
 		// active, and nothing else collects it before the 24h TTL.
-		$drainedQueueIds = $this->completeDrainedQueues($itemsByQueue);
+		$drainedQueueIds = $this->completeDrainedQueues($itemsByQueue, $userId);
 
 		$dtos = [];
 		// One resolver for the whole restore, warmed in one pass over the DISTINCT
@@ -171,7 +172,7 @@ final class QueueRestoreProvider
 	 * @param array<int, DockedUploadItemCollection> $itemsByQueue
 	 * @return array<int, true> the queue ids that are over and must not be handed back
 	 */
-	private function completeDrainedQueues(array $itemsByQueue): array
+	private function completeDrainedQueues(array $itemsByQueue, int $userId): array
 	{
 		$completed = [];
 		foreach ($itemsByQueue as $queueId => $items)
@@ -184,6 +185,7 @@ final class QueueRestoreProvider
 			if ($this->queueRepository->markCompletedIfDrained((int)$queueId))
 			{
 				$completed[(int)$queueId] = true;
+				AuditUploadQueueRecorder::recordFinished((int)$queueId, $userId, 'completed');
 			}
 		}
 

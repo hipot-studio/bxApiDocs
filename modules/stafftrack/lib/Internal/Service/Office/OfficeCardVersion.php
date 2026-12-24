@@ -67,7 +67,7 @@ final class OfficeCardVersion
 			$parts[] = (string)$workDaysMask;
 		}
 
-		return md5(json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+		return md5((string)json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
 	}
 
 	/**

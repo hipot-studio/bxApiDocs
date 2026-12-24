@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Controller\Integration;
 
 use Bitrix\Disk\AttachedObject;
+use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Document\Flipchart\BoardService;
 use Bitrix\Disk\Document\Flipchart\Configuration;
 use Bitrix\Disk\Document\Flipchart\DocumentDownloadUrlService;
@@ -293,6 +294,16 @@ final class Flipchart extends Controller implements JwtHolder
 		switch ($type)
 		{
 			case WebhookEventType::UserEntry->value:
+				// An editor who entered a board in the trash can by a session opened before the deletion keeps his
+				// rights on it, so the termination of the trash may have missed him: he is taken off the board.
+				if ($editAllowed && $this->isInTrash($session->getFile()))
+				{
+					$session->setAsNonActive();
+					BoardService::kickUnallowedUsers([$session], $session->getFile());
+
+					break;
+				}
+
 				if ($session->getUserId() > 0)
 				{
 					Application::getInstance()->addBackgroundJob(function () use ($session, $editAllowed) {
@@ -581,7 +592,10 @@ final class Flipchart extends Controller implements JwtHolder
 			return $this->getErrorPageResponse();
 		}
 
-		$sessionType = $attachedCanUpdate ? DocumentSession::TYPE_EDIT : DocumentSession::TYPE_VIEW;
+		$sessionType = $attachedCanUpdate && !$this->isInTrash($attachedObject->getFile())
+			? DocumentSession::TYPE_EDIT
+			: DocumentSession::TYPE_VIEW
+		;
 
 		$manager = new SessionManager();
 		$manager->setFile($attachedObject->getFile());
@@ -630,8 +644,9 @@ final class Flipchart extends Controller implements JwtHolder
 			),
 		);
 		$session = $manager->findSession(true);
+		$isInTrash = $this->isInTrash($file);
 
-		if ($session)
+		if ($session && !($isInTrash && $session->isEdit()))
 		{
 			return $this->viewDocumentAction($session, $currentUser, $file);
 		}
@@ -645,7 +660,8 @@ final class Flipchart extends Controller implements JwtHolder
 			return $this->getErrorPageResponse();
 		}
 
-		$sessionType = $fileCanUpdate ? DocumentSession::TYPE_EDIT : DocumentSession::TYPE_VIEW;
+		// The owner and the editors of a board in the trash can keep their rights on it: it opens to be viewed only.
+		$sessionType = $fileCanUpdate && !$isInTrash ? DocumentSession::TYPE_EDIT : DocumentSession::TYPE_VIEW;
 
 		$manager = new SessionManager();
 		$manager->setFile($file);
@@ -813,7 +829,7 @@ final class Flipchart extends Controller implements JwtHolder
 		$documentUrl = (new DocumentDownloadUrlService())->build($session, applyLegacyHttpDowngrade: true);
 
 		if (
-			($session->isEdit() && !$session->canUserEdit($currentUser))
+			($session->isEdit() && (!$session->canUserEdit($currentUser) || $this->isInTrash($session->getFile())))
 			|| ($session->isView() && !$session->canUserRead($currentUser))
 		)
 		{
@@ -887,6 +903,17 @@ final class Flipchart extends Controller implements JwtHolder
 		$file = $session->getFile();
 
 		return $file !== null && BoardService::shouldShowTemplateModal($file);
+	}
+
+	/**
+	 * The trash can keeps the rights of the owner and of the editors, so a check of the rights does not tell a board
+	 * in it from a live one. A link is judged by its original: the editor opens the original.
+	 */
+	private function isInTrash(?File $file): bool
+	{
+		$realObject = $file?->getRealObject();
+
+		return $realObject instanceof BaseObject && $realObject->isDeleted();
 	}
 
 	private function getErrorPageResponse(): HttpResponse

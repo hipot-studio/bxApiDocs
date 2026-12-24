@@ -18,7 +18,13 @@ class ShiftWithDate
 	/** @var \DateTime */
 	private $dateTimeEnd;
 
-	public function __construct(Shift $shift, Schedule $schedule, \DateTime $dateTimeStart, ?int $userId = null)
+	public function __construct(
+		Shift $shift,
+		Schedule $schedule,
+		\DateTime $dateTimeStart,
+		?int $userId = null,
+		?\DateTimeZone $timeZone = null,
+	)
 	{
 		$this->shift = $shift;
 		$this->schedule = $schedule;
@@ -26,9 +32,21 @@ class ShiftWithDate
 		{
 			throw new ArgumentException('Wrong argument, Flexible schedules do not have shifts');
 		}
-		$this->dateTimeStart = clone $dateTimeStart;
-		TimeHelper::getInstance()->setTimeFromSeconds($this->dateTimeStart, $this->shift->getWorkTimeStart());
-		$this->dateTimeEnd = $this->buildDateTimeEnd($userId);
+		$timeHelper = TimeHelper::getInstance();
+		if ($timeZone !== null)
+		{
+			$this->dateTimeStart = $timeHelper->buildDateTimeFromWallTime(
+				$timeZone,
+				$dateTimeStart->format('Y-m-d'),
+				(int)$shift->get('WORK_TIME_START'),
+			);
+		}
+		else
+		{
+			$this->dateTimeStart = clone $dateTimeStart;
+			$timeHelper->setTimeFromSeconds($this->dateTimeStart, $this->shift->getWorkTimeStart());
+		}
+		$this->dateTimeEnd = $this->buildDateTimeEnd($dateTimeStart, $userId, $timeZone);
 	}
 
 	/**
@@ -43,10 +61,13 @@ class ShiftWithDate
 	 * wall-time in the zone dateTimeStart already carries; in a fixed-offset zone that is identical to the
 	 * legacy start + duration, so no behaviour changes where the real zone is unknown.
 	 */
-	private function buildDateTimeEnd(?int $userId): \DateTime
+	private function buildDateTimeEnd(\DateTime $shiftDate, ?int $userId, ?\DateTimeZone $timeZone): \DateTime
 	{
-		$dateTimeEnd = clone $this->dateTimeStart;
-		if ($userId !== null)
+		// A skipped wall time can normalize the start into the next calendar day.
+		$dateTimeEnd = $timeZone === null
+			? clone $this->dateTimeStart
+			: new \DateTime($shiftDate->format('Y-m-d'), new \DateTimeZone('UTC'));
+		if ($userId !== null && $timeZone === null)
 		{
 			$dateTimeEnd->setTimestamp(
 				$this->shift->buildUtcEndByUserId($userId, $this->dateTimeStart)->getTimestamp()
@@ -57,6 +78,14 @@ class ShiftWithDate
 		if ($this->shift->getWorkTimeEnd() <= $this->shift->getWorkTimeStart())
 		{
 			$dateTimeEnd->add(new \DateInterval('P1D'));
+		}
+		if ($timeZone !== null)
+		{
+			return TimeHelper::getInstance()->buildDateTimeFromWallTime(
+				$timeZone,
+				$dateTimeEnd->format('Y-m-d'),
+				(int)$this->shift->get('WORK_TIME_END'),
+			);
 		}
 		TimeHelper::getInstance()->setTimeFromSeconds($dateTimeEnd, $this->shift->getWorkTimeEnd());
 

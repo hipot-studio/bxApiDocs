@@ -136,6 +136,7 @@ class Report extends BaseController
 		int $recordId,
 		string $reportText,
 		RecordProvider $recordProvider,
+		?string $baseReportText = null,
 	): bool
 	{
 		$record = $recordProvider->getById($recordId);
@@ -157,6 +158,7 @@ class Report extends BaseController
 			recordId: $recordId,
 			userId: $this->userId,
 			reportText: $reportText,
+			baseReportText: $baseReportText,
 		);
 
 		$result = $command->run();

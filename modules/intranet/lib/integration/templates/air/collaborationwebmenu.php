@@ -7,6 +7,7 @@ namespace Bitrix\Intranet\Integration\Templates\Air;
 use Bitrix\Call\Integration\Intranet\SyncMenuCounter;
 use Bitrix\Call\Integration\Intranet\SyncPageRouter;
 use Bitrix\Intranet\Internal\Integration;
+use Bitrix\Intranet\Internal\Integration\Disk\FilesTerminology;
 use Bitrix\Intranet\Site\Sections\CollaborationSection;
 use Bitrix\Intranet\UI\LeftMenu\MenuItem\ItemUserFavorites;
 use Bitrix\Main\Context;
@@ -63,6 +64,11 @@ class CollaborationWebMenu
 		$sections = self::getSections(true);
 		$counters = \CUserCounter::GetValues(CurrentUser::get()->getId());
 		$legacyId = self::getLegacyMenuId(SITE_DIR);
+		$items = self::compose($sections, $chatItems, $counters, $context === 'messenger');
+		if ($context === 'collaboration')
+		{
+			$items = FilesTerminology::applyToCollaborationMenu($items);
+		}
 
 		return [
 			'ID' => $legacyId . '_v2',
@@ -71,7 +77,7 @@ class CollaborationWebMenu
 				'INTRANET_COLLABORATION_MENU_ID' => $legacyId . '_v2',
 				'INTRANET_COLLABORATION_MENU_LEGACY_ID' => $legacyId,
 			],
-			'ITEMS' => self::compose($sections, $chatItems, $counters, $context === 'messenger'),
+			'ITEMS' => $items,
 		];
 	}
 

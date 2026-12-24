@@ -13,6 +13,8 @@ use Bitrix\Main\Security\Sign\BadSignatureException;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Mobile\Public\Features\BitrixGptVoiceFeature;
 use Bitrix\UI\FileUploader;
+use Bitrix\UI\FileUploader\CanUploadResult;
+use Bitrix\UI\FileUploader\UploadRequest;
 
 final class AudioUpload extends FileUploader\UploaderController implements FileUploader\Contracts\CustomFingerprint
 {
@@ -246,8 +248,10 @@ final class AudioUpload extends FileUploader\UploaderController implements FileU
 	 * The full per-user voice gate: AI engine, CoPilot chat, agreement, plan and readiness.
 	 * Uploader asks for it once, on the first chunk of an upload, so every following chunk
 	 * still costs only the cheap isAvailable() check.
+	 *
+	 * @phpstan-ignore return.unusedType (Unified uploader contract intentionally allows CanUploadResult.)
 	 */
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->userId > 0 && $this->isVoiceAvailableForUser();
 	}

@@ -35,20 +35,33 @@ final class DynamicTableCodes
 	}
 
 	/**
-	 * @return string[]
+	 * The entity type ids of the smart processes of the portal: the identifiers their table codes carry.
+	 *
+	 * @return int[] Empty when the crm module is not installed on the portal.
 	 */
-	private static function getDynamicItemCodes(): array
+	public static function getSmartProcessEntityTypeIds(): array
 	{
-		$entityTypeIds = TypeTable::query()
+		if (!Loader::includeModule('crm'))
+		{
+			return [];
+		}
+
+		$rows = TypeTable::query()
 			->setSelect(['ENTITY_TYPE_ID'])
 			->fetchAll()
 		;
 
-		$codes = [];
-		foreach ($entityTypeIds as $row)
-		{
-			$entityTypeId = (int)$row['ENTITY_TYPE_ID'];
+		return array_map(static fn(array $row): int => (int)$row['ENTITY_TYPE_ID'], $rows);
+	}
 
+	/**
+	 * @return string[]
+	 */
+	private static function getDynamicItemCodes(): array
+	{
+		$codes = [];
+		foreach (self::getSmartProcessEntityTypeIds() as $entityTypeId)
+		{
 			$codes[] = 'crm_dynamic_items_' . $entityTypeId;
 			$codes[] = 'crm_dynamic_items_prod_' . $entityTypeId;
 		}

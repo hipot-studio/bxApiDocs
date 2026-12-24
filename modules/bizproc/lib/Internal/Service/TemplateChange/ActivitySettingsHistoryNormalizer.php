@@ -5,49 +5,54 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\TemplateChange;
 
 use Bitrix\Bizproc\Internal\AI\Agent\Generator\AgentConfig\ComplexActivityRules;
-use Bitrix\Bizproc\Internal\Config\SettingsVisibility;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDescriptor;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingHiddenValuePolicy;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingVisibilityState;
 use Bitrix\Bizproc\Internal\Service\Activity\SettingsVisibilityEvaluator;
 
 final class ActivitySettingsHistoryNormalizer
 {
 	public function normalize(array $previous, array $next, ActivitySettingDescriptors $descriptors): array
 	{
-		if (!SettingsVisibility::isEnabled())
-		{
-			return [$previous, $next];
-		}
 		if ($previous === $next)
 		{
 			return [$previous, $next];
 		}
 
-		$previousBlocks = $this->blockPaths($previous);
-		$nextBlocks = $this->blockPaths($next);
-		foreach ($nextBlocks as $id => $nextPaths)
+		$previousBlocks = $this->blockKeys($previous);
+		$nextBlocks = $this->blockKeys($next);
+		foreach ($nextBlocks as $id => $nextKeys)
 		{
-			$previousPaths = $previousBlocks[$id] ?? [];
-			if (count($nextPaths) !== 1 || count($previousPaths) !== 1)
+			$previousKeys = $previousBlocks[$id] ?? [];
+			if (count($nextKeys) !== 1 || count($previousKeys) !== 1)
 			{
 				continue;
 			}
 
-			$previousPath = $previousPaths[0];
-			$nextPath = $nextPaths[0];
-			$previousBlock = $this->readPath($previous, $previousPath);
-			$nextBlock = $this->readPath($next, $nextPath);
+			$previousKey = $previousKeys[0];
+			$nextKey = $nextKeys[0];
+			$previousBlock = $previous['TEMPLATE'][0]['Children'][$previousKey];
+			$nextBlock = $next['TEMPLATE'][0]['Children'][$nextKey];
 			if ($previousBlock === $nextBlock)
 			{
 				continue;
 			}
 
-			[$previousBlock, $nextBlock] = $this->normalizeActivity(
+			[$normalizedPrevious, $normalizedNext] = $this->normalizeActivity(
 				$previousBlock,
 				$nextBlock,
 				$descriptors,
 				[$this->nameCounts($previousBlock), $this->nameCounts($nextBlock)],
 			);
-			$previous = $this->replacePath($previous, $previousPath, $previousBlock);
-			$next = $this->replacePath($next, $nextPath, $nextBlock);
+			// written in place, so the blocks are copied once per state, not once per normalized block
+			if ($normalizedPrevious !== $previousBlock)
+			{
+				$previous['TEMPLATE'][0]['Children'][$previousKey] = $normalizedPrevious;
+			}
+			if ($normalizedNext !== $nextBlock)
+			{
+				$next['TEMPLATE'][0]['Children'][$nextKey] = $normalizedNext;
+			}
 		}
 
 		return [$previous, $next];
@@ -90,11 +95,17 @@ final class ActivitySettingsHistoryNormalizer
 				continue;
 			}
 
-			[$previousInner, $nextInner] = $this->normalizeActivity(
+			[$normalizedPrevious, $normalizedNext] = $this->normalizeActivity(
 				$previousInner, $nextInner, $descriptors, $nameCounts,
 			);
-			$previous = $this->replacePath($previous, $path, $previousInner);
-			$next = $this->replacePath($next, $path, $nextInner);
+			if ($normalizedPrevious !== $previousInner)
+			{
+				$previous = $this->replacePath($previous, $path, $normalizedPrevious);
+			}
+			if ($normalizedNext !== $nextInner)
+			{
+				$next = $this->replacePath($next, $path, $normalizedNext);
+			}
 		}
 
 		if (TemplateChangeDiffBuilder::haveSameOwnSettings($previous, $next))
@@ -102,55 +113,114 @@ final class ActivitySettingsHistoryNormalizer
 			return [$previous, $next];
 		}
 
+		$settings = $descriptors->get($type);
 		$owners = [];
 		$evaluator = new SettingsVisibilityEvaluator();
-		foreach ($descriptors->get($type) as $key => $descriptor)
+		foreach ($settings as $key => $setting)
 		{
-			$visibility = $descriptor['visibility'] ?? null;
-			$state = is_array($visibility) ? $evaluator->evaluate($visibility, $properties) : 'unknown';
-			$hidden = $state === 'hidden' && ($visibility['History'] ?? null) === true;
-			$valueKeys = is_array($visibility) && array_key_exists('ValueKeys', $visibility)
-				? $visibility['ValueKeys'] : [$key];
-			$valueKeys = is_array($valueKeys) ? $valueKeys : [$key, $valueKeys];
-			if ($state === 'unknown')
+			$visibility = $setting->visibility;
+			$state = $visibility === null
+				? SettingVisibilityState::Unknown
+				: $evaluator->evaluate($visibility, $properties)
+			;
+			$valueKeys = $visibility?->valueKeys ?? [$key];
+			if ($state === SettingVisibilityState::Unknown)
 			{
 				$valueKeys[] = $key;
 			}
+			// a hidden setting that keeps its value is seen in the history as a visible one
+			$isCleared = $state === SettingVisibilityState::Hidden
+				&& $visibility->onHidden === SettingHiddenValuePolicy::Clear;
 			foreach ($valueKeys as $valueKey)
 			{
-				if (is_string($valueKey))
-				{
-					$owners[$valueKey] = ($owners[$valueKey] ?? true) && $hidden;
-				}
+				$owners[$valueKey] = ($owners[$valueKey] ?? true) && $isCleared;
 			}
 		}
 		foreach ($owners as $valueKey => $hidden)
 		{
-			if ($hidden && $valueKey !== ComplexActivityRules::PROPERTY
-				&& TemplateChangeDiffBuilder::isEmptyHistoryValue($previous['Properties'][$valueKey] ?? null)
-				&& TemplateChangeDiffBuilder::isEmptyHistoryValue($next['Properties'][$valueKey] ?? null))
+			if (!$hidden || $valueKey === ComplexActivityRules::PROPERTY)
 			{
-				unset($previous['Properties'][$valueKey], $next['Properties'][$valueKey]);
+				continue;
+			}
+
+			$path = $this->findSettingPath($properties, $valueKey, $settings)
+				?? $this->findSettingPath($previous['Properties'], $valueKey, $settings);
+			$isLeftUnchosen = $path !== null
+				&& $this->isLeftUnchosen($this->readPath($properties, $path), $settings[$valueKey] ?? null);
+			if ($isLeftUnchosen)
+			{
+				$previous['Properties'] = $this->withoutPath($previous['Properties'], $path);
+				$next['Properties'] = $this->withoutPath($next['Properties'], $path);
 			}
 		}
 
 		return [$previous, $next];
 	}
 
-	private function blockPaths(array $state): array
+	/**
+	 * The place of a setting among the properties of an activity: its own key, or a key inside a set of fields
+	 * the history reads as settings of the activity ({@see TemplateChangeDiffBuilder::isFieldsDictionary()}).
+	 *
+	 * @param array<string, SettingDescriptor> $settings
+	 */
+	private function findSettingPath(array $properties, string $key, array $settings): ?array
+	{
+		if (array_key_exists($key, $properties))
+		{
+			return [$key];
+		}
+
+		foreach ($properties as $property => $value)
+		{
+			$isFieldsDictionary = !isset($settings[$property])
+				&& TemplateChangeDiffBuilder::isFieldsDictionary($value, $settings);
+			if ($isFieldsDictionary && array_key_exists($key, $value))
+			{
+				return [$property, $key];
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * A value a person leaves in a hidden setting without choosing it: nothing, the default of the setting
+	 * or the value the setting is cleared to.
+	 */
+	private function isLeftUnchosen(mixed $value, ?SettingDescriptor $setting): bool
+	{
+		return TemplateChangeDiffBuilder::isEmptyHistoryValue($value) || $setting?->isUnchosenValue($value) === true;
+	}
+
+	private function withoutPath(array $source, array $path): array
+	{
+		$key = array_shift($path);
+		if ($path === [])
+		{
+			unset($source[$key]);
+		}
+		elseif (is_array($source[$key] ?? null))
+		{
+			$source[$key] = $this->withoutPath($source[$key], $path);
+		}
+
+		return $source;
+	}
+
+	private function blockKeys(array $state): array
 	{
 		$blocks = $state['TEMPLATE'][0]['Children'] ?? null;
-		$paths = [];
+		$keys = [];
 		foreach (is_array($blocks) ? $blocks : [] as $key => $block)
 		{
 			$id = TemplateChangeDiffBuilder::getBlockId($block);
 			if ($id !== null)
 			{
-				$paths[$id][] = ['TEMPLATE', 0, 'Children', $key];
+				$keys[$id][] = $key;
 			}
 		}
 
-		return $paths;
+		return $keys;
 	}
 
 	private function activityPaths(array $activity): \Generator

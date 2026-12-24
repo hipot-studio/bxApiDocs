@@ -56,12 +56,19 @@ final class BlackholeAppLinkDetector
 
 		$path = rtrim($uri->getPath(), '/');
 
-		return $this->appLinkCache->remember(
-			$host,
-			$path,
-			fn (): ?int => $this->catalogItemRepository->findIdByViewAddress($host, $path)
-				?? ($path === '' && str_starts_with($host, 'app-') && $this->belongsToVibecodeServer($host) ? 0 : null),
-		);
+		$ids = $this->appLinkCache->remember($host, function () use ($host, $path): ?array {
+			$ids = $this->catalogItemRepository->findIdsByViewHost($host);
+			return $ids !== [] || ($path === '' && str_starts_with($host, 'app-') && $this->belongsToVibecodeServer($host))
+				? $ids
+				: null;
+		});
+
+		while ($path !== '' && !isset($ids[$path]))
+		{
+			$path = substr($path, 0, strrpos($path, '/'));
+		}
+
+		return $ids[$path] ?? null;
 	}
 
 	public function getServerBaseDomains(): array

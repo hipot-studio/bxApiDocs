@@ -44,6 +44,7 @@ final class AccessRightsProvider implements Provider
 	private ?array $rolePermissions = null;
 	private ?bool $lazyTemplatesUsable = null;
 	private ?bool $templateAdmin = null;
+	private ?bool $canConfigure = null;
 
 	/**
 	 * @param null|bool $ownSentinelExpressible answer of another render this snapshot has to obey, null to ask
@@ -234,7 +235,7 @@ final class AccessRightsProvider implements Provider
 	 */
 	private function getAllSelectableByPermission(): array
 	{
-		if (!$this->withVariables || !$this->scopeValidator->canConfigure($this->resolveUserId()))
+		if (!$this->withVariables || !$this->canConfigure())
 		{
 			return [];
 		}
@@ -253,7 +254,7 @@ final class AccessRightsProvider implements Provider
 		}
 
 		$this->variablesMap = [];
-		if (!$this->withVariables || !$this->scopeValidator->canConfigure($this->resolveUserId()))
+		if (!$this->withVariables || !$this->canConfigure())
 		{
 			return $this->variablesMap;
 		}
@@ -277,6 +278,11 @@ final class AccessRightsProvider implements Provider
 		}
 
 		return $this->variablesMap;
+	}
+
+	private function canConfigure(): bool
+	{
+		return $this->canConfigure ??= $this->scopeValidator->canConfigure($this->resolveUserId());
 	}
 
 	/**

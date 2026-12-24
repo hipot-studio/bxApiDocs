@@ -11,6 +11,7 @@ use Bitrix\VisualEditor\Public\Adapter\AdapterRegistry;
 use Bitrix\VisualEditor\Public\Adapter\EditorAdapterInterface;
 use Bitrix\VisualEditor\Public\Adapter\EditorCapabilities;
 use Bitrix\VisualEditor\Public\Adapter\EditorCapabilitiesInterface;
+use Bitrix\VisualEditor\Public\Adapter\EditorRefusal;
 
 final class SaveFile
 {
@@ -58,8 +59,9 @@ final class SaveFile
 		if (!is_string($baseline))
 		{
 			Loc::loadMessages(__DIR__ . '/ReadFile.php');
+			$message = (string)Loc::getMessage('VISUALEDITOR_READ_ERROR');
 
-			return (new Result())->addError(new Error(Loc::getMessage('VISUALEDITOR_READ_ERROR'), 'read-error'));
+			return (new Result())->addError(new EditorRefusal($message, 'read-error', $message));
 		}
 
 		$processed = (new ChangeSetProcessor())->process($baseline, $changeSet, $capabilities);
@@ -87,11 +89,9 @@ final class SaveFile
 	private function writeRejected(): Result
 	{
 		Loc::loadMessages(__DIR__ . '/../Service/Editor/ChangeSetApplier.php');
+		$message = (string)Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED');
 
-		return (new Result())->addError(new Error(
-			Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'),
-			'write-rejected',
-		));
+		return (new Result())->addError(new EditorRefusal($message, 'write-rejected', $message));
 	}
 
 	private function getCapabilities(EditorAdapterInterface $adapter, array $context): EditorCapabilities

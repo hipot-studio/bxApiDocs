@@ -25,6 +25,11 @@ class UserDataProvider extends DataProvider
 			$actions[] = new CreateChatAction($this->getSettings());
 		}
 
+		if (AssignOfficeAction::isAvailable($this->getSettings()))
+		{
+			$actions[] = new AssignOfficeAction($this->getSettings());
+		}
+
 		return [
 			...$actions,
 			new UserGroupAction($this->getSettings()),

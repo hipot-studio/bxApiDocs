@@ -282,10 +282,8 @@ final class ValidationContext
 	 *        class or with a plain node. There is nothing to restore it from, so a block of the pool class under such
 	 *        an id is judged as the node it was saved as, through the catalog and its EXCLUDED barrier, as before
 	 * @param bool $poolAuthoringAvailable whether a block of the pool class under an id no pool of the handed graph
-	 *        carries is accepted as a new pool. The entry raises it for the external agent alone and from the rollout
-	 *        flag of the pool itself, not from the cache of descriptions: that cache lifts EXCLUDED by the published
-	 *        version, which would let a new pool into a template that has a published pool. Lowered, such a block is
-	 *        refused as an unknown type
+	 *        carries is accepted as a new pool. The entry raises it for the external agent alone, not from the cache
+	 *        of descriptions. Lowered, such a block is refused as an unknown type
 	 */
 	public function __construct(
 		public readonly DocumentDescription $documentType,

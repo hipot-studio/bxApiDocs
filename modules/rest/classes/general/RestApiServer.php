@@ -719,6 +719,15 @@ class CRestApiServer extends CRestServer
 		return ['error' => $this->error->output($this->responseLanguage)];
 	}
 
+	/**
+	 * Returns whether a V3 batch executed at least one item.
+	 * A failed item turns the whole V3 batch into an error, so a successful answer lists only executed items.
+	 */
+	protected function hasExecutedBatchCommand(mixed $data): bool
+	{
+		return is_array($data) && !empty($data['result']);
+	}
+
 	private function convertLegacyRestExceptionToOutput(LegacyRestException $exception): array
 	{
 		return array_merge(

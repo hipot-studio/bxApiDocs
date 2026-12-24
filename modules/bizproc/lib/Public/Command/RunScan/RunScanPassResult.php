@@ -45,6 +45,11 @@ final class RunScanPassResult extends Result
 	/** @var array<string, array<string, int>> */
 	private array $sources = [];
 
+	/** @var array<string, true> the sources that ask for the frequent passes of the catch-up */
+	private array $catchingUp = [];
+
+	private float $passSeconds = 0.0;
+
 	public function skip(string $reason): self
 	{
 		$this->skipReason = $reason;
@@ -71,6 +76,37 @@ final class RunScanPassResult extends Result
 		$this->sources[$source][$counter] += $count;
 
 		return $this;
+	}
+
+	/**
+	 * The source catches up with its queue and fires: the next pass is due sooner.
+	 */
+	public function markCatchingUp(string $source): self
+	{
+		$this->catchingUp[$source] = true;
+
+		return $this;
+	}
+
+	/**
+	 * Whether a source of the pass asks for the frequent passes of the catch-up; a skipped pass asks for none.
+	 */
+	public function isCatchingUp(): bool
+	{
+		return $this->skipReason === null && $this->catchingUp !== [];
+	}
+
+	public function setPassSeconds(float $seconds): self
+	{
+		$this->passSeconds = $seconds;
+
+		return $this;
+	}
+
+	/** The time the pass took, in seconds. */
+	public function getPassSeconds(): float
+	{
+		return $this->passSeconds;
 	}
 
 	public function getCandidates(): int

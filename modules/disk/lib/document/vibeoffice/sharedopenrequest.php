@@ -18,7 +18,9 @@ final class SharedOpenRequest
 
 	public static function isValid(array $body): bool
 	{
-		return self::hasOnly($body, ['user', 'grant', 'document', 'editor', 'host_open_id', 'client'])
+		return self::hasOnly($body, ['user', 'grant', 'document', 'editor', 'host_open_id', 'client', 'ended_editor_key'])
+			&& (!array_key_exists('ended_editor_key', $body)
+				|| self::isValidEndedEditorKey($body['ended_editor_key']))
 			&& self::hasOnly($body['user'] ?? null, ['id', 'name'])
 			&& self::hasOnly($body['grant'] ?? null, ['mode', 'expires_at'])
 			&& self::hasOnly($body['document'] ?? null, ['title', 'permissions', 'url', 'filetype', 'source_version'])
@@ -28,8 +30,36 @@ final class SharedOpenRequest
 			&& self::hasOnly($body['client'] ?? [], ['origin'])
 			&& is_string($body['host_open_id'] ?? null)
 			&& is_string($body['user']['id'] ?? null)
-			&& ($body['grant']['mode'] ?? null) === 'edit'
+			&& in_array($body['grant']['mode'] ?? null, ['edit', 'view'], true)
 			&& strlen(Json::encode($body)) <= self::MAX_BODY_BYTES;
+	}
+
+	public static function isValidEndedEditorKey(mixed $key): bool
+	{
+		return is_string($key)
+			&& preg_match('/\A[A-Za-z0-9_-]{43}\.(0|[1-9][0-9]{0,18})\z/', $key, $parts) === 1
+			&& (strlen($parts[1]) < 19 || strcmp($parts[1], '9223372036854775807') <= 0);
+	}
+
+	public static function maskSourceAuthorization(array $body): ?array
+	{
+		$url = $body['document']['url'] ?? null;
+		$maskedUrl = is_string($url) ? OpenFingerprint::maskUrl($url) : null;
+		if ($maskedUrl === null || $maskedUrl === $url)
+		{
+			return null;
+		}
+		$body['document']['url'] = $maskedUrl;
+
+		return $body;
+	}
+
+	public static function restoreSourceAuthorization(array $snapshot, string $signedUrl): ?array
+	{
+		$body = $snapshot;
+		$body['document']['url'] = $signedUrl;
+
+		return self::maskSourceAuthorization($body) === $snapshot ? $body : null;
 	}
 
 	public static function refreshSourceUrl(array $body, array $freshDocument, int $now): array

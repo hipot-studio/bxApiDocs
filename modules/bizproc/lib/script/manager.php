@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Script;
 
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
 use Bitrix\Bizproc\Script\Entity\EO_ScriptQueue;
 use Bitrix\Bizproc\Script\Entity\ScriptQueueDocumentTable;
 use Bitrix\Bizproc\Script\Entity\ScriptQueueTable;
@@ -370,7 +371,9 @@ class Manager
 
 		$templateParameters = $template->getParameters();
 		$inputParameters = $parameters;
-		if ($templateParameters)
+		// a script is started by a user, so the system start keys are left to the server
+		$userTemplateParameters = SystemParameters::withoutSystem((array)$templateParameters);
+		if ($userTemplateParameters)
 		{
 			if (empty($parameters))
 			{
@@ -379,7 +382,7 @@ class Manager
 
 			$errors = [];
 			$parameters = \CBPWorkflowTemplateLoader::checkWorkflowParameters(
-				$templateParameters,
+				$userTemplateParameters,
 				$parameters,
 				$template->getDocumentComplexType(),
 				$errors
@@ -389,6 +392,12 @@ class Manager
 				return $result->addInvalidParameterErrors($errors);
 			}
 		}
+		else
+		{
+			// nothing to take from the user: any value, even grouped by the template id, would reach the starter
+			$parameters = [];
+		}
+		$parameters = SystemParameters::shield($parameters, (array)$templateParameters);
 
 		$documentIds = array_unique($documentIds);
 		$fileNames = [];

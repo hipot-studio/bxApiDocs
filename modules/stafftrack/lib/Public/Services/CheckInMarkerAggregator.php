@@ -3,7 +3,9 @@
 namespace Bitrix\StaffTrack\Public\Services;
 
 use Bitrix\Main\Diag\LoggerFactory;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Internal\Entity\CheckInType;
+use Bitrix\StaffTrack\Public\Command\Office\AcceptWebPresenceSignal;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -18,8 +20,12 @@ class CheckInMarkerAggregator
 	private const DESCRIPTION_ENTER = 'ENTER';
 	private const DESCRIPTION_LEAVE = 'LEAVE';
 
+	private const RUN_FORWARD = 1;
+	private const RUN_BACKWARD = -1;
+
 	private const MERGE_RADIUS_METERS = 30;
 	private const STOP_RADIUS_METERS = 50;
+	private const CROSS_SOURCE_MERGE_RADIUS_METERS = 100;
 	// Silence splits a visit, in step with CheckInProvider::GAP_THRESHOLD_SEC: how long the track may
 	// confirm nothing before a manual check-in and a stay at the same place count as two visits.
 	private const MERGE_UNSEEN_GAP_MAX_SEC = 1800;
@@ -34,12 +40,19 @@ class CheckInMarkerAggregator
 	private ?LoggerInterface $logger = null;
 
 	/**
-	 * @param array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int}> $events
-	 * @return array<int, array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int, endTimestamp: int}>
+	 * @param array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int, source?: int, divergent?: bool}> $events
+	 * @return array<int, array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int, endTimestamp: int, sources: list<int>, divergent: bool}>
 	 */
-	public function buildMarkers(array $events, ?int $dayCloseTimestamp = null): array
+	public function buildMarkers(
+		array $events,
+		?int $dayCloseTimestamp = null,
+		?int $workDayClosedAt = null,
+	): array
 	{
-		$items = $this->collapseAutoCheckIns($events, $dayCloseTimestamp);
+		$items = $this->mergeStaysAcrossSources($this->extendLastWebStayToDayClose(
+			$this->collapseAutoCheckIns($events, $dayCloseTimestamp),
+			$workDayClosedAt,
+		));
 		$merged = $this->mergeManualWithStays($items);
 
 		return $this->filterTechnical($merged);
@@ -50,12 +63,12 @@ class CheckInMarkerAggregator
 	 * of every manual check-in and stay isNear() lets be one stop. A superset of the pairs the merge really
 	 * evaluates - a span too many costs rows and changes no marker. Only marker events of $events are read.
 	 *
-	 * @param array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int}> $events
+	 * @param array<int, array{id: int, entityType: int, description: string, latitude: ?float, longitude: ?float, address: string, timestamp: int, userTimezone: int, source?: int}> $events
 	 * @return array<int, array{0: int, 1: int}> disjoint spans (low, high), the bounds themselves excluded
 	 */
 	public function collectMergeGapIntervals(array $events, ?int $dayCloseTimestamp = null): array
 	{
-		$items = $this->collapseAutoCheckIns($events, $dayCloseTimestamp);
+		$items = $this->mergeStaysAcrossSources($this->collapseAutoCheckIns($events, $dayCloseTimestamp));
 
 		$manuals = [];
 		$stays = [];
@@ -110,7 +123,7 @@ class CheckInMarkerAggregator
 			$last = array_key_last($merged);
 			if ($last !== null && $low <= $merged[$last][1])
 			{
-				$merged[$last][1] = max($merged[$last][1], $high);
+				$merged[$last] = [$merged[$last][0], max($merged[$last][1], $high)];
 				continue;
 			}
 
@@ -129,63 +142,113 @@ class CheckInMarkerAggregator
 		$events = $this->ensureOrderedByTime($events);
 
 		$items = [];
-		$openEnter = null;
-		$coveredUntil = null;
+		$openEnters = [];
+		$coveredUntil = [];
 
 		foreach ($events as $event)
 		{
+			$source = self::sourceOf($event);
+
 			// A manual check-in never closes an open stay: the real LEAVE stays the visit boundary,
 			// the same open-enter model as DailyStatsUpdater::calculateDelta().
 			if ($event['entityType'] === CheckInType::MANUAL->value)
 			{
 				$items[] = $this->makeManual($event);
-				$coveredUntil = $this->extendCoverage($coveredUntil, $event['timestamp']);
+				$coveredUntil[$source] = $this->extendCoverage($coveredUntil[$source] ?? null, $event['timestamp']);
 				continue;
 			}
 
 			if ($event['description'] === self::DESCRIPTION_ENTER)
 			{
-				if ($openEnter !== null)
+				if (isset($openEnters[$source]))
 				{
 					// The arrival that closes the stay is a record like any other: it carries the coverage
 					// if it follows one closely enough, and it ends the silence otherwise.
 					$items[] = $this->makeStay(
-						$openEnter,
+						$openEnters[$source],
 						$event['timestamp'],
-						$this->extendCoverage($coveredUntil, $event['timestamp']),
+						$this->extendCoverage($coveredUntil[$source] ?? null, $event['timestamp']),
 					);
 				}
 
-				$openEnter = $event;
-				$coveredUntil = $event['timestamp'];
+				$openEnters[$source] = $event;
+				$coveredUntil[$source] = $event['timestamp'];
 				continue;
 			}
 
-			if ($event['description'] === self::DESCRIPTION_LEAVE && $openEnter !== null)
+			if ($event['description'] === self::DESCRIPTION_LEAVE && isset($openEnters[$source]))
 			{
 				// The tracker dates a LEAVE by stayObservedUntil - the moment it last saw the stay -
 				// so a departure of its own answers for the whole stay however silent it was.
-				$items[] = $this->makeStay($openEnter, $event['timestamp'], $event['timestamp']);
-				$openEnter = null;
-				$coveredUntil = null;
+				$items[] = $this->withPointOf(
+					$this->makeStay($openEnters[$source], $event['timestamp'], $event['timestamp']),
+					$event,
+				);
+				unset($openEnters[$source], $coveredUntil[$source]);
 				continue;
 			}
 
 			// Everything else, a departure with no stay behind it included, is a record of the day and
 			// nothing more: it carries the coverage of whatever stay is open, and opens none of its own.
 			$items[] = $this->makeTechnical($event);
-			$coveredUntil = $this->extendCoverage($coveredUntil, $event['timestamp']);
+			$coveredUntil[$source] = $this->extendCoverage($coveredUntil[$source] ?? null, $event['timestamp']);
 		}
 
-		if ($openEnter !== null)
+		uasort($openEnters, static fn (array $a, array $b): int => $a['timestamp'] <=> $b['timestamp']);
+
+		foreach ($openEnters as $source => $openEnter)
 		{
 			$closeTimestamp = $this->resolveOpenEnterClose($openEnter, $dayCloseTimestamp);
 			$items[] = $this->makeStay(
 				$openEnter,
 				$closeTimestamp,
-				$this->extendCoverage($coveredUntil, $closeTimestamp),
+				$this->extendCoverage($coveredUntil[$source] ?? null, $closeTimestamp),
 			);
 		}
+
+		return $items;
+	}
+
+	/**
+	 * @param array<int, array> $items
+	 * @return array<int, array>
+	 */
+	private function extendLastWebStayToDayClose(array $items, ?int $workDayClosedAt): array
+	{
+		if ($workDayClosedAt === null || $items === [])
+		{
+			return $items;
+		}
+
+		$lastKey = null;
+		$isLastAlone = false;
+		foreach ($items as $key => $item)
+		{
+			if ($lastKey === null || $item['endTimestamp'] > $items[$lastKey]['endTimestamp'])
+			{
+				$lastKey = $key;
+				$isLastAlone = true;
+			}
+			elseif ($item['endTimestamp'] === $items[$lastKey]['endTimestamp'])
+			{
+				$isLastAlone = false;
+			}
+		}
+
+		$last = $items[$lastKey];
+		if (
+			!$isLastAlone
+			|| $last['kind'] !== self::KIND_STAY
+			|| $last['sources'] !== [CheckInSource::WEB->value]
+			|| $workDayClosedAt <= $last['endTimestamp']
+			|| $workDayClosedAt - $last['endTimestamp'] > AcceptWebPresenceSignal::STAY_GAP_MAX_SEC
+		)
+		{
+			return $items;
+		}
+
+		$items[$lastKey]['endTimestamp'] = $workDayClosedAt;
+		$items[$lastKey]['duration'] = $workDayClosedAt - $last['timestamp'];
 
 		return $items;
 	}
@@ -263,9 +326,7 @@ class CheckInMarkerAggregator
 
 	protected function getLogger(): LoggerInterface
 	{
-		// The registry is not asked on purpose: a broken precondition reaches the journal of any portal,
-		// while .settings.php still decides the sink and the level of this id.
-		$this->logger ??= (new LoggerFactory())->createById(self::LOGGER_ID, [], false) ?? new NullLogger();
+		$this->logger ??= (new LoggerFactory())->createById(self::LOGGER_ID) ?? new NullLogger();
 
 		return $this->logger;
 	}
@@ -302,6 +363,8 @@ class CheckInMarkerAggregator
 			'auto' => null,
 			'timestamp' => $enterTimestamp,
 			'endTimestamp' => $closeTimestamp,
+			'sources' => [self::sourceOf($enter)],
+			'divergent' => self::isDivergent($enter),
 		];
 	}
 
@@ -315,6 +378,8 @@ class CheckInMarkerAggregator
 			'auto' => null,
 			'timestamp' => $event['timestamp'],
 			'endTimestamp' => $event['timestamp'],
+			'sources' => [self::sourceOf($event)],
+			'divergent' => self::isDivergent($event),
 		];
 	}
 
@@ -328,7 +393,221 @@ class CheckInMarkerAggregator
 			'auto' => null,
 			'timestamp' => $event['timestamp'],
 			'endTimestamp' => $event['timestamp'],
+			'sources' => [self::sourceOf($event)],
+			'divergent' => self::isDivergent($event),
 		];
+	}
+
+	/**
+	 * @param array<int, array> $items
+	 * @return array<int, array>
+	 */
+	private function mergeStaysAcrossSources(array $items): array
+	{
+		$manualTimestamps = [];
+		foreach ($items as $item)
+		{
+			if ($item['kind'] === self::KIND_MANUAL)
+			{
+				$manualTimestamps[] = $item['timestamp'];
+			}
+		}
+
+		$result = [];
+		$groups = [];
+
+		foreach ($items as $item)
+		{
+			if ($item['kind'] !== self::KIND_STAY)
+			{
+				$result[] = $item;
+				continue;
+			}
+
+			$matchedKeys = [];
+			foreach ($groups as $key => $members)
+			{
+				if ($this->continuesAnyMemberAcrossSources($members, $item, $manualTimestamps))
+				{
+					$matchedKeys[] = $key;
+				}
+			}
+
+			if ($matchedKeys === [])
+			{
+				$result[] = $item;
+				$groups[array_key_last($result)] = [$item];
+				continue;
+			}
+
+			sort($matchedKeys);
+			$groupKey = $matchedKeys[0];
+			$members = [];
+			foreach ($matchedKeys as $key)
+			{
+				$members = [...$members, ...$groups[$key]];
+				unset($groups[$key], $result[$key]);
+			}
+			$members[] = $item;
+
+			$groups[$groupKey] = $members;
+			$result[$groupKey] = $this->joinAllStays($members);
+		}
+
+		ksort($result);
+
+		return array_values($result);
+	}
+
+	/**
+	 * @param list<array> $members
+	 * @param int[] $manualTimestamps
+	 */
+	private function continuesAnyMemberAcrossSources(array $members, array $stay, array $manualTimestamps): bool
+	{
+		$source = self::sourceOf($stay['event']);
+		foreach ($members as $member)
+		{
+			if (
+				self::sourceOf($member['event']) !== $source
+				&& $this->continuesStayAcrossSources($member, $stay, $manualTimestamps)
+			)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param non-empty-list<array> $members
+	 */
+	private function joinAllStays(array $members): array
+	{
+		usort($members, static fn (array $a, array $b): int => $a['timestamp'] <=> $b['timestamp']);
+
+		$joined = $members[0];
+		foreach (array_slice($members, 1) as $member)
+		{
+			$joined = $this->joinStays($joined, $member);
+		}
+
+		return $joined;
+	}
+
+	/**
+	 * @param int[] $manualTimestamps
+	 */
+	private function continuesStayAcrossSources(array $previous, array $next, array $manualTimestamps): bool
+	{
+		$gapStart = min($previous['endTimestamp'], $next['endTimestamp']);
+		$gapEnd = max($previous['timestamp'], $next['timestamp']);
+
+		if (
+			$previous['divergent']
+			|| $next['divergent']
+			|| $gapEnd - $gapStart > self::MERGE_UNSEEN_GAP_MAX_SEC
+		)
+		{
+			return false;
+		}
+
+		foreach ($manualTimestamps as $timestamp)
+		{
+			if ($timestamp > $gapStart && $timestamp < $gapEnd)
+			{
+				return false;
+			}
+		}
+
+		$first = $previous['event'];
+		$second = $next['event'];
+
+		if (
+			$first['latitude'] !== null && $first['longitude'] !== null
+			&& $second['latitude'] !== null && $second['longitude'] !== null
+		)
+		{
+			$distance = $this->flatDistanceInMeters(
+				$first['latitude'],
+				$first['longitude'],
+				$second['latitude'],
+				$second['longitude'],
+			);
+
+			if ($distance <= self::CROSS_SOURCE_MERGE_RADIUS_METERS)
+			{
+				return true;
+			}
+		}
+
+		return $first['address'] !== '' && $first['address'] === $second['address'];
+	}
+
+	private function joinStays(array $previous, array $next): array
+	{
+		if ($next['timestamp'] < $previous['timestamp'])
+		{
+			[$previous, $next] = [$next, $previous];
+		}
+
+		$start = $previous['timestamp'];
+		$end = max($previous['endTimestamp'], $next['endTimestamp']);
+		$previousObservedUntil = $start + (int)$previous['observedDuration'];
+		$observedUntil = $previousObservedUntil >= $previous['endTimestamp']
+			? max($previousObservedUntil, $next['timestamp'] + (int)$next['observedDuration'])
+			: $previousObservedUntil
+		;
+
+		return $this->withPointsOf($this->makeStay($previous['event'], $end, $observedUntil), $previous, $next);
+	}
+
+	private function withPointOf(array $item, array $event): array
+	{
+		$item['sources'] = self::orderSources([...$item['sources'], self::sourceOf($event)]);
+		$item['divergent'] = $item['divergent'] || self::isDivergent($event);
+
+		return $item;
+	}
+
+	private function withPointsOf(array $item, array ...$parts): array
+	{
+		$sources = $item['sources'];
+		foreach ($parts as $part)
+		{
+			$sources = [...$sources, ...$part['sources']];
+			$item['divergent'] = $item['divergent'] || $part['divergent'];
+		}
+		$item['sources'] = self::orderSources($sources);
+
+		return $item;
+	}
+
+	/**
+	 * @param array<int> $sources
+	 * @return list<int>
+	 */
+	private static function orderSources(array $sources): array
+	{
+		$sources = array_values(array_unique($sources));
+		usort(
+			$sources,
+			static fn (int $a, int $b): int
+				=> ($b === CheckInSource::MOBILE->value) <=> ($a === CheckInSource::MOBILE->value) ?: $a <=> $b,
+		);
+
+		return $sources;
+	}
+
+	private static function sourceOf(array $event): int
+	{
+		return (int)($event['source'] ?? CheckInSource::MOBILE->value);
+	}
+
+	private static function isDivergent(array $event): bool
+	{
+		return (bool)($event['divergent'] ?? false);
 	}
 
 	/**
@@ -337,44 +616,8 @@ class CheckInMarkerAggregator
 	 */
 	private function mergeManualWithStays(array $items): array
 	{
-		$technical = array_values(array_filter($items, static fn (array $it): bool => $it['kind'] === self::KIND_TECHNICAL));
-
-		$manualKeys = [];
-		$stayKeys = [];
-		foreach ($items as $key => $item)
-		{
-			if ($item['kind'] === self::KIND_MANUAL)
-			{
-				$manualKeys[] = $key;
-			}
-			elseif ($item['kind'] === self::KIND_STAY)
-			{
-				$stayKeys[] = $key;
-			}
-		}
-
-		usort($manualKeys, static fn (int $a, int $b): int => $items[$a]['timestamp'] <=> $items[$b]['timestamp']);
-
-		$consumedStay = [];
-		$mergedManual = [];
-
-		foreach ($manualKeys as $manualKey)
-		{
-			$manual = $items[$manualKey];
-
-			foreach ($this->sortStayKeysByGap($manual, $stayKeys, $consumedStay, $items) as $stayKey)
-			{
-				$stay = $items[$stayKey];
-				if (!$this->isSameVisit($manual, $stay, $technical))
-				{
-					continue;
-				}
-
-				$consumedStay[$stayKey] = true;
-				$mergedManual[$manualKey] = $stayKey;
-				break;
-			}
-		}
+		$mergedManual = $this->pairManualsWithStays($items);
+		$consumedStay = array_flip($mergedManual);
 
 		$result = [];
 		foreach ($items as $key => $item)
@@ -397,31 +640,222 @@ class CheckInMarkerAggregator
 	}
 
 	/**
-	 * Candidates are ordered by the time gap, so the closest stay is still preferred, but a stay
-	 * rejected by isSameVisit() no longer blocks the remaining ones.
+	 * Which stay each manual check-in takes. The pairs go the closest in time first: a stay goes to the manual
+	 * check-in nearest to it, so a series of check-ins before the arrival hands it to the last one. A tie goes
+	 * to the earlier manual check-in, then to the earlier stay. A pair is taken while both of its ends are free
+	 * and isSameVisit() finds one visit; a pair it rejects does not block the remaining ones.
 	 *
-	 * @param array<int, int> $stayKeys
-	 * @param array<int, bool> $consumedStay
+	 * The pairs are never listed: over a period of visits to one office every manual check-in is near every
+	 * stay. Each manual check-in walks the stays in two runs that already follow its gap, see nextPairOfRun(),
+	 * and a heap holds the head of every run - two pairs per manual check-in at most, ordered as the gap
+	 * orders them. A run steps over the stays already taken and ends once its manual check-in is taken.
+	 *
 	 * @param array<int, array> $items
-	 * @return array<int, int>
+	 * @return array<int, int> the stay key by the key of the manual check-in that takes it
 	 */
-	private function sortStayKeysByGap(array $manual, array $stayKeys, array $consumedStay, array $items): array
+	private function pairManualsWithStays(array $items): array
 	{
-		$candidates = [];
-		foreach ($stayKeys as $stayKey)
+		$technical = array_values(
+			array_filter($items, static fn (array $it): bool => $it['kind'] === self::KIND_TECHNICAL),
+		);
+
+		$manualKeys = [];
+		$stayKeys = [];
+		foreach ($items as $key => $item)
 		{
-			if (!isset($consumedStay[$stayKey]))
+			if ($item['kind'] === self::KIND_MANUAL)
 			{
-				$candidates[] = $stayKey;
+				$manualKeys[] = $key;
+			}
+			elseif ($item['kind'] === self::KIND_STAY)
+			{
+				$stayKeys[] = $key;
 			}
 		}
 
-		usort(
-			$candidates,
-			fn (int $a, int $b): int => $this->timeGap($manual, $items[$a]) <=> $this->timeGap($manual, $items[$b]),
-		);
+		[$staysByStart, $reachByStart, $staysByEnd, $endsByEnd] = $this->orderStayRuns($items, $stayKeys);
+		$runs = [self::RUN_FORWARD => $staysByStart, self::RUN_BACKWARD => $staysByEnd];
 
-		return $candidates;
+		$heads = $this->createPairHeap();
+		$consumedStay = [];
+		$mergedManual = [];
+		foreach ($manualKeys as $manualKey)
+		{
+			$timestamp = $items[$manualKey]['timestamp'];
+			$firstPositions = [
+				self::RUN_FORWARD => $this->firstIndexAtLeast($reachByStart, $timestamp),
+				self::RUN_BACKWARD => $this->firstIndexAtLeast($endsByEnd, $timestamp) - 1,
+			];
+			foreach ($firstPositions as $direction => $position)
+			{
+				$head = $this->nextPairOfRun($items, $runs, $direction, $position, $manualKey, $consumedStay);
+				if ($head !== null)
+				{
+					$heads->insert($head);
+				}
+			}
+		}
+
+		while (!$heads->isEmpty())
+		{
+			[, , , $manualKey, $stayKey, $direction, $position] = $heads->extract();
+			if (isset($mergedManual[$manualKey]))
+			{
+				continue;
+			}
+
+			if (!isset($consumedStay[$stayKey]) && $this->isSameVisit($items[$manualKey], $items[$stayKey], $technical))
+			{
+				$consumedStay[$stayKey] = true;
+				$mergedManual[$manualKey] = $stayKey;
+				continue;
+			}
+
+			$position += $direction;
+			$head = $this->nextPairOfRun($items, $runs, $direction, $position, $manualKey, $consumedStay);
+			if ($head !== null)
+			{
+				$heads->insert($head);
+			}
+		}
+
+		return $mergedManual;
+	}
+
+	/**
+	 * The heads of the runs compare as tuples: the gap, the time of the manual check-in, the time of the stay,
+	 * then their keys, which no two pairs share. That is the order of the merge, the rest only finds the run.
+	 *
+	 * @return \SplMinHeap<array{0: int, 1: int, 2: int, 3: int, 4: int, 5: int, 6: int}>
+	 */
+	protected function createPairHeap(): \SplMinHeap
+	{
+		return new \SplMinHeap();
+	}
+
+	/**
+	 * The stays in the two orders the runs walk. Forward: by start, with the farthest moment reached so far,
+	 * whatever the ends of the stays before. Backward: by end, the later start first within an equal end, so
+	 * that a walk from the end down meets the earlier start first.
+	 *
+	 * @param array<int, array> $items
+	 * @param list<int> $stayKeys
+	 * @return array{0: list<int>, 1: list<int>, 2: list<int>, 3: list<int>} stays by start, their reach,
+	 *   stays by end and their ends
+	 */
+	private function orderStayRuns(array $items, array $stayKeys): array
+	{
+		$starts = [];
+		$ends = [];
+		foreach ($stayKeys as $stayKey)
+		{
+			$starts[] = $items[$stayKey]['timestamp'];
+			$ends[] = $items[$stayKey]['endTimestamp'];
+		}
+
+		$staysByStart = $stayKeys;
+		$startsByStart = $starts;
+		array_multisort($startsByStart, $staysByStart);
+
+		$reachByStart = [];
+		$reach = PHP_INT_MIN;
+		foreach ($staysByStart as $stayKey)
+		{
+			$reach = max($reach, $items[$stayKey]['timestamp'], $items[$stayKey]['endTimestamp']);
+			$reachByStart[] = $reach;
+		}
+
+		$staysByEnd = $stayKeys;
+		$endsByEnd = $ends;
+		$startsByEnd = $starts;
+		array_multisort($endsByEnd, SORT_ASC, $startsByEnd, SORT_DESC, $staysByEnd, SORT_DESC);
+
+		return [$staysByStart, $reachByStart, $staysByEnd, $endsByEnd];
+	}
+
+	/**
+	 * The next pair of the manual check-in in its run, from the position on. The forward run walks the stays
+	 * by start and takes the ones the manual check-in is not after: the gap is zero inside a stay and grows
+	 * with the start past it. The backward run walks the stays by end down and takes the ones that are over
+	 * before the manual check-in: the gap grows as the end goes back. Both meet the earlier start first
+	 * within an equal gap. isNear() is asked once per pair the run meets, after the cheaper checks.
+	 *
+	 * @param array<int, array> $items
+	 * @param array<int, list<int>> $runs stay keys in the order of each run, by its direction
+	 * @param array<int, true> $consumedStay
+	 * @return ?array{0: int, 1: int, 2: int, 3: int, 4: int, 5: int, 6: int} the gap, the time of the manual
+	 *   check-in, the time of the stay, their keys, then the direction and the position of the run
+	 */
+	private function nextPairOfRun(
+		array $items,
+		array $runs,
+		int $direction,
+		int $position,
+		int $manualKey,
+		array $consumedStay,
+	): ?array
+	{
+		$manual = $items[$manualKey];
+		$run = $runs[$direction];
+		$isBackward = $direction === self::RUN_BACKWARD;
+		for (; isset($run[$position]); $position += $direction)
+		{
+			$stayKey = $run[$position];
+			$stay = $items[$stayKey];
+			if (
+				isset($consumedStay[$stayKey])
+				|| $this->isStayOverBefore($stay, $manual) !== $isBackward
+				|| !$this->isNear($manual['event'], $stay['event'])
+			)
+			{
+				continue;
+			}
+
+			return [
+				$this->timeGap($manual, $stay),
+				$manual['timestamp'],
+				$stay['timestamp'],
+				$manualKey,
+				$stayKey,
+				$direction,
+				$position,
+			];
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the stay started and ended before the manual check-in: the one case of gapInterval() where
+	 * the gap is measured from the end of the stay and is not empty.
+	 */
+	private function isStayOverBefore(array $stay, array $manual): bool
+	{
+		return $stay['timestamp'] < $manual['timestamp'] && $stay['endTimestamp'] < $manual['timestamp'];
+	}
+
+	/**
+	 * @param list<int> $values ordered from the least
+	 */
+	private function firstIndexAtLeast(array $values, int $bound): int
+	{
+		$low = 0;
+		$high = count($values);
+
+		while ($low < $high)
+		{
+			$middle = intdiv($low + $high, 2);
+			if ($values[$middle] < $bound)
+			{
+				$low = $middle + 1;
+			}
+			else
+			{
+				$high = $middle;
+			}
+		}
+
+		return $low;
 	}
 
 	private function timeGap(array $manual, array $stay): int
@@ -456,11 +890,6 @@ class CheckInMarkerAggregator
 	 */
 	private function isSameVisit(array $manual, array $stay, array $technical): bool
 	{
-		if (!$this->isNear($manual['event'], $stay['event']))
-		{
-			return false;
-		}
-
 		[$low, $high] = $this->gapInterval($manual, $stay);
 		$center = $this->stopCenter($manual['event'], $stay['event']);
 		$isSilenceLimited = $high - $low > self::MERGE_UNSEEN_GAP_MAX_SEC;
@@ -593,12 +1022,14 @@ class CheckInMarkerAggregator
 			],
 			'timestamp' => min($manual['timestamp'], $stay['timestamp']),
 			'endTimestamp' => max($manual['timestamp'], $stay['endTimestamp']),
+			'sources' => self::orderSources([...$manual['sources'], ...$stay['sources']]),
+			'divergent' => $manual['divergent'] || $stay['divergent'],
 		];
 	}
 
 	/**
 	 * @param array<int, array> $items
-	 * @return array<int, array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int, endTimestamp: int}>
+	 * @return array<int, array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int, endTimestamp: int, sources: list<int>, divergent: bool}>
 	 */
 	private function filterTechnical(array $items): array
 	{
@@ -618,6 +1049,8 @@ class CheckInMarkerAggregator
 				'auto' => $it['auto'],
 				'timestamp' => $it['timestamp'],
 				'endTimestamp' => $it['endTimestamp'],
+				'sources' => $it['sources'],
+				'divergent' => $it['divergent'],
 			],
 			$markers,
 		);

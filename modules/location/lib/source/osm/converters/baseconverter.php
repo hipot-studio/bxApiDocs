@@ -28,6 +28,21 @@ abstract class BaseConverter
 	/** @var int */
 	protected const COUNTRY_ADMIN_LEVEL = 2;
 
+	/** @var string[] */
+	private const MAJOR_SETTLEMENT_TYPES = ['city', 'town', 'village'];
+
+	/** @var int */
+	private const CITY_RANK_ADDRESS = 16;
+
+	/** @var int */
+	private const TOWN_RANK_ADDRESS = 18;
+
+	/** @var int */
+	private const HOUSE_RANK_ADDRESS = 28;
+
+	/** @var int */
+	private const MIN_ADDRESS_LINE_2_RANK_ADDRESS = 29;
+
 	/** @var array */
 	protected $details = [];
 
@@ -374,8 +389,8 @@ abstract class BaseConverter
 			$componentPlaceType = $this->getAddressComponentPlaceType($addressComponent);
 
 			$isItself = (
-				$this->details['osm_type'] === $addressComponent['osm_type']
-				&& $this->details['osm_id'] === $addressComponent['osm_id']
+				$this->details['osm_type'] === ($addressComponent['osm_type'] ?? null)
+				&& $this->details['osm_id'] === ($addressComponent['osm_id'] ?? null)
 			);
 
 			if ($isItself && in_array($componentPlaceType, $settlementTypePriorityList, true))
@@ -416,16 +431,73 @@ abstract class BaseConverter
 	 */
 	protected function getLocalityConcrete(): ?array
 	{
-		$addressComponent = $this->getLocalityByTypes(['R', 'W']);
+		$settlementTypes = $this->getSettlementTypes();
+		$majorSettlementTypes = array_values(array_intersect($settlementTypes, self::MAJOR_SETTLEMENT_TYPES));
+		$minorSettlementTypes = array_values(array_diff($settlementTypes, $majorSettlementTypes));
+
+		$addressComponent = $this->getLocalityBySettlementTypes($majorSettlementTypes);
 		if ($addressComponent)
 		{
 			return $addressComponent;
 		}
 
-		$addressComponent = $this->getLocalityByTypes(['N']);
-		if ($addressComponent)
+		/**
+		 * Nominatim 5 does not return place_type, so a city boundary is no longer marked as a city or a town
+		 */
+		if (!$this->hasPlaceTypes())
 		{
-			return $addressComponent;
+			$addressComponent = $this->getAdministrativeBoundaryByRank(self::CITY_RANK_ADDRESS)
+				?? $this->getAdministrativeBoundaryByRank(self::TOWN_RANK_ADDRESS);
+			if ($addressComponent)
+			{
+				return $addressComponent;
+			}
+		}
+
+		return $this->getLocalityBySettlementTypes($minorSettlementTypes);
+	}
+
+	/**
+	 * @param array $settlementTypes
+	 * @return array|null
+	 */
+	private function getLocalityBySettlementTypes(array $settlementTypes): ?array
+	{
+		return $this->findLocalityByTypes(['R', 'W'], $settlementTypes)
+			?? $this->findLocalityByTypes(['N'], $settlementTypes);
+	}
+
+	/**
+	 * @return bool
+	 */
+	protected function hasPlaceTypes(): bool
+	{
+		foreach ($this->details['address'] as $addressComponent)
+		{
+			if (isset($addressComponent['place_type']))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param int $rank
+	 * @return array|null
+	 */
+	private function getAdministrativeBoundaryByRank(int $rank): ?array
+	{
+		foreach ($this->addressComponents as $addressComponent)
+		{
+			if ($this->isAdministrativeBoundary($addressComponent)
+				&& !isset($addressComponent['place_type'])
+				&& (int)$addressComponent['rank_address'] === $rank
+			)
+			{
+				return $addressComponent;
+			}
 		}
 
 		return null;
@@ -499,7 +571,15 @@ abstract class BaseConverter
 	{
 		foreach ($this->addressComponents as $addressComponent)
 		{
-			if ($addressComponent['rank_address'] == 28)
+			if ($this->isHouseNumberComponent($addressComponent))
+			{
+				return $addressComponent;
+			}
+		}
+
+		foreach ($this->addressComponents as $addressComponent)
+		{
+			if ((int)$addressComponent['rank_address'] === self::HOUSE_RANK_ADDRESS)
 			{
 				return $addressComponent;
 			}
@@ -525,13 +605,28 @@ abstract class BaseConverter
 	{
 		foreach ($this->addressComponents as $addressComponent)
 		{
-			if ($addressComponent['rank_address'] >= 29)
+			if ((int)$addressComponent['rank_address'] >= self::MIN_ADDRESS_LINE_2_RANK_ADDRESS
+				&& !$this->isHouseNumberComponent($addressComponent)
+			)
 			{
 				return $addressComponent;
 			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * The house number component keeps its class and type whatever the rank scale of Nominatim is
+	 *
+	 * @param array $component
+	 * @return bool
+	 */
+	protected function isHouseNumberComponent(array $component): bool
+	{
+		return
+			($component['class'] ?? null) === 'place'
+			&& ($component['type'] ?? null) === 'house_number';
 	}
 
 	/**
@@ -661,13 +756,21 @@ abstract class BaseConverter
 	 */
 	protected function getLocalityByTypes(array $types): ?array
 	{
-		$settlementTypePriorityList = $this->getSettlementTypes();
+		return $this->findLocalityByTypes($types, $this->getSettlementTypes());
+	}
 
+	/**
+	 * @param array $osmTypes
+	 * @param array $settlementTypePriorityList
+	 * @return array|null
+	 */
+	private function findLocalityByTypes(array $osmTypes, array $settlementTypePriorityList): ?array
+	{
 		foreach ($settlementTypePriorityList as $settlementType)
 		{
 			foreach ($this->addressComponents as $addressComponent)
 			{
-				if (!in_array($addressComponent['osm_type'], $types, true))
+				if (!in_array($addressComponent['osm_type'] ?? null, $osmTypes, true))
 				{
 					continue;
 				}

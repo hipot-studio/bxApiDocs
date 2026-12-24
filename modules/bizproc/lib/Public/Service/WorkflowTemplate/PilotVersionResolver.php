@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Service\WorkflowTemplate;
 
-use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\AudienceMatch;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\PilotAudienceCheck;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
@@ -32,9 +31,9 @@ use Psr\Log\LoggerInterface;
  * not an error. The same holds for a refusal of the audience service:
  * a platform that cannot answer must not fail a start.
  *
- * Until the portal has a pilot the audience rule costs nothing: the feature flag is a module option the
- * kernel has already loaded and the presence of a pilot is a cached portal-wide answer, and the common
- * revision is not read either - a start nobody asked the audience about has nothing to keep it for.
+ * Until the portal has a pilot the audience rule costs nothing: the presence of a pilot is a cached
+ * portal-wide answer, and the common revision is not read either - a start nobody asked the audience
+ * about has nothing to keep it for.
  */
 class PilotVersionResolver
 {
@@ -69,7 +68,7 @@ class PilotVersionResolver
 	{
 		$surface = $this->markOf($surface);
 
-		if ($isNonManualStart || !PilotPublicationFeature::isEnabled() || !$this->presence->hasAnyPilot())
+		if ($isNonManualStart || !$this->presence->hasAnyPilot())
 		{
 			return $this->commonChoice($templateId, null, $surface);
 		}
@@ -100,6 +99,39 @@ class PilotVersionResolver
 			$pilot['revision'],
 			$surface,
 		);
+	}
+
+	/**
+	 * List projection of selected pilots. Common/absent choices need no scheme or common revision.
+	 * Each bounded batch costs one membership query and one snapshot query, independent of density.
+	 * @return array<int, VersionChoice>
+	 */
+	public function resolveBatch(array $templateIds, int $initiatorId, ?string $surface): array
+	{
+		$surface = $this->markOf($surface);
+		if (!$templateIds || $initiatorId <= 0 || $surface === null || !$this->presence->hasAnyPilot())
+		{
+			return [];
+		}
+		try
+		{
+			$matched = $this->audienceService->matchTemplatePilotIds($initiatorId, $templateIds);
+		}
+		catch (AudienceUnavailableException $exception)
+		{
+			$this->logAudienceRefusal(0, $exception);
+
+			return [];
+		}
+		$result = [];
+		foreach ($this->pilotRepository->getRuntimeVersions($matched) as $templateId => $pilot)
+		{
+			$result[$templateId] = VersionChoice::pilotRuntime(
+				$templateId, $pilot['executableFields'], $pilot['revision'], $surface,
+			);
+		}
+
+		return $result;
 	}
 
 	/**

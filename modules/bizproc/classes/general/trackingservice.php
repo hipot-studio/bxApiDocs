@@ -364,10 +364,10 @@ class CBPTrackingService extends CBPRuntimeService
 	}
 
 	/**
-	 * The node progress of a run of the new editor is kept for the diagnostics of the run past the skip types,
-	 * the skip record included even while the execution record it stands in for is skipped.
+	 * The node progress of a run in its own debug session is kept for the diagnostics of the run past the skip
+	 * types, the skip record included even while the execution record it stands in for is skipped.
 	 */
-	private function getDiagnosticTrackingPolicy(): Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy
+	protected function getDiagnosticTrackingPolicy(): Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy
 	{
 		$this->diagnosticTrackingPolicy ??= new Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy();
 

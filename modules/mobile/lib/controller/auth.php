@@ -2,16 +2,23 @@
 
 namespace Bitrix\Mobile\Controller;
 
+use Bitrix\Intranet\Public\Enum\Otp\MessengerConfirmationTransport;
+use Bitrix\Intranet\Public\Service\Otp\MessengerConfirmationEndpoint;
 use Bitrix\Main\Engine\ActionFilter\Authentication;
+use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Result;
 use Bitrix\Security\Controller\PushOtp;
 use Bitrix\Security\Mfa\Otp;
 use Bitrix\Security\Mfa\OtpType;
 
 class Auth extends Controller
 {
+	// The domain constant lives in intranet, which may be absent: this branch reports the very fact of it.
+	private const ERROR_UNAVAILABLE = 'unavailable';
+
 	public function sendOtpRequestAction(): array
 	{
 		$result = [];
@@ -54,15 +61,73 @@ class Auth extends Controller
 		return $result;
 	}
 
+	public function sendMessengerConfirmationRequestAction(): ?array
+	{
+		$endpoint = $this->getMessengerConfirmationEndpoint();
+
+		return $endpoint === null ? null : $this->respondMessengerConfirmation($endpoint->createRequest());
+	}
+
+	public function getMessengerConfirmationRequestStatusAction(string $requestId): ?array
+	{
+		$endpoint = $this->getMessengerConfirmationEndpoint();
+
+		return $endpoint === null ? null : $this->respondMessengerConfirmation($endpoint->readStatus($requestId));
+	}
+
+	public function cancelMessengerConfirmationRequestAction(string $requestId): ?array
+	{
+		$endpoint = $this->getMessengerConfirmationEndpoint();
+
+		return $endpoint === null ? null : $this->respondMessengerConfirmation($endpoint->cancel($requestId));
+	}
+
 	public
 	function configureActions()
 	{
+		$messengerConfirmation = [
+			'-prefilters' => [
+				Authentication::class,
+				HttpMethod::class,
+			],
+			'+prefilters' => [
+				new HttpMethod([HttpMethod::METHOD_POST]),
+			],
+		];
+
 		return [
 			'sendOtpRequest' => [
 				'-prefilters' => [
 					Authentication::class,
 				],
-			]
+			],
+			'sendMessengerConfirmationRequest' => $messengerConfirmation,
+			'getMessengerConfirmationRequestStatus' => $messengerConfirmation,
+			'cancelMessengerConfirmationRequest' => $messengerConfirmation,
 		];
+	}
+
+	private function getMessengerConfirmationEndpoint(): ?MessengerConfirmationEndpoint
+	{
+		if (!Loader::includeModule('intranet'))
+		{
+			$this->addError(new Error('Messenger confirmation is not available.', self::ERROR_UNAVAILABLE));
+
+			return null;
+		}
+
+		return new MessengerConfirmationEndpoint(MessengerConfirmationTransport::Mobile->getSessionKey());
+	}
+
+	private function respondMessengerConfirmation(Result $result): ?array
+	{
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
 	}
 }

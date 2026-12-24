@@ -3,7 +3,7 @@
 namespace Bitrix\Bizproc\UI;
 
 use Bitrix\Bizproc\Internal\Service\TaskSuggestion\TaskSimilarityHasher;
-use Bitrix\Bizproc\Workflow\WorkflowState;
+use Bitrix\Bizproc\Public\Provider\Approval\RunStatus;
 use Bitrix\Main\Type\DateTime;
 
 class WorkflowUserGridView extends WorkflowUserView
@@ -14,18 +14,18 @@ class WorkflowUserGridView extends WorkflowUserView
 	protected ?DateTime $modified = null;
 
 	/**
-	 * Whether automatic approval applies to the process of this row: the chain of the person has a rule
-	 * for its type of document. Costs queries of its own, so the list counts it for the whole page at
-	 * once and hands the answer of each row over here.
+	 * The state of the review of the tasks of the person by the automation, by the id of the task. The
+	 * list reads it for the whole page at once and hands it over here.
+	 *
+	 * @var array<int, RunStatus>
 	 */
-	protected bool $isAutoApprovalAvailable = false;
+	protected array $autoRunStatuses = [];
 
-	public function __construct(WorkflowState $workflow, int $userId, bool $isAutoApprovalAvailable = false)
-	{
-		parent::__construct($workflow, $userId);
-
-		$this->isAutoApprovalAvailable = $isAutoApprovalAvailable;
-	}
+	/**
+	 * Whether the chain of the person has a rule for the type of document of this process. The list
+	 * counts it only for the processes with a queued task, since a queued task alone carries the mark.
+	 */
+	protected bool $isQueuedCovered = false;
 
 	public function setUsedColumns(array $columns): static
 	{
@@ -47,6 +47,7 @@ class WorkflowUserGridView extends WorkflowUserView
 	 *     userId: int,
 	 *     isCompleted: bool,
 	 *     isAutoProcessed: bool,
+	 *     autoOutcome: 'noMatch'|'manual'|null,
 	 *     task: ?array,
 	 *     document: array{
 	 *         url: ?string,
@@ -75,6 +76,7 @@ class WorkflowUserGridView extends WorkflowUserView
 			'userId' => $this->userId,
 			'isCompleted' => $this->getIsCompleted(),
 			'isAutoProcessed' => $this->isAutoProcessed(),
+			'autoOutcome' => $this->getAutoOutcome(),
 			'task' => $this->getFirstRunningTask(),
 			'document' => $this->getDocumentNameAndUrl(),
 			'startedById' => $this->getAuthorId(),
@@ -141,29 +143,88 @@ class WorkflowUserGridView extends WorkflowUserView
 	}
 
 	/**
-	 * Whether the approval tasks of this process are the ones the automation takes on. The mark means
-	 * that the automation applies, not that it has already decided anything: it stands while the process
-	 * runs and an approval task of it waits for the person, and goes as soon as either of the two ends.
+	 * The approval tasks of this row that wait for the person, in the order of the row: the ones the
+	 * automation may have taken. Costs no query: the tasks of the person are read for the row anyway.
 	 *
-	 * Costs no query of its own: the tasks of the person and the state of the process are read for the
-	 * row anyway.
+	 * @return int[]
+	 */
+	public function getWaitingApprovalTaskIds(): array
+	{
+		$taskIds = [];
+		foreach ($this->getTasks() as $task)
+		{
+			if (($task['activity'] ?? null) === self::APPROVE_ACTIVITY && ($task['isRunning'] ?? false) === true)
+			{
+				$taskIds[] = (int)$task['id'];
+			}
+		}
+
+		return $taskIds;
+	}
+
+	/**
+	 * @param array<int, RunStatus> $statuses the state of the review by the automation, by the id of the task
+	 * @param bool $isQueuedCovered whether the chain of the person has a rule for the type of this process
+	 */
+	public function setAutoRun(array $statuses, bool $isQueuedCovered): static
+	{
+		$this->autoRunStatuses = $statuses;
+		$this->isQueuedCovered = $isQueuedCovered;
+
+		return $this;
+	}
+
+	/**
+	 * Whether an approval task of this process waits for the automation. The mark stands while the process
+	 * runs and the task is queued for a chain that has a rule for the type of the process, and goes as soon
+	 * as the automation has looked at the task or the person has answered it.
 	 */
 	public function isAutoProcessed(): bool
 	{
-		if (!$this->isAutoApprovalAvailable || $this->getIsCompleted())
+		if (!$this->isQueuedCovered || $this->getIsCompleted())
 		{
 			return false;
 		}
 
-		foreach ($this->getTasks() as $task)
+		foreach ($this->getWaitingApprovalTaskIds() as $taskId)
 		{
-			if (($task['activity'] ?? null) === self::APPROVE_ACTIVITY && ($task['isRunning'] ?? true))
+			if (($this->autoRunStatuses[$taskId] ?? null) === RunStatus::Queued)
 			{
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Why the automation left the waiting approval task to the person: no rule matched it, or a rule said to
+	 * leave it. Taken from the first waiting task of the row with such an outcome; the mark wins over it.
+	 *
+	 * @return 'noMatch'|'manual'|null
+	 */
+	public function getAutoOutcome(): ?string
+	{
+		if (!$this->autoRunStatuses || $this->getIsCompleted() || $this->isAutoProcessed())
+		{
+			return null;
+		}
+
+		foreach ($this->getWaitingApprovalTaskIds() as $taskId)
+		{
+			$outcome = match ($this->autoRunStatuses[$taskId] ?? null)
+			{
+				RunStatus::NoMatch => 'noMatch',
+				RunStatus::Manual => 'manual',
+				default => null,
+			};
+			if ($outcome !== null)
+			{
+				return $outcome;
+			}
+		}
+
+		return null;
 	}
 
 	public function getDescription(): ?string

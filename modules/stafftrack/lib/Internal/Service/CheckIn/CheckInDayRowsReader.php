@@ -170,6 +170,46 @@ class CheckInDayRowsReader
 	}
 
 	/**
+	 * Marker events from a bounded range, grouped by the local date each row carries.
+	 * The caller supplies the requested dates per user. Route points used for merging stays are not needed here.
+	 *
+	 * @param array<int, array<string, true>> $datesByUser
+	 * @return \Generator<string, array>
+	 */
+	public function iterateMarkersForDates(array $datesByUser): \Generator
+	{
+		$dates = [];
+		foreach ($datesByUser as $userDates)
+		{
+			$dates += $userDates;
+		}
+		if ($dates === [])
+		{
+			return;
+		}
+
+		$days = array_keys($dates);
+		[$start] = self::getWideDayBoundaries(new Date(min($days), 'Y-m-d'));
+		[, $end] = self::getWideDayBoundaries(new Date(max($days), 'Y-m-d'));
+		$userIds = array_keys($datesByUser);
+		$sources = [
+			$this->repository->getAllUsersMarkerCheckInByPeriod($userIds, $start, $end),
+			$this->repository->iterateAllUsersAggregatedPointsByPeriod($userIds, $start, $end),
+		];
+		foreach ($sources as $rows)
+		{
+			foreach ($rows as $row)
+			{
+				$date = self::localDateOf($row);
+				if (isset($datesByUser[(int)($row['USER_ID'] ?? 0)][$date]) && self::isMarkerRow($row))
+				{
+					yield $date => $row;
+				}
+			}
+		}
+	}
+
+	/**
 	 * The window a local day can fall anywhere inside: it is read wide enough to hold the day of any
 	 * offset, and cut down to the day itself afterwards.
 	 *
@@ -209,10 +249,12 @@ class CheckInDayRowsReader
 
 	private static function isCheckInOnLocalDate(array $row, string $localDateString): bool
 	{
-		$timestamp = self::timestampOf($row);
-		$userTimezone = (int)($row['USER_TIMEZONE'] ?? 0);
+		return self::localDateOf($row) === $localDateString;
+	}
 
-		return date('Y-m-d', $timestamp + $userTimezone) === $localDateString;
+	private static function localDateOf(array $row): string
+	{
+		return date('Y-m-d', self::timestampOf($row) + (int)($row['USER_TIMEZONE'] ?? 0));
 	}
 
 	/**

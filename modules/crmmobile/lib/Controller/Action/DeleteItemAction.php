@@ -11,7 +11,7 @@ class DeleteItemAction extends Action
 {
 	use PublicErrorsTrait;
 
-	public function run(int $id, string $entityType, array $params = [])
+	public function run(int $id, string $entityType, array $params = []): ?array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())
@@ -25,6 +25,8 @@ class DeleteItemAction extends Action
 			$errors = $this->markErrorsAsPublic($result->getErrors());
 			$this->addErrors($errors);
 		}
+
+		return null;
 	}
 
 	private function delete(int $id, string $entityType, array $params = []): Result

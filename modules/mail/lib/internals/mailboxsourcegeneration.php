@@ -3,7 +3,7 @@
 namespace Bitrix\Mail\Internals;
 
 use Bitrix\Mail\MailboxTable;
-use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Data\DataManager;
 
 /**
  * Class MailboxSourceGenerationTable
@@ -25,7 +25,7 @@ use Bitrix\Main\Entity;
  * @method static \Bitrix\Mail\Internals\EO_MailboxSourceGeneration wakeUpObject($row)
  * @method static \Bitrix\Mail\Internals\EO_MailboxSourceGeneration_Collection wakeUpCollection($rows)
  */
-class MailboxSourceGenerationTable extends Entity\DataManager
+class MailboxSourceGenerationTable extends DataManager
 {
 	public const STATUS_PREPARING = 'PREPARING';
 	public const STATUS_ACTIVE = 'ACTIVE';

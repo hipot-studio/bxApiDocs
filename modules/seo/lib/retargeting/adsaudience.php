@@ -365,7 +365,10 @@ class AdsAudience
 			// check if no profile, then may be auth was removed in service
 			if ($providers[$type]['HAS_AUTH'] && empty($providers[$type]['PROFILE']))
 			{
-				static::removeAuth($type);
+				if (AuthAdapter::canRemoveAuthAfterMissingProfile($type))
+				{
+					static::removeAuth($type);
+				}
 				if (!$canUserMultiClients)
 				{
 					$providers[$type]['HAS_AUTH'] = false;
@@ -400,9 +403,8 @@ class AdsAudience
 			{
 				return $profile;
 			}
-			else
+			if (AuthAdapter::canRemoveAuthAfterMissingProfile($type))
 			{
-				// if no profile, then may be auth was removed in service
 				$authAdapter->removeAuth();
 			}
 		}, $authAdapter->getAuthorizedClientsList())));

@@ -233,6 +233,7 @@ class Shift extends Controller
 		}
 
 		$existDateShift = $this->provider->findByDate(
+			// @phpstan-ignore method.nonObject (prepareToAdd() sets the date)
 			$shiftDto->shiftDate->format(DateHelper::DATE_FORMAT)
 		);
 		if ($existDateShift !== null)
@@ -270,7 +271,7 @@ class Shift extends Controller
 		{
 			$shiftDto
 				->setGeoImageUrl((new Signer())->unsign($shiftDto->geoImageUrl))
-				->setAddress((new Signer())->unsign($shiftDto->address))
+				->setAddress((new Signer())->unsign($shiftDto->address ?? ''))
 			;
 		}
 		catch (BadSignatureException | ArgumentTypeException)

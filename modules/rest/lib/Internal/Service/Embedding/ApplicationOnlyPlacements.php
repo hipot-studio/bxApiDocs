@@ -20,7 +20,6 @@ final class ApplicationOnlyPlacements
 		'CRM_REQUISITE_EDIT_FORM',
 		'LANDING_SETTINGS',
 		'SETTING_CONNECTOR',
-		'REST_APP_URI',
 		'HCMLINK_SALARY_VACATION',
 	];
 

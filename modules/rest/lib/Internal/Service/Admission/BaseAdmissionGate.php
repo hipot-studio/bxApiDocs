@@ -8,11 +8,12 @@ use Bitrix\Rest\Internal\Exception\Admission\RestAccessDenialExceptionInterface;
 
 abstract class BaseAdmissionGate implements AdmissionGateInterface
 {
-	final public function ensureAdmitted(): void
+	final public function ensureAdmitted(): AdmissionOutcomeDto
 	{
 		$grantingStrategies = null;
+		$liftedDenials = [];
 
-		foreach ($this->getDenialStrategies() as $strategy)
+		foreach ($this->getDenialStrategies() as $check => $strategy)
 		{
 			$verdict = $strategy->resolve();
 			if ($verdict === null)
@@ -23,12 +24,17 @@ abstract class BaseAdmissionGate implements AdmissionGateInterface
 			$denial = $verdict->getDenial();
 			if ($denial === null)
 			{
-				return;
+				return new AdmissionOutcomeDto($check, $liftedDenials);
 			}
 
 			$grantingStrategies ??= $this->collectGrantingStrategies();
-			$this->resolveGranted($denial, $grantingStrategies);
+			$liftedDenials = [
+				...$liftedDenials,
+				...$this->liftDenial($denial, $check, $grantingStrategies),
+			];
 		}
+
+		return new AdmissionOutcomeDto(null, $liftedDenials);
 	}
 
 	private function collectGrantingStrategies(): array
@@ -42,19 +48,27 @@ abstract class BaseAdmissionGate implements AdmissionGateInterface
 		return $strategies;
 	}
 
-	private function resolveGranted(RestAccessDenialExceptionInterface $denial, array $grantingStrategies): void
+	private function liftDenial(
+		RestAccessDenialExceptionInterface $denial,
+		AdmissionCheck $deniedBy,
+		array $grantingStrategies,
+	): array
 	{
 		foreach ($grantingStrategies as $strategy)
 		{
-			if ($strategy->grants($denial))
+			$liftedDenials = $strategy->lift($denial, $deniedBy);
+			if ($liftedDenials !== [])
 			{
-				return;
+				return $liftedDenials;
 			}
 		}
 
 		throw $denial;
 	}
 
+	/**
+	 * @return iterable<AdmissionCheck, DenialStrategyInterface>
+	 */
 	abstract protected function getDenialStrategies(): iterable;
 
 	abstract protected function getGrantingStrategies(): iterable;

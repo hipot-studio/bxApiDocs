@@ -34,8 +34,13 @@ class AppDto extends Dto
 	public ?array $scopes;
 
 	#[Title("Application title")]
-	#[Filterable, Sortable]
+	#[Filterable, Sortable, Editable]
 	public ?string $title;
+
+	#[Title("Application menu titles by language")]
+	#[Editable]
+	#[Optional]
+	public ?array $menuTitles;
 
 	#[Title("Handler URL")]
 	public ?string $url;

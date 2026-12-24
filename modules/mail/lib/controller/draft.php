@@ -86,11 +86,21 @@ final class Draft extends Base
 		return $data;
 	}
 
+	/**
+	 * The list shows its rows with the shared photos of address book recipients, looked up afresh as for
+	 * an opened draft.
+	 */
 	public function listAction(int $page = 1, int $pageSize = 20, string $search = ''): ?array
 	{
-		return $this->executeEnabledAction(
+		$data = $this->executeEnabledAction(
 			fn(): Result => (new DraftService())->list($this->getUserId(), $page, $pageSize, $search),
 		);
+		if (is_array($data['page']['items'] ?? null))
+		{
+			$data['page']['items'] = (new DraftRecipientPhotos())->applyToRows($data['page']['items']);
+		}
+
+		return $data;
 	}
 
 	/**

@@ -10,8 +10,16 @@ class ListDataProvider extends GridDataProvider
 {
 	protected ?Collection $fieldsCollection = null;
 
+	/**
+	 * No field of the client at all once the binding of the rows to it is closed to the reader.
+	 */
 	public function getFieldsCollection(): Collection
 	{
+		if ($this->isBindingClosed())
+		{
+			return new Collection([]);
+		}
+
 		if ($this->fieldsCollection === null)
 		{
 			$factory = Container::getInstance()->getFactory($this->clientEntityTypeId);
@@ -22,6 +30,11 @@ class ListDataProvider extends GridDataProvider
 			$result = [];
 			foreach ($fieldsCollection as $commonFieldIdWithoutPrefix => $field)
 			{
+				if ($field === null)
+				{
+					continue;
+				}
+
 				if ($commonFieldIdWithoutPrefix === self::ID_FIELD)
 				{
 					$fieldIdWithoutPrefix = self::RAW_ID_FIELD;

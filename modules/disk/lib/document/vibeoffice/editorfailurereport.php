@@ -14,6 +14,10 @@ final class EditorFailureReport
 
 	public const ENGINE_ERROR_ORIGINS = ['server_open_error', 'result_signature_mismatch'];
 
+	public const CLOSE_CODES = [4001, 4009, 4012];
+
+	public const EDITOR_NOTICES = ['disconnected'];
+
 	private const RISK_FIELDS = [
 		'risk_reason', 'recovery_trigger', 'reopen_reason', 'previous_editor_key', 'editor_key',
 		'unsaved_changes', 'disconnected', 'offline',
@@ -24,21 +28,28 @@ final class EditorFailureReport
 		'refresh_request_trace_id', 'refresh_request_span_id', 'helper_version', 'platform_doc_id', 'platform_session_id',
 	];
 
-	private const OPTIONAL_FIELDS = [...self::RISK_FIELDS, ...self::REFRESH_FIELDS, 'diagnostics', 'engineErrorOrigin'];
+	private const EDITOR_NOTICE_FIELDS = ['closeCode', 'editorNotice'];
+
+	private const OPTIONAL_FIELDS = [
+		...self::RISK_FIELDS, ...self::REFRESH_FIELDS, ...self::EDITOR_NOTICE_FIELDS, 'diagnostics', 'engineErrorOrigin',
+	];
 
 	private const CODES = [
 		'api-js-load-failed', 'editor-create-failed', 'invalid-open-config', 'refresh-fetch-failed',
+		'session-check-refused',
 		'session-dead', 'recovery-failed', 'ds-error', 'save-refused', 'no-capacity',
 		'reopened-unsaved-lost', 'reopened-unsaved-risk',
+		'reopen-loop-stopped', 'editor-load-failed', 'untrusted_refresh_origin', 'end-session-failed',
 	];
 
 	private const RECOVERY_CODES_WITHOUT_ENGINE = [
 		'refresh-fetch-failed', 'save-refused', 'no-capacity', 'recovery-failed',
 		'editor-create-failed', 'api-js-load-failed', 'invalid-open-config', 'ds-error',
+		'reopen-loop-stopped', 'editor-load-failed', 'untrusted_refresh_origin', 'end-session-failed',
 	];
 
 	private const CREATE_STAGES = [
-		'api-create', 'ready', 'document-ready', 'refresh', 'validate-config', 'apply-config', 'unknown',
+		'api-create', 'session-check', 'ready', 'document-ready', 'refresh', 'validate-config', 'apply-config', 'unknown',
 	];
 
 	private const FINAL_REASONS = [
@@ -83,6 +94,8 @@ final class EditorFailureReport
 			|| !self::isNullableIntegerInRange($data['elapsed_ms'], 0, 2147483647)
 			|| !self::isNullableEnum($data['finalReason'], self::FINAL_REASONS)
 			|| !self::isNullableEnum($data['refreshOutcome'], self::REFRESH_OUTCOMES)
+			|| (array_key_exists('closeCode', $data) && !in_array($data['closeCode'], self::CLOSE_CODES, true))
+			|| (array_key_exists('editorNotice', $data) && !in_array($data['editorNotice'], self::EDITOR_NOTICES, true))
 		)
 		{
 			throw new \InvalidArgumentException('Invalid editor failure report value.');

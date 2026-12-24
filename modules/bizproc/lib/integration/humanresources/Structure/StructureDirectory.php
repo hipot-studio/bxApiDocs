@@ -43,8 +43,8 @@ interface StructureDirectory
 	public function getUserNodeIds(int $userId): array;
 
 	/**
-	 * Employees of the node, of its child departments too when recursive, in the order of humanresources
-	 * and with its repeats.
+	 * Employees of the node, of its child departments too when recursive, in the order of humanresources;
+	 * a user of several nodes comes once, at the place of the first membership.
 	 *
 	 * @return list<int>
 	 */

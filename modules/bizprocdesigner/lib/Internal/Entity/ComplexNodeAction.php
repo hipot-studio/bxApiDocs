@@ -2,6 +2,8 @@
 
 namespace Bitrix\BizprocDesigner\Internal\Entity;
 
+use Bitrix\Bizproc\Activity\Dto\Complex\ActionClassification;
+use Bitrix\Bizproc\Activity\Dto\Complex\ActionObject;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCollection;
 use Bitrix\Main\Type\Contract\Arrayable;
 
@@ -41,6 +43,7 @@ class ComplexNodeAction implements Arrayable
 		public readonly SettingCollection $settingsSchema = new SettingCollection(),
 		public readonly array $skippedSettings = [],
 		public readonly ?array $documentSchema = null,
+		public readonly ?ActionClassification $classification = null,
 	) {}
 
 	public function toArray(): array
@@ -57,6 +60,22 @@ class ComplexNodeAction implements Arrayable
 		if ($this->documentSchema !== null)
 		{
 			$result['documentSchema'] = $this->documentSchema;
+		}
+
+		if ($this->classification !== null)
+		{
+			$result['area'] = [
+				'id' => $this->classification->area->value,
+				'title' => $this->classification->area->getTitle(),
+			];
+
+			if ($this->classification->objects !== [])
+			{
+				$result['objects'] = array_map(
+					static fn(ActionObject $object): array => ['id' => $object->id, 'title' => $object->title],
+					$this->classification->objects,
+				);
+			}
 		}
 
 		return $result;

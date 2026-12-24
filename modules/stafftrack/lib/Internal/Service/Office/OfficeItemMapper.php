@@ -11,6 +11,7 @@ use Bitrix\StaffTrack\Dictionary\OfficeAccessRequestStatus;
 use Bitrix\StaffTrack\Dictionary\OfficeManagerRelease;
 use Bitrix\StaffTrack\Dictionary\OfficeStaffVisibility;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\StructureViewAccess;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
 use Bitrix\StaffTrack\Internal\Model\Office;
 use Bitrix\StaffTrack\Internal\Repository\OfficeAccessListRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficeAccessRequestRepository;
@@ -54,9 +55,6 @@ use Bitrix\StaffTrack\Provider\UserProvider;
  * The right is asked only of an office whose row names the viewer, with the office manager of the row, so
  * a directory of offices managed by others costs nothing more. The access to the staff stays with the
  * circle: the office manager does not manage it and is not told the count.
- *
- * Only the card carries the office manager - as none when he is no longer an active employee - and, to
- * the office manager himself, what he would keep on the office after giving it up.
  */
 class OfficeItemMapper
 {
@@ -90,7 +88,12 @@ class OfficeItemMapper
 	/**
 	 * @param Office[] $offices
 	 */
-	public function mapList(array $offices, int $viewerId): Item\Collection\OfficeCollection
+	public function mapList(
+		array $offices,
+		int $viewerId,
+		bool $withOfficeManagers = false,
+		bool $withDescriptions = false,
+	): Item\Collection\OfficeCollection
 	{
 		$officeIds = array_map(
 			static fn (Office $office): int => (int)$office->getId(),
@@ -102,6 +105,10 @@ class OfficeItemMapper
 		$isCustodian = $this->isCustodian($viewerId);
 		$canDelete = $this->canDeleteOffices($viewerId);
 		$pendingByOffice = $isCustodian ? $this->loadPendingAccessRequestCounts($officeIds) : [];
+		$officeManagers = $withOfficeManagers
+			? $this->loadOfficeManagers($this->collectOfficeManagerIds($offices))
+			: []
+		;
 
 		return new Item\Collection\OfficeCollection(array_map(
 			function (Office $office) use (
@@ -111,6 +118,9 @@ class OfficeItemMapper
 				$canDelete,
 				$pendingByOffice,
 				$viewerId,
+				$withOfficeManagers,
+				$officeManagers,
+				$withDescriptions,
 			): Item\Office {
 				$managesOffice = $this->isManagedByViewer($office, $viewerId);
 
@@ -121,7 +131,9 @@ class OfficeItemMapper
 					null,
 					$isCustodian || $managesOffice,
 					$canDelete || $managesOffice,
-					null,
+					$withDescriptions ? (string)$office->getDescription() : null,
+					carriesOfficeManager: $withOfficeManagers,
+					officeManager: $officeManagers[(int)$office->getOfficeManagerId()] ?? null,
 					isCustodian: $isCustodian,
 					pendingAccessRequestCount: $isCustodian ? ($pendingByOffice[(int)$office->getId()] ?? 0) : null,
 				);
@@ -141,9 +153,12 @@ class OfficeItemMapper
 
 		$photos = $this->loadPhotos($officeId);
 		$assignedCount = $this->loadEmployeeCount($officeId);
-		$isEmployeeListVisible = $this->isEmployeeListVisibleTo($officeId, $viewerId);
-		$employees = $isEmployeeListVisible ? $this->loadFirstEmployeePage($officeId) : null;
-		$employeeTabs = $isEmployeeListVisible ? $this->loadEmployeeTabs($officeId, $viewerId) : null;
+		$employees = null;
+		$employeeTabs = null;
+		if ($this->isEmployeeListVisibleTo($officeId, $viewerId))
+		{
+			[$employees, $employeeTabs] = $this->loadFirstPages($officeId, $viewerId);
+		}
 		$description = $office->getDescription();
 
 		return $this->build(
@@ -216,6 +231,31 @@ class OfficeItemMapper
 		return null;
 	}
 
+	/**
+	 * @param int[] $userIds
+	 * @return array<int, Item\OfficeManager>
+	 */
+	protected function loadOfficeManagers(array $userIds): array
+	{
+		$eligibleIds = (new EmployeeEligibility())->filter($userIds);
+		if ($eligibleIds === [])
+		{
+			return [];
+		}
+
+		$officeManagers = [];
+		foreach (UserProvider::getInstance()->getNames($eligibleIds) as $userId => $name)
+		{
+			$officeManagers[$userId] = new Item\OfficeManager(
+				id: $userId,
+				name: $name,
+				avatar: '',
+			);
+		}
+
+		return $officeManagers;
+	}
+
 	protected function isAssignedTo(int $officeId, int $userId): bool
 	{
 		return ($this->officeEmployeeRepository->getOfficeIdsByUserIds([$userId])[$userId] ?? null) === $officeId;
@@ -259,14 +299,89 @@ class OfficeItemMapper
 		return $this->employeeService->countByOfficeIds($officeIds);
 	}
 
-	protected function loadFirstEmployeePage(int $officeId): Item\Collection\OfficeEmployeeCollection
+	/**
+	 * @return int[]
+	 */
+	protected function loadFirstEmployeePageUserIds(int $officeId): array
 	{
-		return $this->employeeService->getPage($officeId)['employees'];
+		return $this->employeeService->getFirstPageUserIds($officeId);
 	}
 
-	protected function loadEmployeeTabs(int $officeId, int $viewerId): ?Item\OfficeEmployeeTabs
+	protected function loadEmployeeTabsLayout(int $officeId, int $viewerId): ?EmployeeTabsLayout
 	{
-		return $this->employeeTabService->buildTabs($officeId, $viewerId);
+		return $this->employeeTabService->layOutTabs($officeId, $viewerId);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	protected function buildEmployees(int $officeId, array $userIds): Item\Collection\OfficeEmployeeCollection
+	{
+		return $this->employeeService->buildPage($officeId, $userIds);
+	}
+
+	/**
+	 * The flat first page and the first page of the first tab share their people, so the employees of both
+	 * are built in one pass and handed back to each page in its own order.
+	 *
+	 * @return array{0: Item\Collection\OfficeEmployeeCollection, 1: ?Item\OfficeEmployeeTabs}
+	 */
+	private function loadFirstPages(int $officeId, int $viewerId): array
+	{
+		$flatUserIds = $this->loadFirstEmployeePageUserIds($officeId);
+		$layout = $this->loadEmployeeTabsLayout($officeId, $viewerId);
+
+		$userIds = array_values(array_unique([...$flatUserIds, ...($layout->firstPageUserIds ?? [])]));
+		$employeesById = [];
+		if ($userIds !== [])
+		{
+			foreach ($this->buildEmployees($officeId, $userIds) as $employee)
+			{
+				$employeesById[$employee->id] = $employee;
+			}
+		}
+
+		return [
+			$this->pickEmployees($employeesById, $flatUserIds),
+			$layout?->toTabs($this->pickEmployees($employeesById, $layout->firstPageUserIds)),
+		];
+	}
+
+	/**
+	 * @param array<int, Item\OfficeEmployee> $employeesById
+	 * @param int[] $userIds
+	 */
+	private function pickEmployees(array $employeesById, array $userIds): Item\Collection\OfficeEmployeeCollection
+	{
+		$employees = [];
+		foreach ($userIds as $userId)
+		{
+			if (isset($employeesById[$userId]))
+			{
+				$employees[] = $employeesById[$userId];
+			}
+		}
+
+		return new Item\Collection\OfficeEmployeeCollection($employees);
+	}
+
+	/**
+	 * @param Office[] $offices
+	 * @return int[]
+	 */
+	private function collectOfficeManagerIds(array $offices): array
+	{
+		$userIds = [];
+		foreach ($offices as $office)
+		{
+			$userId = (int)$office->getOfficeManagerId();
+			if ($userId > 0)
+			{
+				$userIds[$userId] = $userId;
+			}
+		}
+
+		return array_values($userIds);
 	}
 
 	private function isManagedByViewer(Office $office, int $viewerId): bool

@@ -53,6 +53,35 @@ class LetterTable extends Entity\DataManager
 		return 'b_sender_mailing_chain';
 	}
 
+	public static function resetRejectedPlan(int $letterId, ?Type\DateTime $sendTime): void
+	{
+		$entity = static::getEntity();
+		$connection = $entity->getConnection();
+		$helper = $connection->getSqlHelper();
+		$table = static::getTableName();
+		[$update, $binds] = $helper->prepareUpdate($table, [
+			'STATUS' => static::STATUS_READY,
+			'AUTO_SEND_TIME' => null,
+		]);
+		$where = [
+			$helper->prepareAssignment($table, 'ID', $letterId),
+			$helper->prepareAssignment($table, 'STATUS', static::STATUS_PLAN),
+			$sendTime === null
+				? $helper->quote('AUTO_SEND_TIME') . ' IS NULL'
+				: $helper->prepareAssignment($table, 'AUTO_SEND_TIME', $sendTime),
+		];
+
+		// Match the failed plan in the same write. The runner removes only the agent that called it.
+		$connection->queryExecute(
+			'UPDATE ' . $helper->quote($table) . ' SET ' . $update . ' WHERE ' . implode(' AND ', $where),
+			$binds,
+		);
+		if ((int)$connection->getAffectedRowsCount() > 0)
+		{
+			static::cleanCache();
+		}
+	}
+
 	/**
 	 * @return array
 	 */

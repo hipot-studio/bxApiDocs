@@ -84,6 +84,17 @@ final class MissingDocumentRefusal
 					{
 						return $this->skipRefusal('delivery_mismatch');
 					}
+					if ($this->repository->isDeliveryCoveredBySaveRecoveryCopy(
+						$state, $delivery, SaveRecoveryReference::readCopyRecord($state),
+					))
+					{
+						return (new Result())
+							->addError(new Error(
+								'The saved delivery is covered by the recovery copy.', 'vibeoffice_save_recovery_mismatch',
+							))
+							->setData(['refusalCheck' => 'edit_fence_blocked'])
+						;
+					}
 					if (!in_array($delivery['STATUS'], [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED], true))
 					{
 						return $this->skipRefusal('delivery_status_mismatch');

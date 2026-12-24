@@ -87,14 +87,14 @@ class SettingsProvider
 	 */
 	public function getWeekHolidays(): array
 	{
-		if (!$this->isAvailable())
+		$calendarSettings = $this->findCalendarSettings();
+		if ($calendarSettings === null)
 		{
 			return [];
 		}
 
-		$calendarSettings = \CCalendar::GetSettings();
 		$weekHolidays = [];
-		foreach ($calendarSettings['week_holidays'] as $weekHoliday)
+		foreach ($calendarSettings['week_holidays'] ?? [] as $weekHoliday)
 		{
 			$weekHolidays[] = \CCalendar::IndByWeekDay($weekHoliday);
 		}
@@ -108,14 +108,106 @@ class SettingsProvider
 	 */
 	public function getYearHolidays(): array
 	{
-		if (!$this->isAvailable())
+		$calendarSettings = $this->findCalendarSettings();
+		if ($calendarSettings === null)
 		{
 			return [];
 		}
 
-		$calendarSettings = \CCalendar::GetSettings();
+		return explode(',', (string)($calendarSettings['year_holidays'] ?? ''));
+	}
 
-		return explode(',', $calendarSettings['year_holidays']);
+	/**
+	 * @return string[]
+	 * @throws LoaderException
+	 */
+	public function getYearWorkdays(): array
+	{
+		$calendarSettings = $this->findCalendarSettings();
+		if ($calendarSettings === null || !isset($calendarSettings['year_workdays']))
+		{
+			return [];
+		}
+
+		return explode(',', (string)$calendarSettings['year_workdays']);
+	}
+
+	/**
+	 * @return array{weekDaysOff: int[], holidays: string[], workdays: string[]}
+	 * @throws LoaderException
+	 */
+	public function getWorkCalendar(): array
+	{
+		return [
+			'weekDaysOff' => array_values(array_unique(array_map('intval', $this->getWeekHolidays()))),
+			'holidays' => self::normalizeYearDays($this->getYearHolidays()),
+			'workdays' => self::normalizeYearDays($this->getYearWorkdays()),
+		];
+	}
+
+	/**
+	 * @param array $days
+	 * @return string[]
+	 */
+	public static function normalizeYearDays(array $days): array
+	{
+		$normalized = [];
+		foreach ($days as $day)
+		{
+			if (!preg_match('/^\s*(\d{1,2})\.(\d{1,2})\s*$/', (string)$day, $matches))
+			{
+				continue;
+			}
+
+			$dayOfMonth = (int)$matches[1];
+			$month = (int)$matches[2];
+			if ($dayOfMonth < 1 || $dayOfMonth > 31 || $month < 1 || $month > 12)
+			{
+				continue;
+			}
+
+			$normalized[] = sprintf('%d.%02d', $dayOfMonth, $month);
+		}
+
+		return array_values(array_unique($normalized));
+	}
+
+	/**
+	 * @return array|null
+	 * @throws LoaderException
+	 */
+	protected function findCalendarSettings(): ?array
+	{
+		if (!$this->isAvailable())
+		{
+			return null;
+		}
+
+		return [
+			'week_holidays' => array_filter(
+				explode('|', Main\Config\Option::get('calendar', 'week_holidays', 'SA|SU')),
+			),
+			'year_holidays' => $this->readYearDaysOption('year_holidays', 'EC_YEAR_HOLIDAYS_DEFAULT'),
+			'year_workdays' => $this->readYearDaysOption('year_workdays', 'EC_YEAR_WORKDAYS_DEFAULT'),
+		];
+	}
+
+	private function readYearDaysOption(string $name, string $defaultMessageCode): string
+	{
+		$value = Main\Config\Option::getRealValue('calendar', $name)
+			?? Main\Config\Option::getRealValue('calendar', $name, '');
+		if ($value !== null)
+		{
+			return (string)$value;
+		}
+
+		$calendarClassFile = Loader::getLocal('modules/calendar/classes/general/calendar.php');
+		if (is_string($calendarClassFile))
+		{
+			Main\Localization\Loc::loadLanguageFile($calendarClassFile);
+		}
+
+		return (string)Main\Localization\Loc::getMessage($defaultMessageCode);
 	}
 
 	/**

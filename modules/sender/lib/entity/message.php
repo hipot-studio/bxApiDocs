@@ -306,6 +306,7 @@ class Message extends Base
 		{
 			return $id;
 		}
+		$this->setId($id);
 
 		$this->replaceRowsByCode(MessageFieldTable::class, $id, $this->buildFieldRows($id, $fields));
 		if ($this->hasErrors())
@@ -422,7 +423,7 @@ class Message extends Base
 
 		foreach ($utmTags as $utm)
 		{
-			if (empty($utm['VALUE']) || empty($utm['CODE']))
+			if (empty($utm['VALUE']) || empty($utm['CODE']) || is_array($utm['VALUE']))
 			{
 				continue;
 			}

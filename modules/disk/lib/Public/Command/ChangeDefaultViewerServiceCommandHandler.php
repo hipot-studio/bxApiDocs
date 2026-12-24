@@ -9,6 +9,7 @@ use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Vibeoffice\Cloud\AutoConnectSchedule;
+use Bitrix\Disk\Document\Vibeoffice\Cloud\CloudAutoConnectJournal;
 use Bitrix\Disk\Document\OnlyOffice\OnlyOfficeHandler;
 use Bitrix\Disk\Internal\Enum\CustomServerTypes;
 use Bitrix\Disk\Internal\Interface\CustomServerInterface;
@@ -53,8 +54,50 @@ readonly class ChangeDefaultViewerServiceCommandHandler
 	public function __invoke(ChangeDefaultViewerServiceCommand $command): void
 	{
 		// The choice is committed under the selection lock: automatic VibeOffice activation checks it under the same lock.
-		Vibeoffice\Box\CloudDocumentsSelection::withLock(fn () => $this->change($command), 10);
+		$newCode = Vibeoffice\Box\CloudDocumentsSelection::withLock(fn (): string => $this->change($command), 10);
+		$this->requestCloudConnection($newCode);
 		$this->requestBoxConnection($command->code);
+	}
+
+	// A cloud portal switched to the R7 editor is registered on the next agent run instead of after the first-run
+	// delay of up to a day, so the editor is usually connected by the time someone opens a document.
+	private function requestCloudConnection(string $newCode): void
+	{
+		if (
+			$newCode !== OnlyOfficeHandler::getCode()
+			|| !ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal()
+		)
+		{
+			return;
+		}
+
+		try
+		{
+			if (!CloudAutoConnectJournal::requestImmediateAttempt())
+			{
+				$this->wakeAgentForRepeatedSelection();
+			}
+		}
+		catch (Throwable)
+		{
+			// The choice is already saved; without the request the agent still connects the portal on its own schedule.
+		}
+	}
+
+	// The one-time request may already be recorded by an earlier selection that the agent skipped while another
+	// editor was chosen; selecting the R7 editor again wakes the agent while the portal is due for an attempt.
+	private function wakeAgentForRepeatedSelection(): void
+	{
+		$journal = CloudAutoConnectJournal::read(true);
+		$now = time();
+		if (
+			$journal['openRequestedAt'] !== null
+			&& !in_array($journal['state'], ['disabled', 'done'], true)
+			&& ($journal['nextAt'] === null || $journal['nextAt'] <= $now)
+		)
+		{
+			AutoConnectSchedule::runSoon($now);
+		}
 	}
 
 	private function requestBoxConnection(string $code): void
@@ -80,7 +123,7 @@ readonly class ChangeDefaultViewerServiceCommandHandler
 		}
 	}
 
-	private function change(ChangeDefaultViewerServiceCommand $command): void
+	private function change(ChangeDefaultViewerServiceCommand $command): string
 	{
 		$transactionCallbacks = [];
 		$config = $this->getNormalCodeConfigByCustomHandlerCode($command->code);
@@ -143,6 +186,8 @@ readonly class ChangeDefaultViewerServiceCommandHandler
 			$connection->rollbackTransaction();
 			throw $exception;
 		}
+
+		return $newCode;
 	}
 
 	/**

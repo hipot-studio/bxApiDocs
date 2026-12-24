@@ -109,6 +109,7 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		$this->arResult['UNIFIED_LINK_MODE'] = $this->unifiedLinkMode;
 		$this->arResult['UNIFIED_LINK_ACCESS_ONLY'] = $this->unifiedLinkAccessOnly;
 		$this->arResult['FILE_UNIQUE_CODE'] = $this->arParams['FILE_UNIQUE_CODE'] ?? '';
+		$this->arResult['HEADER_LOGO_LINK'] = UrlManager::getInstance()->getHostUrl();
 		$this->arResult['SIGN_PLACEHOLDERS_ENABLED'] = $this->isSignPlaceholdersEnabled();
 
 		if (isset($this->arParams['TEMPLATE']) && $this->arParams['TEMPLATE'] === 'not-found')
@@ -123,7 +124,7 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 
 		// A row terminated by revocation, or waiting for a repeated drop, is not opened again:
 		// before revocation it was deleted.
-		if ($documentSession->isTerminal())
+		if ($documentSession->isTerminal() || $documentSession->getObject() === null)
 		{
 			$this->includeComponentTemplate('not-found');
 
@@ -150,23 +151,46 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		// Only an opening that passed the checks of access asks to connect: an error page asks for nothing.
 		Disk\Document\Vibeoffice\Box\AutoConnectAgent::scheduleOnDocumentOpen();
 
-		if ($documentSession->isEdit())
-		{
-			if (!$this->canUseEditByScenario())
-			{
-				$this->leaveForViewOnExceededLimit($documentSession);
-
-				return;
-			}
-		}
-
 		$documentInfo = $documentSession->getInfo();
-		if (!$documentInfo)
+		$abandoned = $documentSession->isEdit() && $documentInfo?->isAbandoned();
+		if (
+			$documentSession->isEdit()
+			&& $documentSession->getService() === DocumentService::OnlyOffice
+			&& (
+				!$documentInfo
+				|| $abandoned
+				|| ($documentInfo->isFinished() && !$documentInfo->keepsOnlyOfficeEditorContent())
+			)
+			&& Driver::getInstance()->getDocumentHandlersManager()->shouldOpenOnlyOfficeFileInVibeoffice(
+				$documentSession->getFile(),
+			)
+		)
 		{
-			$documentInfo = $documentSession->createInfo();
+			$uri = (new Disk\Controller\DocumentService())->getActionUri('restoreDocumentInteraction', [
+				'documentSessionHash' => $documentSession->getExternalHash(),
+				'documentSessionId' => $documentSession->getId(),
+			]);
+			$unifiedLinkUrl = ServiceLocator::getInstance()->get(UnifiedLinkUrl::class);
+			$uls = $unifiedLinkUrl->getUlsFromRequest(Context::getCurrent()->getRequest());
+			if ($uls !== null)
+			{
+				$unifiedLinkUrl->addUlsToUri($uri, $uls);
+			}
+
+			$this->redirectTo($uri);
+
+			return;
 		}
 
-		if ($documentSession->isEdit() && $documentInfo->isAbandoned())
+		if ($documentSession->isEdit() && !$this->canUseEditByScenario())
+		{
+			$this->leaveForViewOnExceededLimit($documentSession);
+
+			return;
+		}
+
+		$documentInfo ??= $documentSession->createInfo();
+		if ($abandoned)
 		{
 			DocumentSessionTable::deactivateByHash($documentSession->getExternalHash());
 			$documentSession = $documentSession->cloneWithNewHash($documentSession->getUserId());
@@ -325,36 +349,23 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		}
 
 		$this->arResult['SESSION_BOOST_OPTIONS'] = null;
-		$restrictionLocked = false;
 
 		try
 		{
 			if ($allowEdit && $configBuilder->isEditMode() && $this->shouldUseRestriction())
 			{
-				if ($this->lockForRestriction())
-				{
-					$restrictionLocked = true;
-					if (
-						!$this->isAllowedEditByRestriction($documentSession->getExternalHash(), $this->currentUser->getId())
-					)
-					{
-						$this->errorCollection[] = new Disk\Internals\Error\Error('Exceeded limit.', self::ERROR_CODE_EXCEEDED_LIMIT, [
-							'limit' => $this->restrictionManager->getLimit(),
-						]);
+				$this->reserveEditSlot($documentSession);
 
-						AddEventToStatFile(
-							'disk',
-							'disk_oo_limit_edit',
-							$documentSession->getExternalHash(),
-							ServiceLocator::getInstance()->get('disk.onlyofficeConfiguration')->getServer(),
-							'',
-							$this->currentUser->getId()
-						);
-					}
-					else
-					{
-						$this->registerRestrictionUsage($documentSession->getExternalHash(), $this->currentUser->getId());
-					}
+				if ($this->getErrorByCode(self::ERROR_CODE_EXCEEDED_LIMIT))
+				{
+					AddEventToStatFile(
+						'disk',
+						'disk_oo_limit_edit',
+						$documentSession->getExternalHash(),
+						ServiceLocator::getInstance()->get('disk.onlyofficeConfiguration')->getServer(),
+						'',
+						$this->currentUser->getId()
+					);
 				}
 
 				if ($this->getErrorByCode(self::ERROR_CODE_EXCEEDED_LIMIT) || $this->getErrorByCode(self::ERROR_CODE_COULD_NOT_LOCK))
@@ -370,11 +381,6 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 			if (ServiceLocator::getInstance()->get(Disk\Internal\Service\Environment::class)->isCloudPortal())
 			{
 				throw $exception;
-			}
-
-			if ($restrictionLocked)
-			{
-				$this->unlockForRestriction();
 			}
 
 			$error = new Disk\Internals\Error\Error(
@@ -447,11 +453,6 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 
 			$this->includeComponentTemplate();
 		}
-
-		if ($this->shouldUseRestriction())
-		{
-			$this->unlockForRestriction();
-		}
 	}
 
 	protected function isCustomServerUnavailable(): bool
@@ -488,6 +489,50 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 	private function registerRestrictionUsage(string $documentKey, int $userId): void
 	{
 		$this->restrictionManager->registerUsage($documentKey, $userId, DocumentService::OnlyOffice);
+	}
+
+	/**
+	 * The portal-wide lock covers only "check the limit -> reserve the slot": signing the config in the cloud,
+	 * building the page and rendering the template run without it. The event of the reservation is published
+	 * after the lock is released.
+	 */
+	private function reserveEditSlot(Disk\Document\Models\DocumentSession $documentSession): void
+	{
+		$documentKey = $documentSession->getExternalHash();
+		$userId = $this->currentUser->getId();
+
+		$this->restrictionManager->deferEvents();
+		try
+		{
+			if (!$this->lockForRestriction())
+			{
+				return;
+			}
+
+			try
+			{
+				if ($this->isAllowedEditByRestriction($documentKey, $userId))
+				{
+					$this->registerRestrictionUsage($documentKey, $userId);
+				}
+				else
+				{
+					$this->errorCollection[] = new Disk\Internals\Error\Error(
+						'Exceeded limit.',
+						self::ERROR_CODE_EXCEEDED_LIMIT,
+						['limit' => $this->restrictionManager->getLimit()],
+					);
+				}
+			}
+			finally
+			{
+				$this->unlockForRestriction();
+			}
+		}
+		finally
+		{
+			$this->restrictionManager->flushDeferredEvents();
+		}
 	}
 
 	private function lockForRestriction(): bool

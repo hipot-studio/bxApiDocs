@@ -59,11 +59,12 @@ class JobKillerService
 
 	private function innerKill(): string
 	{
+		$cutoff = self::makeTtlDate();
 		$jobCollection = $this->jobRepository->listByStatusListAndDate(
 			statusList: array_map(
 				static fn(\BackedEnum $status) => $status->value, JobStatus::getNotFinished(),
 			),
-			date: self::makeTtlDate(),
+			date: $cutoff,
 			limit: self::LIMIT,
 		);
 
@@ -84,13 +85,24 @@ class JobKillerService
 				|| $job->eventCount >= self::MAX_EVENT_COUNT_BEFORE_CANCEL,
 		);
 
-		$jobIdsToCancel = $jobsToCancel->map(
-			static fn(Item\HcmLink\Job $job) => $job->id,
-		);
+		$jobIdsToCancel = [];
+		$payrollIdsToCancel = [];
+		foreach ($jobsToCancel as $job)
+		{
+			if (in_array($job->type, $nonResendableTypes, true))
+			{
+				$payrollIdsToCancel[] = $job->id;
+			}
+			else
+			{
+				$jobIdsToCancel[] = $job->id;
+			}
+		}
 
 		try
 		{
 			$this->jobRepository->updateStatusByIds($jobIdsToCancel, JobStatus::CANCELED);
+			$this->jobRepository->updateStatusByIds($payrollIdsToCancel, JobStatus::CANCELED, $cutoff);
 		}
 		catch (UpdateFailedException $exception)
 		{

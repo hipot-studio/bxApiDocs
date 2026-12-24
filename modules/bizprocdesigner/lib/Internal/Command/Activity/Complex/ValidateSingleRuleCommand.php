@@ -17,7 +17,6 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\Construction
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\AbstractCommand;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ActionDocumentValue;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
@@ -93,7 +92,7 @@ class ValidateSingleRuleCommand extends AbstractCommand
 	 * @param Searcher|null $searcher
 	 * @param string|null $activityType Host complex activity type (e.g. 'CrmCompanyComplexActivity').
 	 *   When provided, the command validates block types and action IDs against the node's capability catalog.
-	 * @param array|null $documentType Document type context used to resolve filterAvailable/relationsAvailable.
+	 * @param array|null $documentType Document type context used to resolve filterAvailable.
 	 * @param list<ConstructionType>|null $allowedConstructionTypes Explicit allowlist of construction types
 	 *   the rule may carry. Null keeps the catalog-driven behaviour, where block availability comes from the
 	 *   node descriptor; relation ports pass self::RELATION_PORT_CONSTRUCTION_TYPES instead.
@@ -816,14 +815,13 @@ class ValidateSingleRuleCommand extends AbstractCommand
 			);
 			$documentType = $this->documentType ?? [];
 			$filterAvailability = DesignerContainer::getNodeFilterAvailability();
-			$relationsAvailable = Feature::instance()->areComplexNodeConnectionsAvailable();
 
 			// Same document context as the capability catalog endpoint: an action locked in
 			// this context is absent from the catalog and fails ERR-ACTION-NOT-IN-CATALOG.
 			$catalog = Container::instance()->getCapabilityCatalogService()->getCatalogForNode(
 				activityType: $this->activityType,
 				filterAvailable: $filterAvailability->isRuntimeAvailable($fixedDocumentType, $documentType),
-				relationsAvailable: $relationsAvailable,
+				relationsAvailable: true,
 				documentType: $filterAvailability->resolveEffectiveDocumentType($publishedDocumentType, $documentType),
 				filterModuleSupported: $filterAvailability->supportsModule($fixedDocumentType, $documentType),
 			);

@@ -21,6 +21,7 @@ use Bitrix\Sender\Internals\Model;
 use Bitrix\Sender\Internals\Model\LetterTable;
 use Bitrix\Sender\Message;
 use Bitrix\Sender\PostingRecipientTable;
+use Bitrix\Sender\PostingTable;
 use Bitrix\Sender\Security\Agreement;
 use Bitrix\Sender\Security\User;
 use Bitrix\Sender\Templates;
@@ -475,13 +476,35 @@ class EventHandler
 				{
 					// check sender email:
 					$emailFrom = $letter->getMessage()->getConfiguration()->getOption('EMAIL_FROM')->getValue();
-					if (!Sender\AllowedSender::isAllowed($emailFrom, $updatedBy))
+					$isAllowedSender = Sender\AllowedSender::isAllowed($emailFrom, $updatedBy);
+					if (!$isAllowedSender)
 					{
 						$result->addError(
 							new MainEntity\EntityError(
 								Loc::getMessage("SENDER_LETTER_ONBEFOREUPDATE_ERROR_INVALID_FROM_EMAIL"), 'WRONG_EMAIL_FROM'
 							)
 						);
+					}
+					elseif (
+						$data['fields']['STATUS'] === LetterTable::STATUS_SEND
+						&& $oldRow['STATUS'] !== LetterTable::STATUS_PLAN
+						&& $letter->get('WAITING_RECIPIENT') !== 'Y'
+						&& !$letter->isTrigger()
+						&& !$letter->isReiterate()
+					)
+					{
+						$gmailLimitResult = (new Bitrix24\Limitation\GmailSenderLimit())->checkLaunch(
+							$emailFrom,
+							(int)$letter->get('POSTING_ID'),
+							true
+						);
+						foreach ($gmailLimitResult->getErrors() as $error)
+						{
+							$result->addError(new MainEntity\EntityError(
+								$error->getMessage(),
+								$error->getCode()
+							));
+						}
 					}
 				}
 			}

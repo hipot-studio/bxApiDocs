@@ -241,6 +241,23 @@ abstract class Base
 			return $this->refuseRows($result, (string)$scope->getReason());
 		}
 
+		// Before the connection is opened: a source that is not reached does not hold up a refusal by the rules.
+		if ($scope->isRestricted())
+		{
+			try
+			{
+				$this->prepareRlsScope($scope);
+			}
+			catch (RlsApplyException $exception)
+			{
+				return $this->refuseRows($result, $exception->getReason());
+			}
+			catch (\Throwable)
+			{
+				return $this->refuseRows($result, RlsScope::REASON_COMPILE_FAILED);
+			}
+		}
+
 		$tableInfo = $this->rawInfo;
 		$tableFields = $tableInfo['FIELDS'] ?? [];
 		$this->dateFormats = $dateFormats;
@@ -554,6 +571,7 @@ abstract class Base
 			$effectiveWhere ?: null,
 			$parameters,
 			$this->rlsCondition?->sql,
+			$optionalFilterCompiled && $sqlWhere ? $sqlWhere : null,
 		);
 
 		// A request that carries no filter has nothing left to apply, so it is confirmed rather than
@@ -594,6 +612,18 @@ abstract class Base
 		$this->appliedWhere = null;
 		$this->dateRangeNotApplied = false;
 		$this->resetRlsState();
+	}
+
+	/**
+	 * Does the work of the condition on the rows that needs no connection of the table, before the connection is
+	 * opened.
+	 *
+	 * @param RlsScope $scope Restricted scope of the table.
+	 *
+	 * @throws RlsApplyException
+	 */
+	protected function prepareRlsScope(RlsScope $scope): void
+	{
 	}
 
 	/**
@@ -914,6 +944,9 @@ abstract class Base
 	 * @param \CBIConnectorSqlBuilder $builder
 	 * @param array $tableInfo
 	 * @param array|null $where
+	 * @param array|null $queryParameters
+	 * @param string|null $rlsCondition
+	 * @param array|null $reportWhere The filter of the report within $where, without the built-in filter.
 	 *
 	 * @return string
 	 */
@@ -923,6 +956,7 @@ abstract class Base
 		?array $where = null,
 		?array $queryParameters = null,
 		?string $rlsCondition = null,
+		?array $reportWhere = null,
 	): string
 	{
 		return '';

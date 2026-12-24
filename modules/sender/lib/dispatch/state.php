@@ -8,6 +8,7 @@
 namespace Bitrix\Sender\Dispatch;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Error;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
@@ -17,6 +18,7 @@ use Bitrix\Sender\Dispatch;
 use Bitrix\Sender\Entity;
 use Bitrix\Sender\Integration;
 use Bitrix\Sender\Internals\Model;
+use Bitrix\Sender\MailingChainTable;
 use Bitrix\Sender\Posting;
 use Bitrix\Sender\PostingRecipientTable;
 use Bitrix\Sender\PostingTable;
@@ -470,7 +472,7 @@ class State
 	 */
 	public function plan(Date $sendDate)
 	{
-		return $this->changeState(self::PLANNED, $sendDate);
+		return $this->changeSingleSendState(self::PLANNED, $sendDate);
 	}
 
 	/**
@@ -481,7 +483,37 @@ class State
 	 */
 	public function ready()
 	{
-		return $this->changeState(self::READY);
+		return $this->changeSingleSendState(self::READY);
+	}
+
+	private function changeSingleSendState(string $state, ?Date $sendDate = null): bool
+	{
+		if (!$this->isWaiting() || $this->letter->isTrigger() || $this->letter->isReiterate())
+		{
+			return $this->changeState($state, $sendDate);
+		}
+
+		$letterId = $this->letter->getId();
+		$result = MailingChainTable::updateWaitingSchedule($letterId, function () use ($letterId, $state, $sendDate) {
+			$postingId = MailingChainTable::initPosting($letterId);
+			if (!$postingId || !$this->changeState($state, $sendDate))
+			{
+				return false;
+			}
+			$this->letter->set('POSTING_ID', $postingId);
+
+			return true;
+		});
+		if (!$result && $this->letter->getErrorCollection()->isEmpty())
+		{
+			$message = Loc::getMessage('SENDER_DISPATCH_STATE_ERROR_CHANGE', [
+				'%old%' => $this->getName(),
+				'%new%' => self::getStateName($state),
+			]);
+			$this->letter->getErrorCollection()->setError(new Error($message));
+		}
+
+		return (bool)$result;
 	}
 
 	/**
@@ -812,13 +844,19 @@ class State
 					self::WAITING,
 				);
 			case self::WAITING:
-				return array(
+				$states = [
 					self::SENT,
 					self::WAITING,
 					self::HALTED,
 					self::STOPPED,
 					self::READY,
-				);
+				];
+				if (!$this->letter->isTrigger() && !$this->letter->isReiterate())
+				{
+					$states[] = self::PLANNED;
+				}
+
+				return $states;
 			case self::HALTED:
 				return [
 					self::WAITING,
@@ -940,6 +978,16 @@ class State
 		{
 			$fields['AUTO_SEND_TIME'] = $sendDate ?: new DateTime();
 		}
+		if (
+			$this->isWaiting()
+			&& !$this->letter->isTrigger()
+			&& !$this->letter->isReiterate()
+			&& in_array($state, [self::PLANNED, self::READY], true)
+		)
+		{
+			$fields += MethodSchedule::REVOKED_FIELDS;
+			$fields['AUTO_SEND_TIME'] = $sendDate;
+		}
 		if ($state === self::WAITING && $sendDate)
 		{
 			$fields['AUTO_SEND_TIME'] = $sendDate;
@@ -955,7 +1003,7 @@ class State
 		if ($result->isSuccess())
 		{
 			$this->letter->set('STATUS', $status);
-			if (isset($fields['AUTO_SEND_TIME']))
+			if (array_key_exists('AUTO_SEND_TIME', $fields))
 			{
 				$this->letter->set('AUTO_SEND_TIME', $fields['AUTO_SEND_TIME']);
 			}

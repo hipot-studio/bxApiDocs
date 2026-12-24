@@ -348,7 +348,16 @@ final class IndexManager
 
 	public function updateFileContent(File $file)
 	{
-		if (!$this->allowIndex($file))
+		$canIndex = $this->allowIndex($file);
+		$isBoard = (int)$file->getTypeFile() === TypeFile::BOARD;
+		if (!$isBoard && (!$canIndex || !$this->allowUseExtendedFullText))
+		{
+			ObjectExtendedIndexTable::invalidateContentIfExists(
+				(int)$file->getId(),
+				$this->getTextBuilder($file)->getSearchValue(),
+			);
+		}
+		if (!$canIndex)
 		{
 			return;
 		}
@@ -359,7 +368,7 @@ final class IndexManager
 			$this->saveOldFullText($file);
 		}
 
-		if ($this->allowUseExtendedFullText && (int)$file->getTypeFile() !== TypeFile::BOARD)
+		if ($this->allowUseExtendedFullText && !$isBoard)
 		{
 			$this->saveExtendedFullTextByContent($file);
 		}

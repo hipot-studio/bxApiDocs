@@ -97,19 +97,11 @@ class WorkflowTemplateSectionTable extends DataManager
 			return;
 		}
 
-		$now = new DateTime();
-		$rows = [];
+		// A merge, not a plain insert: a save of the same template running at once may have stored the row already.
 		foreach ($sections as $section)
 		{
-			$rows[] = [
-				'TEMPLATE_ID' => $templateId,
-				'SECTION_ID' => $section->id,
-				'PATH' => $section->path,
-				'DATE_MODIFY' => $now,
-			];
+			static::upsert($templateId, $section->id, $section->path);
 		}
-
-		static::addMulti($rows, true);
 	}
 
 	public static function deleteByTemplate(int $templateId): void

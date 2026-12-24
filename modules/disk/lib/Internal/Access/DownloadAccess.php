@@ -78,6 +78,11 @@ class DownloadAccess
 		return $this->canDownloadByExternalLink($object, $externalLink);
 	}
 
+	public function checkExternalLinkPage(BaseObject $object, ?ExternalLink $link, ?SecurityContext $security): bool
+	{
+		return $security !== null && ($object->canUpdate($security) || $this->checkExternalLink($object, $link));
+	}
+
 	/**
 	 * @param array<int, BaseObject> $objects
 	 * @param ExternalLink|null $externalLink

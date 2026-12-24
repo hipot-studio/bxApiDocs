@@ -2,6 +2,7 @@
 namespace Bitrix\Timeman\Repository;
 
 use Bitrix\HumanResources\Compatibility\Utils\DepartmentBackwardAccessCode;
+use Bitrix\HumanResources\Public\Service;
 use Bitrix\HumanResources\Service\Container;
 use Bitrix\Main\Loader;
 use Bitrix\Timeman\Helper\ConfigurationHelper;
@@ -197,21 +198,130 @@ class DepartmentRepository
 
 	public function buildUserDepartmentsPriorityTrees($userId)
 	{
+		return $this->userDepartmentTrees($userId, $this->getDirectParentIdsByUserId($userId));
+	}
+
+	/**
+	 * @param list<int|null> $departmentIds
+	 * @return list<non-empty-list<string>>
+	 */
+	private function userDepartmentTrees(int $userId, array $departmentIds): array
+	{
 		$result = [];
-		$userDepartmentsIds = $this->getDirectParentIdsByUserId($userId); // might be more than one
-		foreach ($userDepartmentsIds as $departmentId)
+		foreach ($departmentIds as $departmentId)
 		{
 			$parentDepartmentsIds = $this->getAllParentDepartmentsIds($departmentId);
 
 			$result[] = array_merge(
-				['U' . $userId],
-				['DR' . $departmentId],
+				['U' . $userId, 'DR' . $departmentId],
 				array_map(function ($id) {
 					return 'DR' . $id;
-				}, array_reverse($parentDepartmentsIds))
+				}, array_values(array_reverse($parentDepartmentsIds)))
 			);
 		}
 		return $result;
+	}
+
+	/**
+	 * @param list<int> $userIds
+	 * @return array<int, list<non-empty-list<string>>>
+	 */
+	public function buildUserDepartmentsPriorityTreesByIds(array $userIds): array
+	{
+		$services = count($userIds) > 1 ? $this->getHrBatchServices() : null;
+		if ($services === null)
+		{
+			$trees = [];
+			foreach ($userIds as $userId)
+			{
+				$trees[$userId] = $this->buildUserDepartmentsPriorityTrees($userId);
+			}
+
+			return $trees;
+		}
+
+		[$membersService, $nodeService] = $services;
+		$members = $membersService->findAllByEntityIds($userIds, memberActive: null);
+		$nodeIds = array_values(array_unique($members->getNodeIds()));
+		if ($nodeIds === [])
+		{
+			return array_fill_keys($userIds, []);
+		}
+
+		$nodes = $nodeService->findAllByIds($nodeIds)->getItemMap();
+		$departments = [];
+		$useLegacyOrder = [];
+		foreach ($members as $member)
+		{
+			$node = $nodes[$member->nodeId] ?? null;
+			if ($node === null)
+			{
+				continue;
+			}
+
+			$departmentId = DepartmentBackwardAccessCode::extractIdFromCode($node->accessCode);
+			if ($departmentId === null)
+			{
+				$useLegacyOrder[$member->entityId] = true;
+				continue;
+			}
+
+			$departments[$member->entityId][$departmentId] = $node->structureId;
+		}
+
+		$trees = [];
+		foreach ($userIds as $userId)
+		{
+			$structures = $departments[$userId] ?? [];
+			$chains = $this->userDepartmentTrees($userId, array_keys($structures));
+			$roots = array_map(static fn (array $chain): string => $chain[array_key_last($chain)], $chains);
+			// The first root decides the implicit common schedule. The old lookup owns that order.
+			$trees[$userId] = isset($useLegacyOrder[$userId])
+				|| count(array_unique($structures)) > 1
+				|| count(array_unique($roots)) > 1
+				? $this->buildUserDepartmentsPriorityTrees($userId)
+				: $chains;
+		}
+
+		return $trees;
+	}
+
+	/** @return array{Service\NodeMemberService, Service\NodeService}|null */
+	protected function getHrBatchServices(): ?array
+	{
+		if (!Loader::includeModule('humanresources'))
+		{
+			return null;
+		}
+
+		foreach (['getNodeMemberService', 'getNodeService'] as $getter)
+		{
+			if (!method_exists(Service\Container::class, $getter))
+			{
+				return null;
+			}
+		}
+		$members = Service\Container::getNodeMemberService();
+		$nodes = Service\Container::getNodeService();
+		foreach (['findAllByEntityIds' => $members, 'findAllByIds' => $nodes] as $method => $service)
+		{
+			if (!method_exists($service, $method))
+			{
+				return null;
+			}
+		}
+
+		// Older membership APIs cannot include inactive memberships.
+		$parameters = (new \ReflectionMethod($members, 'findAllByEntityIds'))->getParameters();
+		foreach ($parameters as $parameter)
+		{
+			if ($parameter->getName() === 'memberActive')
+			{
+				return [$members, $nodes];
+			}
+		}
+
+		return null;
 	}
 
 	/** always one chain, department can not have multiple parents

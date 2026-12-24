@@ -9,6 +9,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderFeatureNotAv
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderInstanceOutdatedException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderProxyOutdatedException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRequestValidationException;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRightsTariffException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DestructiveBudgetException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DomainRuleException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DashboardCreationFailedException;
@@ -77,6 +78,7 @@ final class BuilderRestExceptionFactory
 			{
 				Refusal::isOutdatedProxy($result) => new BuilderProxyOutdatedException(),
 				Refusal::isOutdatedInstance($result) => new BuilderInstanceOutdatedException(),
+				Refusal::isRightsTariff($result) => new BuilderRightsTariffException(),
 				default => new BuilderFeatureNotAvailableException(),
 			},
 			null => self::defect('Builder operation refused without a known failure code', $error),

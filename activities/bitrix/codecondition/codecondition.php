@@ -69,6 +69,40 @@ class CBPCodeCondition extends CBPActivityCondition
 		);
 	}
 
+	/**
+	 * The editor of the type on the form built by the properties map of the branch. The code is offered only to the
+	 * user who may write executable code; the saved code is handed anyway, to be shown read-only.
+	 */
+	public static function getMapEditor(array $documentType, mixed $value, array $context): ?array
+	{
+		$user = ($context['User'] ?? null) instanceof CBPWorkflowTemplateUser
+			? $context['User']
+			: new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser)
+		;
+		$canEdit = $user->canWriteExecutableCode();
+
+		if (!$canEdit && $value === null)
+		{
+			return null;
+		}
+
+		$data = [];
+		if (array_key_exists('Template', $context))
+		{
+			$data = [
+				'CanEdit' => $canEdit,
+				'Messages' => Loc::loadLanguageFile(__DIR__ . '/properties_dialog.php'),
+			];
+		}
+
+		return [
+			'Editor' => 'code',
+			'Data' => $data,
+			'Value' => $value === null ? null : ['php_code_condition' => ($value == null ? '' : $value)],
+			'Offered' => $canEdit,
+		];
+	}
+
 	public static function GetPropertiesDialogValues(
 		$documentType,
 		$arWorkflowTemplate,

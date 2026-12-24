@@ -7,7 +7,6 @@ namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateLockService\GetLockRequest;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateLockService;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplateMetadata;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\Draft;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\BizprocDesignerPullManager;
@@ -107,11 +106,6 @@ final readonly class AiAssistantDraftCreatorService
 
 	private static function getLeaseOwnerId(int $templateId, int $userId): ?int
 	{
-		if (!Feature::instance()->isTemplateEditLockAvailable())
-		{
-			return null;
-		}
-
 		return (new WorkflowTemplateLockService())
 			->getLock(new GetLockRequest($templateId, $userId))
 			->getLock()
@@ -149,9 +143,8 @@ final readonly class AiAssistantDraftCreatorService
 			},
 			(array)($payload['blocks'] ?? []),
 		);
-		$payload['draftRevision'] = Feature::instance()->isTemplateEditLockAvailable()
-			? $draftRevision ?? WorkflowTemplateDraftTable::getRevisionIfLatest($draft->templateId, $draft->draftId)
-			: 0
+		$payload['draftRevision'] = $draftRevision
+			?? WorkflowTemplateDraftTable::getRevisionIfLatest($draft->templateId, $draft->draftId)
 		;
 
 		if ($templateMetadata->name !== null)

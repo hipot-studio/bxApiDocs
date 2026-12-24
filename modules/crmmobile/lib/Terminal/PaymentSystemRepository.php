@@ -226,7 +226,7 @@ class PaymentSystemRepository
 
 	private static function isRuZone(): bool
 	{
-		$result = Option::get('crm', 'terminal_is_ru_zone', null);
+		$result = Option::get('crm', 'terminal_is_ru_zone');
 		if ($result === 'Y')
 		{
 			return true;

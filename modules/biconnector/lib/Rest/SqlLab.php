@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Rest;
 
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
@@ -112,6 +113,11 @@ final class SqlLab
 				$isEnabled = false;
 			}
 			if (!$isEnabled)
+			{
+				return $this->errorResponse($this->failedResult('SQLLAB_ACCESS_DENIED'), $server, $event);
+			}
+
+			if (!Feature::isBiBuilderRightsEnabled())
 			{
 				return $this->errorResponse($this->failedResult('SQLLAB_ACCESS_DENIED'), $server, $event);
 			}

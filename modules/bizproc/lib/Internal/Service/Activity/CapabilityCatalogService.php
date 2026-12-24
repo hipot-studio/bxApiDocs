@@ -40,7 +40,8 @@ class CapabilityCatalogService
 	 *     caller that omitted it would reopen the surface the gate exists to close.
 	 * @param bool $filterAvailable Legacy filter rule, applied only to a node that declares no
 	 *     availableBlocks: a node that declares the filter block offers it regardless of this flag.
-	 * @param bool $relationsAvailable Whether the relations block is supported (complexNodeConnections feature).
+	 * @param bool $relationsAvailable Verdict passed by the editor and kept for compatibility with the
+	 *     previous editor: false closes a declared relations block.
 	 * @param array|null $documentType Document context: actions locked in this context are excluded.
 	 * @return NodeCapabilityCatalog|null
 	 */
@@ -201,13 +202,13 @@ class CapabilityCatalogService
 	/**
 	 * Relations-block availability for canvas/catalog consumers, gated the same way as
 	 * applyRuntimeGates(): a declared relations block stays available only when the node declares
-	 * the relation action its cards are filled with and the runtime flag allows it, so the canvas
+	 * the relation action its cards are filled with and the editor verdict allows it, so the canvas
 	 * never diverges from the settings panel. The verdict is two-valued: a node whose descriptor
 	 * says nothing about relations has none, so no consumer is left with an undecided state to
 	 * interpret on its own.
 	 *
 	 * @param ActivityDescription $description
-	 * @param bool $relationsAvailable Runtime gate (complexNodeConnections feature).
+	 * @param bool $relationsAvailable Editor verdict, kept for compatibility with the previous editor.
 	 * @return bool
 	 */
 	public function getRelationsAvailabilityForNode(
@@ -324,12 +325,12 @@ class CapabilityCatalogService
 	/**
 	 * Intersect an explicit declaration with the runtime gates of the two surfaces that have one.
 	 *
-	 * A declared relations block stays available only while the complexNodeConnections feature allows
-	 * it, because a relation card is edited by a surface that feature owns. A declared filter block
+	 * A declared relations block stays available only while the editor verdict allows it (the parameter is
+	 * kept for compatibility with the previous editor). A declared filter block
 	 * stays available only while the document context has a filter-result resolver: the editor may only
 	 * offer a selection the runtime is able to resolve, and a node declaring the filter block would
-	 * otherwise show it on a document whose module has no provider at all. The filter rollout flag is
-	 * still deliberately not applied here - it decides only for nodes without a declaration
+	 * otherwise show it on a document whose module has no provider at all. The legacy $filterAvailable
+	 * rule is deliberately not applied here - it decides only for nodes without a declaration
 	 * (buildLegacyDefaultAvailableBlocks()).
 	 *
 	 * Returns a copy: the declared descriptor is never mutated.

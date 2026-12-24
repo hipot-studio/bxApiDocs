@@ -476,7 +476,7 @@ abstract class BaseComponent extends \CBitrixComponent implements Errorable
 		$description = $this->getActionDescription();
 
 		//if does not exist check_csrf_token we have to check csrf for only POST method.
-		if($description['check_csrf_token'] === true || ($this->request->isPost() && !isset($description['check_csrf_token'])))
+		if(($description['check_csrf_token'] ?? false) === true || ($this->request->isPost() && !isset($description['check_csrf_token'])))
 		{
 			if(!check_bitrix_sessid())
 			{

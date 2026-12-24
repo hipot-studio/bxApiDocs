@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TemplateChange;
 
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDescriptor;
 use Bitrix\Bizproc\Internal\Service\Activity\ActivityPropertyPassports;
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
 
 final class ActivitySettingDescriptors
 {
@@ -14,9 +16,7 @@ final class ActivitySettingDescriptors
 	private const SERVICE_PROPERTIES = ['Title', 'EditorComment'];
 
 	/**
-	 * @var array<string, array<string, array{
-	 *     title: string, visibility?: mixed, historyProperties?: mixed, hidden?: bool
-	 * }>>
+	 * @var array<string, array<string, SettingDescriptor>>
 	 */
 	private array $cache = [];
 
@@ -24,16 +24,49 @@ final class ActivitySettingDescriptors
 	{}
 
 	/**
-	 * @return array<string, array{title: string, visibility?: mixed, historyProperties?: mixed, hidden?: bool}>
+	 * @return array<string, SettingDescriptor>
 	 */
 	public function get(string $activityType): array
 	{
 		return $this->cache[$activityType] ??= $this->read($activityType);
 	}
 
+	/**
+	 * @return array<string, array{Name: string, Type?: string, Options?: array}> the map of an activity
+	 *     declaring its settings for the history only, see {@see HistorySettingTitlesProvider}
+	 */
+	public static function readProviderMap(string $activityType): array
+	{
+		try
+		{
+			if (!\CBPRuntime::getRuntime()->includeActivityFile($activityType))
+			{
+				return [];
+			}
+
+			$className = 'CBP' . (str_starts_with($activityType, 'CBP') ? substr($activityType, 3) : $activityType);
+			if (!is_subclass_of($className, HistorySettingTitlesProvider::class))
+			{
+				return [];
+			}
+
+			$map = [];
+			foreach ($className::getHistorySettingTitles() as $key => $setting)
+			{
+				$map[$key] = is_array($setting) ? $setting : ['Name' => $setting];
+			}
+
+			return $map;
+		}
+		catch (\Throwable)
+		{
+			return [];
+		}
+	}
+
 	private function read(string $activityType): array
 	{
-		return ActivityPropertyPassports::read(
+		return self::readDescriptors(self::readProviderMap($activityType)) + ActivityPropertyPassports::read(
 			$activityType,
 			$this->documentType,
 			static fn(mixed $map): array => self::readDescriptors($map),
@@ -54,18 +87,7 @@ final class ActivitySettingDescriptors
 				&& !\CBPHelper::isEmptyValue($title);
 			if ($isSetting)
 			{
-				$titles[$key] = ['title' => $title];
-				if (array_key_exists('HistoryProperties', $field))
-				{
-					$titles[$key]['historyProperties'] = $field['HistoryProperties'];
-					$titles[$key]['hidden']
-						= ($field['Hidden'] ?? null) === true || ($field['Settings']['Hidden'] ?? null) === true;
-				}
-
-				if (array_key_exists('Visibility', $field))
-				{
-					$titles[$key]['visibility'] = $field['Visibility'];
-				}
+				$titles[$key] = SettingDescriptor::fromField($title, $field);
 			}
 		}
 

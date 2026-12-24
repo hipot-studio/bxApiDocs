@@ -7,6 +7,9 @@ use Bitrix\Mail;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Mail\Helper\OAuth\UserData;
+use Bitrix\Mail\Helper\Mailbox\OAuthFailureContext;
+use Bitrix\Mail\Helper\Mailbox\ProviderAccessRestriction;
+use Bitrix\Mail\Internal\Service\OAuth\TokenLock;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\ProviderRequestDeadline;
 use Bitrix\Socialservices\OAuth\StateService;
 
@@ -29,8 +32,18 @@ abstract class OAuth
 	public const ERROR_SCENARIO_RETRY = 'retry';
 	public const ERROR_SCENARIO_CANCELLED = 'cancelled';
 	public const ERROR_SCENARIO_GENERIC = 'generic';
+	private const UID_PATTERN = '/^[a-f0-9]{1,32}$/';
+	private const FAILURE_KIND_RENEWAL_UNAVAILABLE = 'renewal_unavailable';
+	private const FAILURE_KIND_PROVIDER_REFUSED = 'provider_refused';
+	private const PROVIDER_ERROR_STAGE_SCOPED = 'scoped';
+	private const PROVIDER_ERROR_STAGE_LEGACY = 'legacy';
+	private const PROVIDER_ERROR_STAGE_NONE = 'none';
+	private const MAX_MICROSOFT_ERROR_CODES = 5;
+	private const MAX_MICROSOFT_ERROR_CODE = 9999999999;
 	protected UserData $publicUserData;
 	private $storedTokenRow = null;
+	private ?string $storedTokenRowUid = null;
+	private ?OAuthFailureContext $lastRefreshFailure = null;
 
 	/**
 	 * Returns the list of supported services
@@ -421,10 +434,20 @@ abstract class OAuth
 	/**
 	 * Fetches token by instance UID from DB
 	 *
+	 * The cached row belongs to the UID it was read for: another UID or a forced reload reads the
+	 * table again.
+	 *
+	 * @param bool $forceReload Skip the cached row.
 	 * @return array|false
 	 */
-	protected function fetchStoredToken(): bool|array
+	protected function fetchStoredToken(bool $forceReload = false): bool|array
 	{
+		if ($forceReload || $this->storedTokenRowUid !== (string)$this->storedUid)
+		{
+			$this->storedTokenRow = null;
+			$this->storedTokenRowUid = null;
+		}
+
 		if (!is_null($this->storedTokenRow))
 		{
 			return $this->storedTokenRow;
@@ -452,40 +475,296 @@ abstract class OAuth
 
 			return false;
 		}
+		$this->storedTokenRowUid = (string)$this->storedUid;
 
 		return $this->storedTokenRow;
 	}
 
-	protected function setStoredToken(array $row, int $id): void
+	/**
+	 * Whether refresh and callback of the service take the token lock of the UID.
+	 *
+	 * @return bool
+	 */
+	protected function requiresTokenLock(): bool
 	{
-		$result = Mail\Internals\OAuthTable::update(
-			$id,
-			$row,
-		);
+		return false;
+	}
 
-		if ($result->isSuccess())
+	protected function createTokenLock(): TokenLock
+	{
+		return new TokenLock();
+	}
+
+	/**
+	 * How long a refresh or callback waits for the token lock held by another process.
+	 *
+	 * The holder keeps the lock through its exchange with the token endpoint of the provider and
+	 * the write of the row, and through nothing else: the callback reads the profile once the
+	 * lock is released. So a service that takes the lock answers with a wait no shorter than the
+	 * worst case of that exchange: a wait cut before the holder is done turns a slow provider
+	 * into a refusal. The wait occupies a worker and a database connection, so it is bounded by
+	 * TokenLock::MAX_TIMEOUT_SECONDS.
+	 *
+	 * @return int Seconds.
+	 */
+	protected function getTokenLockTimeoutSeconds(): int
+	{
+		return TokenLock::DEFAULT_TIMEOUT_SECONDS;
+	}
+
+	/**
+	 * Takes the token lock of the current UID, null when it is not held: timed out, failed or not
+	 * supported by the database.
+	 */
+	private function acquireTokenLock(int $oauthId): ?TokenLock
+	{
+		try
 		{
-			// The row is merged over the one already read, so a field left out of the update
-			// keeps its stored value instead of disappearing from the cached row.
-			$this->storedTokenRow = array_merge((array)$this->storedTokenRow, $row, [
-				'ID' => $id,
-				'UID' => $this->storedUid,
-			]);
+			$lock = $this->createTokenLock();
+			if ($lock->acquire((string)$this->storedUid, $this->getTokenLockTimeoutSeconds()))
+			{
+				return $lock;
+			}
+			$resultCode = (string)($lock->getLastResultCode() ?? TokenLock::RESULT_ERROR);
 		}
+		catch (\Throwable)
+		{
+			$resultCode = TokenLock::RESULT_ERROR;
+		}
+
+		$this->logTokenLockFailure($oauthId, $resultCode);
+
+		return null;
+	}
+
+	private function releaseTokenLock(TokenLock $lock, int $oauthId): void
+	{
+		$lock->release();
+
+		if ($lock->getLastResultCode() === TokenLock::RESULT_RELEASE_FAILED)
+		{
+			$this->logTokenLockFailure($oauthId, TokenLock::RESULT_RELEASE_FAILED);
+		}
+	}
+
+	/**
+	 * Without the lock nothing is asked and nothing is written: the entity gets the row as the
+	 * master has it, and of the access token only one whose lifetime is not over.
+	 */
+	private function restoreStoredTokensFromMaster(): void
+	{
+		$pool = Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$storedTokenRow = $this->fetchStoredToken(true);
+		}
+		catch (\Throwable)
+		{
+			$storedTokenRow = false;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+
+		$this->restoreStoredTokens($storedTokenRow);
+	}
+
+	private function logTokenLockFailure(int $oauthId, string $resultCode): void
+	{
+		(new Main\Diag\LoggerFactory())->createById('mail.OAuth')?->error(
+			'OAuth token lock failed. failureKind={failureKind}, oauthId={oauthId}',
+			[
+				'failureKind' => 'token_lock_' . $resultCode,
+				'oauthId' => $oauthId,
+			],
+		);
+	}
+
+	/**
+	 * The rows describe the same state of the token: the same row with the same tokens and expiry.
+	 */
+	private static function isSameTokenSnapshot(array|bool|null $snapshot, array|bool|null $storedTokenRow): bool
+	{
+		if (empty($snapshot) || empty($storedTokenRow))
+		{
+			return empty($snapshot) && empty($storedTokenRow);
+		}
+
+		foreach (['ID', 'UID', 'TOKEN', 'REFRESH_TOKEN', 'TOKEN_EXPIRES'] as $field)
+		{
+			if ((string)($snapshot[$field] ?? '') !== (string)($storedTokenRow[$field] ?? ''))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	protected function setStoredToken(array $row, int $id): bool
+	{
+		try
+		{
+			$result = Mail\Internals\OAuthTable::update($id, $row);
+			$saved = $result->isSuccess();
+		}
+		catch (\Throwable)
+		{
+			$saved = false;
+		}
+
+		if (!$saved)
+		{
+			$this->logStorageFailure($id);
+
+			return false;
+		}
+
+		$this->storedTokenRow = array_merge((array)$this->storedTokenRow, $row, [
+			'ID' => $id,
+			'UID' => $this->storedUid,
+		]);
+		$this->storedTokenRowUid = (string)$this->storedUid;
+		$this->setOAuthEntityTokens($this->storedTokenRow);
+
+		return true;
+	}
+
+	private function restoreStoredTokens(array|bool|null $storedTokenRow): void
+	{
+		$this->oauthEntity->setToken(self::tokenStillAlive($storedTokenRow));
+		$this->oauthEntity->setRefreshToken($storedTokenRow['REFRESH_TOKEN'] ?? '');
+		$this->oauthEntity->setAccessTokenExpires((int)($storedTokenRow['TOKEN_EXPIRES'] ?? 0));
+	}
+
+	private function logStorageFailure(int $oauthId): void
+	{
+		(new Main\Diag\LoggerFactory())->createById('mail.OAuth')?->error(
+			'OAuth token persistence failed. failureKind={failureKind}, oauthId={oauthId}',
+			[
+				'failureKind' => 'storage_write_failed',
+				'oauthId' => $oauthId,
+			],
+		);
+	}
+
+	public function getLastRefreshFailure(): ?OAuthFailureContext
+	{
+		return $this->lastRefreshFailure;
+	}
+
+	/** Normalizes token endpoint evidence without retaining provider text or transport messages. */
+	public static function createRefreshFailure(
+		string $provider,
+		array $response,
+		?Main\Web\HttpClient $client = null,
+		bool $transportFailure = false,
+	): OAuthFailureContext
+	{
+		$allowedErrors = [
+			'admin_consent_required', 'invalid_grant', 'interaction_required', 'login_required',
+			'temporarily_unavailable', 'server_error', 'invalid_client', 'invalid_scope', 'access_denied',
+		];
+		$error = $response['error'] ?? null;
+		$error = is_string($error) && in_array($error, $allowedErrors, true) ? $error : null;
+		$microsoftCode = null;
+		if ($provider === 'office365' && is_array($response['error_codes'] ?? null))
+		{
+			foreach ($response['error_codes'] as $code)
+			{
+				if (
+					(is_int($code) || is_string($code))
+					&& preg_match('/^[0-9]{1,10}$/D', (string)$code) === 1
+					&& in_array((int)$code, [90094, 900941, 7000112, 65001, 50173], true)
+				)
+				{
+					$microsoftCode = (int)$code;
+					break;
+				}
+			}
+		}
+		$status = $client?->getStatus();
+		$transportFailure = $transportFailure || ($client !== null && $client->getError() !== []);
+
+		return new OAuthFailureContext(
+			$provider, 'refresh', $transportFailure, $status > 0 ? $status : null,
+			$transportFailure ? null : $error, $transportFailure ? null : $microsoftCode,
+			true, true, true, false,
+		);
 	}
 
 	public function renewTokens(): bool
 	{
-		$storedTokenRow = $this->fetchStoredToken();
+		$this->lastRefreshFailure = null;
+		if (!$this->requiresTokenLock())
+		{
+			return $this->renewStoredTokens($this->fetchStoredToken());
+		}
 
+		$snapshot = $this->fetchStoredToken();
+		$oauthId = (int)($snapshot['ID'] ?? 0);
+		$lock = $this->acquireTokenLock($oauthId);
+		if ($lock === null)
+		{
+			$this->restoreStoredTokensFromMaster();
+
+			return false;
+		}
+
+		try
+		{
+			// The lock keeps the pool on the master, so the row is read as it was saved by
+			// whoever held the lock before.
+			$storedTokenRow = $this->fetchStoredToken(true);
+
+			if (
+				!self::isSameTokenSnapshot($snapshot, $storedTokenRow)
+				&& self::tokenStillAlive($storedTokenRow) !== null
+			)
+			{
+				// Another process renewed the token while this one waited: its result is the
+				// answer, and the provider is not asked twice.
+				$this->setOAuthEntityTokens($storedTokenRow);
+
+				return true;
+			}
+
+			return $this->renewStoredTokens($storedTokenRow);
+		}
+		finally
+		{
+			$this->releaseTokenLock($lock, $oauthId);
+		}
+	}
+
+	private function createUnavailableRefreshFailure(bool $refreshPresent): OAuthFailureContext
+	{
+		$provider = ProviderAccessRestriction::resolveProviderName(static::getServiceName())
+			?? static::getServiceName();
+
+		return new OAuthFailureContext(
+			$provider, 'refresh', false, null, null, null, true, $refreshPresent,
+			$provider !== 'yandex' && method_exists($this->oauthEntity, 'getNewAccessToken'),
+			ProviderAccessRestriction::isRestricted($provider) && ProviderAccessRestriction::isFeatureEnabled(),
+		);
+	}
+
+	private function renewStoredTokens(array|bool|null $storedTokenRow): bool
+	{
 		if (empty($storedTokenRow) || empty($storedTokenRow['REFRESH_TOKEN']))
 		{
 			// A renewal that cannot even start leaves in the entity only a token whose lifetime is
 			// not over: an expired one handed out afterwards would look alive to IMAP and SMTP,
 			// while a live one is still the token of the mailbox.
 			$this->oauthEntity->setToken(self::tokenStillAlive($storedTokenRow));
+			if (self::tokenStillAlive($storedTokenRow) === null)
+			{
+				$this->lastRefreshFailure = $this->createUnavailableRefreshFailure(false);
+			}
 			// Nothing was asked of the provider here, so it named no code.
-			$this->logRenewFailure((int)($storedTokenRow['ID'] ?? 0), '');
+			$this->logRenewFailure((int)($storedTokenRow['ID'] ?? 0), self::FAILURE_KIND_RENEWAL_UNAVAILABLE);
 
 			return false;
 		}
@@ -495,8 +774,19 @@ abstract class OAuth
 
 		if (!$this->oauthEntity->getNewAccessToken($storedTokenRow['REFRESH_TOKEN']))
 		{
+			if (method_exists($this->oauthEntity, 'getLastRefreshFailure'))
+			{
+				$this->lastRefreshFailure = $this->oauthEntity->getLastRefreshFailure();
+			}
+			$this->lastRefreshFailure ??= $this->createUnavailableRefreshFailure(true);
 			$this->oauthEntity->setToken(self::tokenStillAlive($storedTokenRow));
-			$this->logRenewFailure((int)$storedTokenRow['ID'], $this->getProviderRefreshErrorCode());
+			$this->logRenewFailure(
+				(int)$storedTokenRow['ID'],
+				self::FAILURE_KIND_PROVIDER_REFUSED,
+				$this->getProviderRefreshErrorCode(),
+				$this->getProviderRefreshMicrosoftErrorCodes(),
+				$this->getProviderRefreshErrorStage(),
+			);
 
 			return false;
 		}
@@ -513,18 +803,40 @@ abstract class OAuth
 			$row['REFRESH_TOKEN'] = $tokenData['refresh_token'];
 		}
 
-		$this->setStoredToken($row, (int)$storedTokenRow['ID']);
+		if (!$this->setStoredToken($row, (int)$storedTokenRow['ID']))
+		{
+			$this->restoreStoredTokens($storedTokenRow);
+
+			return false;
+		}
 
 		return true;
 	}
 
-	private function logRenewFailure(int $oauthId, string $providerErrorCode): void
+	/**
+	 * @param array<int, int> $microsoftErrorCodes
+	 */
+	private function logRenewFailure(
+		int $oauthId,
+		string $failureKind,
+		string $providerErrorCode = '',
+		array $microsoftErrorCodes = [],
+		string $providerErrorStage = self::PROVIDER_ERROR_STAGE_NONE,
+	): void
 	{
 		(new Main\Diag\LoggerFactory())->createById('mail.OAuth')?->error(
 			// The formatter substitutes the context into the placeholders of the template only,
 			// so a template without them reaches the journal carrying nothing.
-			'OAuth token renewal failed. providerErrorCode={providerErrorCode}, oauthId={oauthId}',
-			self::buildRenewFailureLogContext($providerErrorCode, $oauthId),
+			'OAuth token renewal failed. failureKind={failureKind}, providerErrorCode={providerErrorCode},'
+			. ' microsoftErrorCodes={microsoftErrorCodes}, providerErrorStage={providerErrorStage},'
+			. ' oauthId={oauthId}',
+			self::buildRenewFailureLogContext(
+				$failureKind,
+				$providerErrorCode,
+				$microsoftErrorCodes,
+				$providerErrorStage,
+				$oauthId,
+			),
 		);
 	}
 
@@ -548,19 +860,56 @@ abstract class OAuth
 	}
 
 	/**
-	 * Payload of the renewal failure record: the provider error code and the OAuth row.
+	 * Payload of the renewal failure record: the kind of the failure, the codes of the provider,
+	 * the step they come from and the OAuth row.
 	 *
-	 * Neither the token nor the refresh token belongs here - a journal is read by more people
-	 * than a mailbox has.
+	 * Neither the token nor the refresh token belongs here, nor the description of the provider,
+	 * which can quote them - a journal is read by more people than a mailbox has. Every value is
+	 * bounded here once more, whatever the service layer handed over.
 	 *
-	 * @param string $providerErrorCode Provider error code, already reduced to an identifier.
+	 * @param string $failureKind One of the FAILURE_KIND_* constants.
+	 * @param string $providerErrorCode Provider error code.
+	 * @param array $microsoftErrorCodes Numeric codes of Microsoft.
+	 * @param string $providerErrorStage One of the PROVIDER_ERROR_STAGE_* constants.
 	 * @param int $oauthId OAuth row ID, zero when the row was not found.
-	 * @return array{providerErrorCode: string, oauthId: int}
+	 * @return array{
+	 *     failureKind: string,
+	 *     providerErrorCode: string,
+	 *     microsoftErrorCodes: array<int, int>,
+	 *     providerErrorStage: string,
+	 *     oauthId: int
+	 * }
 	 */
-	private static function buildRenewFailureLogContext(string $providerErrorCode, int $oauthId): array
+	private static function buildRenewFailureLogContext(
+		string $failureKind,
+		string $providerErrorCode,
+		array $microsoftErrorCodes,
+		string $providerErrorStage,
+		int $oauthId,
+	): array
 	{
+		$codes = [];
+		foreach ($microsoftErrorCodes as $code)
+		{
+			if (is_int($code) && $code > 0 && $code <= self::MAX_MICROSOFT_ERROR_CODE)
+			{
+				$codes[$code] = $code;
+			}
+		}
+
+		$stages = [
+			self::PROVIDER_ERROR_STAGE_SCOPED,
+			self::PROVIDER_ERROR_STAGE_LEGACY,
+			self::PROVIDER_ERROR_STAGE_NONE,
+		];
+
 		return [
-			'providerErrorCode' => $providerErrorCode,
+			'failureKind' => self::sanitizeProviderErrorCode($failureKind),
+			'providerErrorCode' => self::sanitizeProviderErrorCode($providerErrorCode),
+			'microsoftErrorCodes' => array_slice(array_values($codes), 0, self::MAX_MICROSOFT_ERROR_CODES),
+			'providerErrorStage' => in_array($providerErrorStage, $stages, true)
+				? $providerErrorStage
+				: self::PROVIDER_ERROR_STAGE_NONE,
 			'oauthId' => $oauthId,
 		];
 	}
@@ -574,6 +923,26 @@ abstract class OAuth
 	protected function getProviderRefreshErrorCode(): string
 	{
 		return '';
+	}
+
+	/**
+	 * Numeric codes of Microsoft of the refused renewal; other services name none.
+	 *
+	 * @return array<int, int>
+	 */
+	protected function getProviderRefreshMicrosoftErrorCodes(): array
+	{
+		return [];
+	}
+
+	/**
+	 * The step of the renewal the provider codes come from.
+	 *
+	 * @return string One of the PROVIDER_ERROR_STAGE_* constants.
+	 */
+	protected function getProviderRefreshErrorStage(): string
+	{
+		return self::PROVIDER_ERROR_STAGE_NONE;
 	}
 
 	/**
@@ -603,6 +972,7 @@ abstract class OAuth
 	 */
 	public function getStoredToken($uid = null, int $expireGapSeconds = 10)
 	{
+		$this->lastRefreshFailure = null;
 		$token = null;
 
 		if (!empty($uid))
@@ -625,7 +995,11 @@ abstract class OAuth
 				// The branch is entered by the freshness gap, not by the expiry itself, so a refused
 				// renewal still hands out the stored token while its lifetime is not over - and
 				// nothing once it is.
-				$token = $this->renewTokens() ? $this->oauthEntity->getToken() : self::tokenStillAlive($item);
+				// A refused renewal may have read the row again, so the fallback is the row as
+				// it is stored now.
+				$token = $this->renewTokens()
+					? $this->oauthEntity->getToken()
+					: self::tokenStillAlive($this->fetchStoredToken());
 			}
 		}
 
@@ -714,44 +1088,221 @@ abstract class OAuth
 		return $isInterval ? $intervalOrTime + time() : $intervalOrTime;
 	}
 
-    public function saveResponse($state): bool
+	public function saveResponse($state): bool
 	{
-		$this->storedUid = $state['uid'];
-
-		if ($item = $this->fetchStoredToken())
+		unset($this->publicUserData);
+		if ($this->requiresTokenLock())
 		{
-			$this->oauthEntity->setRefreshToken($item['REFRESH_TOKEN']);
+			return $this->saveResponseUnderLock((array)$state);
 		}
+
+		if ($this->storedUid !== $state['uid'])
+		{
+			$this->storedTokenRow = null;
+		}
+		$this->storedUid = $state['uid'];
+		$item = $this->fetchStoredToken();
+		$this->restoreStoredTokens($item);
 
 		if (!empty($_REQUEST['code']) && \CSocServAuthManager::checkUniqueKey())
 		{
-			$this->getAccessToken($_REQUEST['code']);
-
-			if ($userData = $this->getUserData(false))
-			{
-				$fields = [
-					'UID' => $this->getStoredUid(),
-					'TOKEN' => $userData['__data']['access_token'],
-					'REFRESH_TOKEN' => $userData['__data']['refresh_token'],
-					'TOKEN_EXPIRES' => $userData['__data']['expires_in'],
-				];
-
-				if (empty($item))
-				{
-					Mail\Internals\OAuthTable::add($fields);
-				}
-				else
-				{
-					Mail\Internals\OAuthTable::update($item['ID'], $fields);
-				}
-
-				$this->setPublicUserData($this->buildPublicUserData($userData));
-
-				return true;
-			}
+			return $this->exchangeCodeAndStore((string)$_REQUEST['code'], $item);
 		}
 
-        return false;
+		$this->restoreStoredTokens($item);
+
+		return false;
+	}
+
+	/**
+	 * The callback of a service that serializes its tokens: the state must name this service and
+	 * a UID of the stored format, and the code is exchanged and stored only under the lock of the
+	 * UID - against the row as it is stored then, so a concurrent refresh cannot outlive it.
+	 *
+	 * Under the lock only what the stored pair comes from: the exchange with the token endpoint
+	 * and the write of the row. The profile of the user is read once the lock is released, so the
+	 * hold is bounded by the token endpoint alone, which is what the wait of a competitor
+	 * (getTokenLockTimeoutSeconds()) is derived from. The profile is still published only after
+	 * the tokens are stored, and a refused exchange stores and publishes nothing.
+	 *
+	 * The state, with the check key of the session, stays what binds the callback to the user who
+	 * started the authorization.
+	 */
+	private function saveResponseUnderLock(array $state): bool
+	{
+		$uid = $state['uid'] ?? null;
+		if (
+			!is_string($uid)
+			|| !preg_match(self::UID_PATTERN, $uid)
+			|| ($state['service'] ?? null) !== static::getServiceName()
+		)
+		{
+			return false;
+		}
+
+		$this->storedUid = $uid;
+
+		if (empty($_REQUEST['code']) || !\CSocServAuthManager::checkUniqueKey())
+		{
+			$this->restoreStoredTokens($this->fetchStoredToken());
+
+			return false;
+		}
+
+		$snapshot = $this->fetchStoredToken();
+		$oauthId = (int)($snapshot['ID'] ?? 0);
+		$lock = $this->acquireTokenLock($oauthId);
+		if ($lock === null)
+		{
+			$this->restoreStoredTokensFromMaster();
+
+			return false;
+		}
+
+		try
+		{
+			$item = $this->fetchStoredToken(true);
+			$this->restoreStoredTokens($item);
+
+			// The entity already holds the stored tokens, so a refused exchange must not go on
+			// with the old pair as the new one.
+			if (!$this->getAccessToken((string)$_REQUEST['code']) || !$this->storeExchangedTokens($item))
+			{
+				$this->restoreStoredTokens($item);
+
+				return false;
+			}
+		}
+		finally
+		{
+			$this->releaseTokenLock($lock, $oauthId);
+		}
+
+		return $this->publishStoredUserData();
+	}
+
+	/**
+	 * Stores the tokens the entity got for the code, as the row of the current UID.
+	 *
+	 * @param array|bool|null $item The row as it was stored before the exchange.
+	 * @return bool
+	 */
+	private function storeExchangedTokens(array|bool|null $item): bool
+	{
+		$tokenData = (array)$this->oauthEntity->getTokenData();
+
+		return $this->storeTokenFields(
+			[
+				'UID' => $this->getStoredUid(),
+				'TOKEN' => $tokenData['access_token'] ?? null,
+				'REFRESH_TOKEN' => $tokenData['refresh_token'] ?? '',
+				'TOKEN_EXPIRES' => $tokenData['expires_in'] ?? 0,
+			],
+			$item,
+		);
+	}
+
+	/**
+	 * Reads and publishes the profile of the user whose tokens are stored, outside of the lock.
+	 *
+	 * The row stays what the mailbox runs on even when the profile cannot be read: then nothing
+	 * is published and the callback fails, as the mailbox is not connected without the address.
+	 *
+	 * @return bool
+	 */
+	private function publishStoredUserData(): bool
+	{
+		$userData = $this->getUserData(false);
+		if (empty($userData))
+		{
+			return false;
+		}
+
+		$this->publishUserData($userData);
+
+		return true;
+	}
+
+	private function exchangeCodeAndStore(string $code, array|bool|null $item): bool
+	{
+		// The entity already holds the stored tokens, so a refused exchange must not go on to
+		// read the user with the old access token and store the old pair as the new one.
+		if (!$this->getAccessToken($code))
+		{
+			$this->restoreStoredTokens($item);
+
+			return false;
+		}
+
+		if ($userData = $this->getUserData(false))
+		{
+			$fields = [
+				'UID' => $this->getStoredUid(),
+				'TOKEN' => $userData['__data']['access_token'],
+				'REFRESH_TOKEN' => $userData['__data']['refresh_token'],
+				'TOKEN_EXPIRES' => $userData['__data']['expires_in'],
+			];
+
+			if (!$this->storeTokenFields($fields, $item))
+			{
+				$this->restoreStoredTokens($item);
+
+				return false;
+			}
+
+			$this->publishUserData($userData);
+
+			return true;
+		}
+
+		$this->restoreStoredTokens($item);
+
+		return false;
+	}
+
+	/**
+	 * Adds the row of the UID or updates the stored one; the entity is left with what was stored.
+	 *
+	 * @param array $fields Fields of the row.
+	 * @param array|bool|null $item The stored row, empty when there is none.
+	 * @return bool
+	 */
+	private function storeTokenFields(array $fields, array|bool|null $item): bool
+	{
+		if (!empty($item))
+		{
+			return $this->setStoredToken($fields, (int)$item['ID']);
+		}
+
+		try
+		{
+			$result = Mail\Internals\OAuthTable::add($fields);
+			$saved = $result->isSuccess();
+		}
+		catch (\Throwable)
+		{
+			$saved = false;
+		}
+
+		if (!$saved)
+		{
+			$this->logStorageFailure(0);
+
+			return false;
+		}
+		$this->storedTokenRow = array_merge($fields, ['ID' => (int)$result->getId()]);
+		$this->storedTokenRowUid = (string)$this->storedUid;
+		$this->setOAuthEntityTokens($this->storedTokenRow);
+
+		return true;
+	}
+
+	/**
+	 * @param array $userData Mapped user data with the raw data of the provider under `__data`.
+	 */
+	private function publishUserData(array $userData): void
+	{
+		$this->setPublicUserData($this->buildPublicUserData($userData));
 	}
 
 	protected function buildPublicUserData(array $userData): UserData

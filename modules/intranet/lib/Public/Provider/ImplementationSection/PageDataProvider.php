@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Intranet\Public\Provider\ImplementationSection;
 
+use Bitrix\Intranet\Public\Dto\ImplementationSection\BlockDefinitionCollection;
+use Bitrix\Intranet\Public\Event\OnCollectImplementationBlocksEvent;
 use Bitrix\Intranet\Contract;
 use Bitrix\Intranet\Entity\Collection\UserCollection;
 use Bitrix\Intranet\Entity\User;
@@ -16,6 +18,7 @@ use Bitrix\Intranet\Repository\UserRepository;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Main\UI\Spotlight;
 
 class PageDataProvider
@@ -64,6 +67,39 @@ class PageDataProvider
 	public function isAvailable(): bool
 	{
 		return Feature::isEnabled(ImplementationSectionFlag::class);
+	}
+
+	public function getModuleBlocks(): BlockDefinitionCollection
+	{
+		$event = new OnCollectImplementationBlocksEvent();
+
+		$event->send();
+		$blocks = new BlockDefinitionCollection();
+		$codes = [];
+
+		foreach ($event->getBlocks() as $definition)
+		{
+			$identity = $definition->moduleId . ':' . $definition->code;
+
+			if (
+				!$definition->isActive
+				|| $definition->moduleId === ''
+				|| !ModuleManager::isValidModule($definition->moduleId)
+				|| !Loader::includeModule($definition->moduleId)
+				|| preg_match('/^[a-z0-9_.-]+$/iD', $definition->code) !== 1
+				|| trim($definition->title) === ''
+				|| trim($definition->iconCode) === ''
+				|| isset($codes[$identity])
+			)
+			{
+				continue;
+			}
+
+			$codes[$identity] = true;
+			$blocks->add($definition);
+		}
+
+		return $blocks;
 	}
 
 	public function getUser(int $userId): ?User

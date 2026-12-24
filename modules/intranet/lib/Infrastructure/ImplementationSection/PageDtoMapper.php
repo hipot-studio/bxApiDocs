@@ -21,6 +21,9 @@ use Bitrix\Intranet\Internal\Entity\ImplementationSection\Section\Section;
 use Bitrix\Intranet\Internal\Entity\ImplementationSection\Step\Step;
 use Bitrix\Intranet\Internal\Entity\ImplementationSection\Section\Subsection;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Intranet\Public\Dto\ImplementationSection\BlockDefinitionCollection;
+use Bitrix\Intranet\Infrastructure\ImplementationSection\Dto\ModuleBlockDto;
+use Bitrix\Intranet\Infrastructure\ImplementationSection\Dto\DtoCollection;
 
 class PageDtoMapper
 {
@@ -28,12 +31,37 @@ class PageDtoMapper
 	{
 		return new PageDto(
 			$this->toHeader($page),
-			array_map(
+			new DtoCollection(SectionDto::class, ...array_map(
 				fn(Section $section) => $this->toSection($section, $page->responsibles),
 				[...$page->state->getSections()],
-			),
+			)),
 			$this->toProgress($page->state->getProgress()),
 		);
+	}
+
+	/**
+	 * @return DtoCollection<ModuleBlockDto>
+	 */
+	public function toModuleBlocks(BlockDefinitionCollection $moduleBlocks): DtoCollection
+	{
+		$blocks = [];
+
+		foreach ($moduleBlocks as $definition)
+		{
+			$blocks[] = new ModuleBlockDto(
+				$definition->moduleId,
+				$definition->code,
+				$definition->title,
+				$definition->description,
+				$definition->iconCode,
+				['type' => $definition->action->type, 'value' => $definition->action->value],
+				$definition->disabled,
+				$definition->buttonText,
+				$definition->iconActive,
+			);
+		}
+
+		return new DtoCollection(ModuleBlockDto::class, ...$blocks);
 	}
 
 	public function toAssignment(Section $section, ?int $chatId): array
@@ -90,7 +118,10 @@ class PageDtoMapper
 			$responsibleId,
 			$responsible === null ? null : $this->toResponsible($responsible),
 			$this->toProgress($section->getProgress()),
-			array_map($this->toSubsection(...), $section->getSubsections()),
+			new DtoCollection(
+				SubsectionDto::class,
+				...array_map($this->toSubsection(...), $section->getSubsections()),
+			),
 		);
 	}
 
@@ -119,7 +150,10 @@ class PageDtoMapper
 			$subsection->getCode(),
 			$this->title('SUBSECTION', $subsection->getCode()),
 			$subsection->isDisabled(),
-			array_map($this->toStep(...), $subsection->getSteps()),
+			new DtoCollection(
+				StepDto::class,
+				...array_map($this->toStep(...), $subsection->getSteps()),
+			),
 		);
 	}
 

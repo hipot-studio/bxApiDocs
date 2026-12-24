@@ -11,6 +11,8 @@ use Bitrix\Fileman\Block\EditorMail;
 use Bitrix\Main\IO\File;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\UserConsent\Agreement;
+use Bitrix\Main\UserConsent\Intl;
 use Bitrix\UI;
 
 Loc::loadMessages(__FILE__);
@@ -42,6 +44,7 @@ class Consent
 	 */
 	public static function replaceTemplateHtml($content, $replace = [])
 	{
+		$languageId = self::normalizeLanguageId($replace['LANGUAGE_ID'] ?? null);
 		$content = str_replace(
 			array(
 				'%SUBJECT%',
@@ -54,10 +57,10 @@ class Consent
 				'#SENDER_CONSENT_REJECT#',
 			),
 			array(
-				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_SUBJECT'),
+				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_SUBJECT', null, $languageId),
 				$replace['CONSENT_BODY'],
-				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_APPROVE'),
-				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_REJECT'),
+				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_APPROVE', null, $languageId),
+				Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_REJECT', null, $languageId),
                 $replace['CONSENT_FOOTER'],
 				UI\Fonts\Proxy::resolveDomain(),
                 $replace['APPLY_URL'],
@@ -79,12 +82,44 @@ class Consent
 	public static function getApproveBtnText($agreement)
 	{
 		return $agreement && $agreement->getLabelText()
-			? $agreement->getLabelText() : Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_APPROVE');
+			? $agreement->getLabelText()
+			: Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_APPROVE', null, self::getLanguageId($agreement));
 	}
 
-	public static function getRejectnBtnText()
+	public static function getRejectnBtnText($agreement = null)
 	{
-		return Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_REJECT');
+		return Loc::getMessage('SENDER_PRESET_TEMPLATE_CONSENT_REJECT', null, self::getLanguageId($agreement));
+	}
+
+	/**
+	 * Get the agreement language to render consent texts in.
+	 *
+	 * @param Agreement|null $agreement Agreement.
+	 * @return string|null Null means the current language.
+	 */
+	public static function getLanguageId(?Agreement $agreement): ?string
+	{
+		if (!$agreement)
+		{
+			return null;
+		}
+
+		$data = $agreement->getData();
+		$languageId = self::normalizeLanguageId($data['LANGUAGE_ID'] ?? null);
+		if ($languageId && ($data['TYPE'] ?? null) === Agreement::TYPE_STANDARD)
+		{
+			// a standard text may be written in a base language, e.g. the kz agreement is in ru
+			$baseLanguageId = (new Intl($languageId))->getDataValue('BASE_LANGUAGE_ID');
+			$languageId = self::normalizeLanguageId($baseLanguageId) ?? $languageId;
+		}
+
+		return $languageId;
+	}
+
+	private static function normalizeLanguageId($languageId): ?string
+	{
+		// the id becomes a part of the language file path
+		return is_string($languageId) && preg_match('/^[a-z]{2}$/', $languageId) ? $languageId : null;
 	}
 
 	/**

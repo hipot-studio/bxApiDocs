@@ -58,6 +58,7 @@ final class SharedEditingAccess
 		?UnifiedLinkAccessService $unifiedLinkAccessService,
 		?string $requiredAuthorization,
 		?File $lockedFile = null,
+		?int $authenticatedUserId = null,
 	): Result
 	{
 		$attachedId = $context->getAttachedObjectId();
@@ -87,6 +88,7 @@ final class SharedEditingAccess
 				$lockedFile,
 				$attachedId,
 				$linkId,
+				$authenticatedUserId,
 			): Result {
 				// Revalidation uses the locked file; an initial verification reads by ID.
 				$fresh = DocumentStateRepository::shouldBypassRepeatableRead();
@@ -103,8 +105,15 @@ final class SharedEditingAccess
 					return $this->refuse();
 				}
 
-				$userId = $this->getCurrentUserId();
-				$actor = $this->getActorUserId($userId);
+				$userId = $authenticatedUserId ?? $this->getCurrentUserId();
+				$userRow = $authenticatedUserId === null ? null : UserTable::getById($userId)->fetch();
+				if ($authenticatedUserId !== null && ($userRow['ACTIVE'] ?? null) !== 'Y')
+				{
+					return $this->refuse();
+				}
+				$isDocumentEditor = $authenticatedUserId === null ? DocumentEditorUser::isCurrentUserDocumentEditor()
+					: ($userRow['EXTERNAL_AUTH_ID'] ?? null) === DocumentEditorUser::EXTERNAL_AUTH_ID;
+				$actor = $this->getActorUserId($userId, $isDocumentEditor);
 				$link = null;
 				$source = $shortOpening !== null ? 'unified' : ($linkId !== null ? 'external'
 					: ($attachedId !== null ? 'attached' : 'internal'))
@@ -121,7 +130,7 @@ final class SharedEditingAccess
 							return $this->refuse();
 						}
 						$revalidated = $shortOpening->revalidateForEditor(
-							$session, $allowedMode, $userId === 0 || DocumentEditorUser::isCurrentUserDocumentEditor(), $userId,
+							$session, $allowedMode, $userId === 0 || $isDocumentEditor, $userId,
 						);
 						if ($revalidated === null)
 						{
@@ -207,7 +216,7 @@ final class SharedEditingAccess
 						return $this->refuse();
 					}
 					elseif ($unifiedLinkAccessService !== null && $actor !== null
-						&& !DocumentEditorUser::isCurrentUserDocumentEditor()
+						&& !$isDocumentEditor
 						&& User::loadById($userId)?->getExternalAuthId() !== 'call')
 					{
 						if (!$link->allowEdit() || !$unifiedLinkAccessService->check(
@@ -293,7 +302,7 @@ final class SharedEditingAccess
 	}
 
 	/** @param VerifiedAccess $access */
-	public function revalidate(File $file, array $access): Result
+	public function revalidate(File $file, array $access, ?int $authenticatedUserId = null): Result
 	{
 		$snapshot = $access['context'] ?? [];
 		$type = $access['sourceType'] ?? null;
@@ -316,7 +325,7 @@ final class SharedEditingAccess
 			[],
 			$seedAttachedIds,
 			$includeObjectPaths,
-			function () use ($file, $access, $snapshot, $type, $id): Result {
+			function () use ($file, $access, $snapshot, $type, $id, $authenticatedUserId): Result {
 				if (DocumentStateRepository::shouldBypassRepeatableRead())
 				{
 					$file = $this->loadFile((int)$file->getId());
@@ -399,7 +408,7 @@ final class SharedEditingAccess
 					: null;
 				$result = $this->verifyContext(new DocumentSessionContext(
 					(int)$file->getRealObjectId(), $attachedId, $linkSource ? $id : null,
-				), $opening, 'edit', $unifiedLinkAccessService, $requiredAuthorization, $file);
+				), $opening, 'edit', $unifiedLinkAccessService, $requiredAuthorization, $file, $authenticatedUserId);
 				if (!$result->isSuccess())
 				{
 					return $result;
@@ -702,14 +711,14 @@ final class SharedEditingAccess
 		return $userId > 0 && UserTable::getById($userId)->fetch() ? $userId : 0;
 	}
 
-	private function getActorUserId(int $userId): ?int
+	private function getActorUserId(int $userId, ?bool $isDocumentEditor = null): ?int
 	{
 		if ($userId === 0)
 		{
 			return null;
 		}
 
-		return DocumentEditorUser::isCurrentUserDocumentEditor() || User::loadById($userId)?->isIntranetUser()
+		return ($isDocumentEditor ?? DocumentEditorUser::isCurrentUserDocumentEditor()) || User::loadById($userId)?->isIntranetUser()
 			? $userId : null
 		;
 	}

@@ -22,6 +22,7 @@ use Bitrix\Rest\V3\Limiter\LimiterChainFactory;
 use Bitrix\Rest\Engine\RestManager;
 use Bitrix\Rest\Event\Session;
 use Bitrix\Rest\Internal\Repository\Application\AppRepository;
+use Bitrix\Rest\Internal\Service\UsageMark\UsageMarker;
 use Bitrix\Rest\LicenseException;
 use Bitrix\Rest\Notify;
 use Bitrix\Rest\OAuthService;
@@ -782,6 +783,7 @@ class CRestServer
 	public function output($data): Main\HttpResponse|string|null
 	{
 		UsageStatTable::finalize();
+		$this->markIncomingUsage($data);
 
 		if (isset($data['result']) && $data['result'] instanceof BFile)
 		{
@@ -794,6 +796,36 @@ class CRestServer
 			self::TRANSPORT_XML => $this->outputXml(['response' => $data]),
 			default => null,
 		};
+	}
+
+	private function markIncomingUsage(mixed $data): void
+	{
+		try
+		{
+			$isSuccess = $this->error === null && !(is_array($data) && isset($data['error']));
+			if ($isSuccess && $this->getMethod() === 'batch')
+			{
+				$isSuccess = $this->hasExecutedBatchCommand($data);
+			}
+
+			$marker = Main\DI\ServiceLocator::getInstance()->get(UsageMarker::class);
+			$marker->markIncomingCall($this->getAuthType(), $isSuccess);
+		}
+		catch (\Throwable)
+		{
+			// The usage mark is a side note of the call: it must never change the response.
+		}
+	}
+
+	/**
+	 * Returns whether a legacy batch executed at least one command.
+	 * The batch answers with success even when all of its commands fail: the failed ones go to result_error.
+	 */
+	protected function hasExecutedBatchCommand(mixed $data): bool
+	{
+		$batchResult = is_array($data) ? ($data['result'] ?? null) : null;
+
+		return is_array($batchResult) && !empty($batchResult['result']);
 	}
 
 	/**

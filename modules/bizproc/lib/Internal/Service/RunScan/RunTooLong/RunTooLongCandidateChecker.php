@@ -65,7 +65,6 @@ final class RunTooLongCandidateChecker
 	{
 		$this->enterPass($budget);
 
-		$loadedRoot = null;
 		$classification = $this->classifications[$candidate->workflowId] ?? null;
 		if ($classification === null)
 		{
@@ -76,10 +75,11 @@ final class RunTooLongCandidateChecker
 				return RunScanVerdict::exhausted();
 			}
 
-			$loadedRoot = $classification->loadedRoot;
 			$this->classifications[$candidate->workflowId] = $classification->withoutRoot();
 		}
 
+		// no root goes to the verdict: the core reads the marker of the base for the whole portion, and the verdicts
+		// are kept up to the end of the read
 		return RunScanVerdict::fire(
 			[
 				ProcessRunTooLongTrigger::FIELD_DURATION_SECONDS => max(
@@ -88,7 +88,6 @@ final class RunTooLongCandidateChecker
 				),
 				ProcessRunTooLongTrigger::FIELD_CURRENT_WAIT => $classification->type->value,
 			],
-			$loadedRoot,
 		);
 	}
 

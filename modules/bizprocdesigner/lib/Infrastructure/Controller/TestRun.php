@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Bitrix\BizprocDesigner\Infrastructure\Controller;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Public\Command\TestRun\SaveNodeModesCommand;
 use Bitrix\Bizproc\Public\Command\TestRun\SaveNodeSettingsCommand;
+use Bitrix\Bizproc\Public\Provider\TestRun\NodeModesProvider;
 use Bitrix\Bizproc\Public\Provider\TestRun\NodeSettingsProvider;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\ActiveRun;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\DocumentSource;
+use Bitrix\Bizproc\Public\Service\TestRun\Dto\FieldDescription;
+use Bitrix\Bizproc\Public\Service\TestRun\Dto\NodeModesDraft;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\PrepareRequest;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\ProductionValues;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\ProductionValuesRequest;
@@ -18,9 +22,11 @@ use Bitrix\Bizproc\Public\Service\TestRun\Dto\RunSummary;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\SavedRun;
 use Bitrix\Bizproc\Public\Service\TestRun\Dto\StartRequest;
 use Bitrix\Bizproc\Public\Service\TestRun\ErrorCode;
+use Bitrix\Bizproc\Public\Service\TestRun\InitialValueResolver;
 use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
 use Bitrix\BizprocDesigner\Internal\Service\TemplateEditAccess;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\CurrentUser;
@@ -36,11 +42,13 @@ use Bitrix\Main\Result;
 class TestRun extends JsonController
 {
 	private const DOCUMENT_ID_PARTS = 3;
+	private const ITEM_MODE_UNAVAILABLE = 'mode_unavailable';
 
 	private ?TestRunService $testRunService = null;
 	private ?TemplateAccessService $accessService = null;
 	private ?TemplateEditAccess $templateEditAccess = null;
 	private array $draftTemplates = [];
+	private ?NodeModesDraft $nodeModesDraft = null;
 
 	protected function init(): void
 	{
@@ -67,6 +75,8 @@ class TestRun extends JsonController
 			'repeat' => $postOnly,
 			'getNodeSettings' => $postOnly,
 			'saveNodeSettings' => $postOnly,
+			'getNodeModes' => $postOnly,
+			'saveNodeModes' => $postOnly,
 		];
 	}
 
@@ -80,7 +90,7 @@ class TestRun extends JsonController
 		$result = $this->testRunService()->status($this->getUserId(), $templateId);
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -114,7 +124,7 @@ class TestRun extends JsonController
 		);
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -141,7 +151,7 @@ class TestRun extends JsonController
 		$result = $this->testRunService()->prepareRepeat($this->getUserId(), $templateId);
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -174,7 +184,7 @@ class TestRun extends JsonController
 		));
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -227,7 +237,7 @@ class TestRun extends JsonController
 		));
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -311,7 +321,7 @@ class TestRun extends JsonController
 		$result = $this->testRunService()->repeat($this->getUserId(), $templateId, $planToken);
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -349,6 +359,13 @@ class TestRun extends JsonController
 			return null;
 		}
 
+		if (Feature::instance()->isTestRunNodeModesAvailable())
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+			return null;
+		}
+
 		$ref = $this->resolveActivityRef($templateId, $activityRef);
 		if ($ref === null)
 		{
@@ -369,7 +386,7 @@ class TestRun extends JsonController
 		))->run();
 		if (!$result->isSuccess())
 		{
-			$this->addServiceErrors($result);
+			$this->addServiceErrors($result, $templateId);
 
 			return null;
 		}
@@ -380,39 +397,228 @@ class TestRun extends JsonController
 		];
 	}
 
-	/** @return array{settingsPinnedActivities?: list<array{blockId: string, constructionId?: string}>} */
-	private function pinnedActivitiesOf(int $templateId, Result $result): array
+	/** The rows of the actions that have no ref in the editor are left out: the window cannot show them. */
+	public function getNodeModesAction(int $templateId): ?array
 	{
-		$paths = $result->getData()['settingsPinnedActivities'] ?? null;
-		if (!is_array($paths))
+		if ($this->refuseNodeModes($templateId))
 		{
-			return [];
+			return null;
 		}
 
-		$refs = [];
-		$blockRules = [];
-		foreach ($paths as $path)
+		$provider = new NodeModesProvider(expressionReaderOf: $this->expressionReaderOf(...));
+		$draft = $provider->findDraft($templateId);
+		if ($draft === null)
 		{
-			$blockId = (string)$path[0];
-			if (count($path) === 1)
+			$this->addError(ErrorCode::DraftNotFound->createError());
+
+			return null;
+		}
+
+		$this->nodeModesDraft = $draft;
+		$rows = $provider->getRowsOfDraft($this->getUserId(), $draft);
+
+		return [
+			...$rows,
+			'currentUserId' => $this->getUserId(),
+			'rows' => $this->rowsWithRefs($templateId, $rows['rows']),
+		];
+	}
+
+	/**
+	 * @param list<array{ref: mixed, expectedSettingsRevision: mixed, settings: mixed}> $items
+	 */
+	public function saveNodeModesAction(int $templateId, int $draftId, int $draftRevision, array $items = []): ?array
+	{
+		if ($this->refuseNodeModes($templateId))
+		{
+			return null;
+		}
+
+		$draft = (new NodeModesProvider())->findDraft($templateId);
+		if ($draft === null)
+		{
+			$this->addError(ErrorCode::DraftNotFound->createError());
+
+			return null;
+		}
+
+		$this->nodeModesDraft = $draft;
+		$pathsByRefKey = [];
+		foreach ($draft->getActivityPaths() as $path)
+		{
+			$activityName = count($path) === 1 ? null : (string)$path[array_key_last($path)];
+			$pathsByRefKey[self::refKey((string)$path[0], $activityName)] = $path;
+		}
+
+		$commandItems = [];
+		$refsByPath = [];
+		$unknownItems = [];
+		foreach ($items as $item)
+		{
+			$ref = is_array($item) && is_array($item['ref'] ?? null) ? $item['ref'] : null;
+			if ($ref === null)
 			{
-				$refs[] = ['blockId' => $blockId];
+				$this->addError(ErrorCode::InvalidValues->createError());
+
+				return null;
+			}
+
+			$resolved = $this->resolveActivityRef($templateId, $ref);
+			$path = $resolved === null ? null : ($pathsByRefKey[self::refKey(...$resolved)] ?? null);
+			if ($path === null)
+			{
+				$unknownItems[] = ['ref' => $ref, 'code' => self::ITEM_MODE_UNAVAILABLE];
 
 				continue;
 			}
 
-			$blockRules[$blockId] ??= $this->draftBlockRules($templateId, $blockId);
-			$constructionId = $this->findActivityConstructionId(
-				$blockRules[$blockId],
-				(string)$path[array_key_last($path)],
-			);
-			if ($constructionId !== null)
-			{
-				$refs[] = ['blockId' => $blockId, 'constructionId' => $constructionId];
-			}
+			$refsByPath[json_encode($path)] = $ref;
+			$commandItems[] = [...$item, 'activityPath' => $path];
 		}
 
-		return ['settingsPinnedActivities' => $refs];
+		if ($unknownItems !== [])
+		{
+			$this->addError(ErrorCode::InvalidValues->createError(['items' => $unknownItems]));
+
+			return null;
+		}
+
+		$result = (new SaveNodeModesCommand(
+			$this->getUserId(),
+			$templateId,
+			$draftId,
+			$draftRevision,
+			$commandItems,
+			$draft,
+			$this->expressionReaderOf(...),
+		))->run();
+		if (!$result->isSuccess())
+		{
+			$this->addServiceErrors($result, $templateId, $refsByPath);
+
+			return null;
+		}
+
+		return [
+			'rows' => $this->rowsWithRefs($templateId, $result->getData()['rows'] ?? []),
+			'settingsPinnedActivities' => $this->pinnedActivitiesOf($templateId, $result)['settingsPinnedActivities']
+				?? [],
+		];
+	}
+
+	/** @return array{settingsPinnedActivities?: list<array{blockId: string, constructionId?: string}>} */
+	private function pinnedActivitiesOf(int $templateId, Result $result): array
+	{
+		$paths = $result->getData()['settingsPinnedActivities'] ?? null;
+
+		return is_array($paths) ? ['settingsPinnedActivities' => $this->refsOf($templateId, $paths)] : [];
+	}
+
+	/**
+	 * @param list<list<string>> $paths
+	 * @return list<array{blockId: string, constructionId?: string}> the actions without a ref are left out
+	 */
+	private function refsOf(int $templateId, array $paths): array
+	{
+		return array_values(array_filter(array_map(
+			fn(mixed $path): ?array => is_array($path) ? $this->refOf($templateId, $path) : null,
+			$paths,
+		)));
+	}
+
+	/** @return array{blockId: string, constructionId?: string}|null */
+	private function refOf(int $templateId, array $path): ?array
+	{
+		$blockId = (string)($path[0] ?? '');
+		if ($blockId === '' || count($path) === 1)
+		{
+			return $blockId === '' ? null : ['blockId' => $blockId];
+		}
+
+		$constructionId = $this->findActivityConstructionId(
+			$this->draftBlockRules($templateId, $blockId),
+			(string)$path[array_key_last($path)],
+		);
+
+		return $constructionId === null ? null : ['blockId' => $blockId, 'constructionId' => $constructionId];
+	}
+
+	private static function refKey(string $blockId, ?string $activityName): string
+	{
+		return (string)json_encode([$blockId, $activityName]);
+	}
+
+	private function rowsWithRefs(int $templateId, array $rows): array
+	{
+		$withRefs = [];
+		foreach ($rows as $row)
+		{
+			$ref = $this->refOf($templateId, $row['activityPath']);
+			if ($ref === null)
+			{
+				continue;
+			}
+
+			unset($row['activityPath']);
+			$withRefs[] = [
+				'ref' => $ref,
+				...$row,
+				'fields' => array_map(self::testRunFieldOf(...), $row['fields']),
+			];
+		}
+
+		return $withRefs;
+	}
+
+	/** @param array{name: string, title: string, property: array, value: mixed, templateText?: ?string} $field */
+	private static function testRunFieldOf(array $field): array
+	{
+		return [
+			...(new FieldDescription(
+				name: $field['name'],
+				title: $field['title'],
+				property: $field['property'],
+				value: $field['value'],
+				valueSource: \CBPHelper::isEmptyValue($field['value'])
+					? InitialValueResolver::SOURCE_EMPTY
+					: InitialValueResolver::SOURCE_DEFAULT
+				,
+			))->toArray(),
+			'templateText' => $field['templateText'] ?? null,
+		];
+	}
+
+	/**
+	 * The readable form of an expression of the draft, as the settings of the node show it. The access to the
+	 * template, and so to its document type, is checked before: {@see self::refuseNodeModes()}.
+	 *
+	 * @return \Closure(string): ?string
+	 */
+	private function expressionReaderOf(array $schema, array $documentType): \Closure
+	{
+		$context = null;
+		$isContextBuilt = false;
+
+		return function (string $expression) use ($schema, $documentType, &$context, &$isContextBuilt): ?string {
+			if (!$isContextBuilt)
+			{
+				$context = (new ReadableExpressionContextFactory($this->getUserId()))->createForAuthorizedSchema(
+					$schema,
+					$documentType,
+				);
+				$isContextBuilt = true;
+			}
+
+			$readable = $context?->readableExpressionResolver?->resolve($expression);
+
+			return $readable !== null
+				&& $readable->isFullyResolved
+				&& trim($readable->text) !== ''
+				&& !str_contains($readable->text, '{=')
+					? $readable->text
+					: null
+			;
+		};
 	}
 
 	/** The reverse of {@see self::findConstructionActivityName()}. */
@@ -500,6 +706,23 @@ class TestRun extends JsonController
 		return true;
 	}
 
+	private function refuseNodeModes(int $templateId): bool
+	{
+		if ($this->refuseNodeSettings($templateId))
+		{
+			return true;
+		}
+
+		if (Feature::instance()->isTestRunNodeModesAvailable())
+		{
+			return false;
+		}
+
+		$this->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+		return true;
+	}
+
 	/** @return array{0: string, 1: ?string}|null */
 	private function resolveActivityRef(int $templateId, array $activityRef): ?array
 	{
@@ -525,6 +748,16 @@ class TestRun extends JsonController
 
 	private function draftBlockRules(int $templateId, string $blockId): array
 	{
+		$properties = $this->nodeModesDraft?->templateId === $templateId
+			? $this->nodeModesDraft->findBlockProperties($blockId)
+			: $this->findDraftBlockProperties($templateId, $blockId)
+		;
+
+		return is_array($properties) ? [$properties['Rules'] ?? null, $properties['Relations'] ?? null] : [];
+	}
+
+	private function findDraftBlockProperties(int $templateId, string $blockId): ?array
+	{
 		if (!array_key_exists($templateId, $this->draftTemplates))
 		{
 			$draft = WorkflowTemplateDraftTable::getLatestDraftWithDataByTemplateId($templateId);
@@ -535,7 +768,7 @@ class TestRun extends JsonController
 		$block = is_array($template) ? \CBPWorkflowTemplateLoader::findActivityByName($template, $blockId) : null;
 		$properties = is_array($block) ? ($block['Properties'] ?? null) : null;
 
-		return is_array($properties) ? [$properties['Rules'] ?? null, $properties['Relations'] ?? null] : [];
+		return is_array($properties) ? $properties : null;
 	}
 
 	private function findConstructionActivityName(mixed $value, string $constructionId): ?string
@@ -578,7 +811,11 @@ class TestRun extends JsonController
 		return isset($document['fields']) ? DocumentSource::CREATE : DocumentSource::NONE;
 	}
 
-	private function addServiceErrors(Result $result): void
+	/**
+	 * @param int|null $templateId the template the activity paths of the errors are turned to refs by
+	 * @param array<string, array> $refsByPath the refs the request addressed the activities by, by their paths
+	 */
+	private function addServiceErrors(Result $result, ?int $templateId = null, array $refsByPath = []): void
 	{
 		foreach ($result->getErrors() as $error)
 		{
@@ -586,6 +823,17 @@ class TestRun extends JsonController
 			if (!is_array($customData))
 			{
 				$this->addError($error);
+
+				continue;
+			}
+
+			if ($templateId !== null && (isset($customData['activityPaths']) || isset($customData['items'])))
+			{
+				$this->addError(new Error(
+					$error->getMessage(),
+					$error->getCode(),
+					$this->withRefs($templateId, $customData, $refsByPath),
+				));
 
 				continue;
 			}
@@ -610,6 +858,37 @@ class TestRun extends JsonController
 
 			$this->addError($error);
 		}
+	}
+
+	/** The activity paths of the bizproc errors become the refs the editor addresses the actions by. */
+	private function withRefs(int $templateId, array $customData, array $refsByPath): array
+	{
+		$refOf = fn(mixed $path): ?array => is_array($path)
+			? ($refsByPath[json_encode($path)] ?? $this->refOf($templateId, $path))
+			: null
+		;
+		if (is_array($customData['activityPaths'] ?? null))
+		{
+			$customData['refs'] = array_values(array_filter(array_map($refOf, $customData['activityPaths'])));
+			unset($customData['activityPaths']);
+		}
+
+		if (is_array($customData['items'] ?? null))
+		{
+			$items = [];
+			foreach ($customData['items'] as $item)
+			{
+				$ref = $refOf($item['activityPath'] ?? null);
+				unset($item['activityPath']);
+				if ($ref !== null)
+				{
+					$items[] = ['ref' => $ref, ...$item];
+				}
+			}
+			$customData['items'] = $items;
+		}
+
+		return $customData;
 	}
 
 	private function withPlainSummary(array $run): array

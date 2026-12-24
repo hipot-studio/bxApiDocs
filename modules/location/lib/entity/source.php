@@ -2,8 +2,10 @@
 
 namespace Bitrix\Location\Entity;
 
+use Bitrix\Location\Common\LanguageId;
 use Bitrix\Location\Entity\Source\Config;
 use Bitrix\Location\Repository\Location\IRepository;
+use Bitrix\Location\Routing\ISourceRoutingService;
 use Bitrix\Location\StaticMap\ISourceStaticMapService;
 use Bitrix\Main\Context;
 use Bitrix\Main\IO\File;
@@ -109,6 +111,11 @@ abstract class Source
 	 */
 	public function getAutocompleteReplacements(string $languageId): array
 	{
+		if (!LanguageId::isValid($languageId))
+		{
+			return [];
+		}
+
 		if ($this->autocompleteReplacements === null)
 		{
 			$this->autocompleteReplacements = [];
@@ -142,6 +149,15 @@ abstract class Source
 	 * @return ISourceStaticMapService|null
 	 */
 	abstract public function makeStaticMapService(): ?ISourceStaticMapService;
+
+	/**
+	 * Returns the routing service of the source or null if the source has no routing.
+	 * Not abstract: sources without routing need no changes.
+	 */
+	public function makeRoutingService(): ?ISourceRoutingService
+	{
+		return null;
+	}
 
 	/**
 	 * Is used for the transferring params to JS Source

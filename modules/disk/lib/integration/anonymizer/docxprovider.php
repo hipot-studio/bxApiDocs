@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Integration\Anonymizer;
 
+use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Anonymizer\Internal\Exceptions\AnonymizerException;
 use Bitrix\Anonymizer\Internal\Services\Replacement\Storage;
 use Bitrix\Anonymizer\Public\Providers\FileProviderInterface;
@@ -251,7 +252,7 @@ final class DocxProvider extends Provider implements FileProviderInterface
 			? (int)$USER->GetID()
 			: SystemUser::SYSTEM_USER_ID;
 
-		$version = $this->diskFile->uploadVersion(
+		$version = AuditOperationContextStack::runWithoutAudit(fn() => $this->diskFile->uploadVersion(
 			[
 				'name' => $this->diskFile->getName(),
 				'content' => $this->document->getContent(),
@@ -260,7 +261,7 @@ final class DocxProvider extends Provider implements FileProviderInterface
 			],
 			$updatedBy,
 			[WriteOperationContext::OPTION_KEY => WriteOperationContext::ProductGenerated],
-		);
+		));
 
 		if ($version === null)
 		{

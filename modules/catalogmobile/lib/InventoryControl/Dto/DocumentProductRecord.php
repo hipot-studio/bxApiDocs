@@ -77,6 +77,12 @@ final class DocumentProductRecord extends Dto
 
 	public $skuTree = [];
 
+	/**
+	 * A record is built here from the fields of a caller as well as from a freshly assembled row, so a field
+	 * holding an object arrives either as that object or as the array it was serialised into. Every new field
+	 * of that kind either gets a cast here, or its mapper has to take the serialised shape too - otherwise the
+	 * field is lost on the way back, the way the files of the gallery once were.
+	 */
 	public function getCasts(): array
 	{
 		return [

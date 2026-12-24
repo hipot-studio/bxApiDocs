@@ -334,6 +334,10 @@ class Helper
 			{
 				$list[$index]['multiple_uf'] = true;
 			}
+			if ($originalList[$field['id']]['USER_TYPE']['USER_TYPE_ID'] === 'boolean')
+			{
+				$list[$index]['boolean_uf'] = true;
+			}
 		}
 
 		return $list;
@@ -674,6 +678,20 @@ class Helper
 	}
 
 	/**
+	 * The legacy ORM filter turns "=" with an integer zero into "= 0 OR IS NULL",
+	 * so "No" needs the strict "==" not to select records where the field was never filled.
+	 */
+	private static function isBooleanUserFieldNo(array $field, $value): bool
+	{
+		if (!($field['boolean_uf'] ?? false) || !is_scalar($value))
+		{
+			return false;
+		}
+
+		return in_array(mb_strtoupper((string)$value), ['0', 'N'], true);
+	}
+
+	/**
 	 * Get filter by fields.
 	 *
 	 * @param array $fields Fields.
@@ -760,6 +778,10 @@ class Helper
 			}
 			else
 			{
+				if (self::isBooleanUserFieldNo($field, $value) && str_starts_with($filterKey, '='))
+				{
+					$filterKey = '=' . $filterKey;
+				}
 				$filter[$filterKey] = $value;
 			}
 		}
@@ -828,14 +850,50 @@ class Helper
 		}
 	}
 
-	protected static function getIdFilter($value, &$filter)
+	protected static function getIdFilter(mixed $value, array &$filter): void
+	{
+		$value = is_array($value) ? ($value[0] ?? '') : $value;
+		$filter['@ID'] = array_map('intval', explode(',', (string)$value));
+	}
+
+	protected static function getIdRangeFilter(mixed $value, array &$filter): void
 	{
 		if (is_array($value))
 		{
-			$value = $value[0];
+			$value = $value[0] ?? null;
 		}
 
-		$filter['@CRM_ENTITY_ID'] = array_map('trim', explode(",", $value));
+		$ids = [];
+		$ranges = [];
+		if (is_string($value) || is_int($value))
+		{
+			foreach (explode(',', (string)$value) as $part)
+			{
+				$part = trim($part);
+				if (preg_match('/\A[0-9]+\z/', $part))
+				{
+					$ids[] = $part;
+				}
+				elseif (preg_match('/\A([0-9]+)\s*[-–]\s*([0-9]+)\z/u', $part, $bounds) && $bounds[1] <= $bounds[2])
+				{
+					$ranges[] = ['>=ID' => $bounds[1], '<=ID' => $bounds[2]];
+				}
+			}
+		}
+
+		if (!$ranges)
+		{
+			$filter['@ID'] = $ids ?: [-1];
+
+			return;
+		}
+
+		if ($ids)
+		{
+			$ranges[] = ['@ID' => $ids];
+		}
+
+		$filter[] = ['LOGIC' => 'OR', ...$ranges];
 	}
 
 	protected static function getNoPurchasesFilter($value, &$filter, $extraCallbackParams = [])
@@ -863,6 +921,70 @@ class Helper
 			}
 			$filter['PRODUCT_SOURCE'] = $value;
 		}
+	}
+
+	/**
+	 * Deal and lead rows of a product with variations keep the variation, while the selector
+	 * gives the product itself, so the chosen products bring their variations along.
+	 */
+	public static function productRowFilter($value, &$filter, $extraCallbackParams = [])
+	{
+		$field = $extraCallbackParams['FIELD'] ?? null;
+		if (!is_array($field))
+		{
+			return;
+		}
+
+		$productFilter = [];
+		self::setFieldTypeFilter(self::getFilterFieldKey($field), $field, $productFilter);
+		foreach ($productFilter as $key => $productIds)
+		{
+			$filter[$key] = is_array($productIds) ? self::addProductVariationIds($productIds) : $productIds;
+		}
+	}
+
+	private static function addProductVariationIds(array $productIds): array
+	{
+		$ids = array_values(array_filter(array_map('intval', $productIds), static fn(int $id): bool => $id > 0));
+		if (empty($ids) || !Loader::includeModule('catalog'))
+		{
+			return $productIds;
+		}
+
+		return self::mergeProductVariationIds($productIds, \CCatalogSku::getOffersList($ids));
+	}
+
+	/**
+	 * @param array $productIds Chosen products.
+	 * @param array|false $offersByProduct Result of \CCatalogSku::getOffersList.
+	 * @return array
+	 */
+	public static function mergeProductVariationIds(array $productIds, $offersByProduct): array
+	{
+		if (!is_array($offersByProduct))
+		{
+			return $productIds;
+		}
+
+		$result = $productIds;
+		foreach ($offersByProduct as $offers)
+		{
+			if (!is_array($offers))
+			{
+				continue;
+			}
+
+			foreach ($offers as $offer)
+			{
+				$offerId = is_array($offer) ? (int)($offer['ID'] ?? 0) : 0;
+				if ($offerId > 0 && !in_array($offerId, $result))
+				{
+					$result[] = $offerId;
+				}
+			}
+		}
+
+		return $result;
 	}
 
 	protected static function getDealCategoryFilter($values, &$filter, $extraCallbackParams = [])

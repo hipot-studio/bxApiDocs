@@ -14,9 +14,12 @@ use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
 use Bitrix\Bizproc\Internal\Service\Pilot\RestrictedTemplateArea;
 use Bitrix\Bizproc\Internal\Service\Pilot\SettingsFreezeGate;
 use Bitrix\Bizproc\Internal\Service\ProcessData\ProcessDataPublicationValidator;
+use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateInputRule;
 use Bitrix\Bizproc\Internal\Service\LastValues\LoadedTemplateContext;
 use Bitrix\Bizproc\Internal\Service\Template\FirstPublicationWriter;
 use Bitrix\Bizproc\Internal\Service\Template\PublicationKind;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\DraftFieldAligner;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\TemplateWriteJournal;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\AutoExecuteFilter;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\NonTransferablePropertyStripper;
 use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
@@ -26,7 +29,9 @@ use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Api\Enum\Template\CreationMethod;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateSettingsTable;
 use Bitrix\Main\Engine\CurrentUser;
@@ -393,6 +398,10 @@ class CBPWorkflowTemplateLoader
 						}
 
 						array_push($errors, ...$this->validateConstantValueRules($arFields, $id, $documentType));
+						array_push(
+							$errors,
+							...(new SetupTemplateInputRule())->collectTemplateErrors($arFields['TEMPLATE']),
+						);
 						array_push($errors, ...(new ProcessDataPublicationValidator())->collectErrors($arFields, $id));
 					}
 
@@ -848,6 +857,8 @@ class CBPWorkflowTemplateLoader
 		?int $actorId = null,
 		?bool $markFirstPublication = null,
 		?CreationMethod $creationMethod = null,
+		?TemplateChangeAttribution $changeAttribution = null,
+		bool $journalChange = true,
 	)
 	{
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
@@ -890,7 +901,6 @@ class CBPWorkflowTemplateLoader
 			}
 			$connection->commitTransaction();
 
-			return $id;
 		}
 		catch (\Throwable $exception)
 		{
@@ -903,6 +913,17 @@ class CBPWorkflowTemplateLoader
 			}
 			throw $exception;
 		}
+
+		if ($journalChange)
+		{
+			(new TemplateWriteJournal())->recordCreation(
+				(int)$id,
+				$changeAttribution
+					?? TemplateChangeAttribution::forUser($authorId, TemplateChangeRequestSource::System),
+			);
+		}
+
+		return $id;
 	}
 
 	/**
@@ -1067,6 +1088,8 @@ class CBPWorkflowTemplateLoader
 		bool $publishesPilotVersion = false,
 		?PublicationKind $publicationKind = null,
 		bool $rowLocked = false,
+		?TemplateChangeAttribution $changeAttribution = null,
+		bool $journalChange = true,
 	)
 	{
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
@@ -1079,7 +1102,8 @@ class CBPWorkflowTemplateLoader
 			$fields['IS_MODIFIED'] = 'Y';
 		}
 
-		$fields['UPDATED_BY'] = $loader->resolveActorId($actorId);
+		$actorUserId = $loader->resolveActorId($actorId);
+		$fields['UPDATED_BY'] = $actorUserId;
 
 		$templateId = (int)$id;
 		if ($templateId <= 0)
@@ -1087,6 +1111,7 @@ class CBPWorkflowTemplateLoader
 			throw new CBPArgumentNullException('id');
 		}
 
+		$journal = new TemplateWriteJournal();
 		$connection = \Bitrix\Main\Application::getConnection();
 		$connection->startTransaction();
 		try
@@ -1104,7 +1129,8 @@ class CBPWorkflowTemplateLoader
 			$write = (new \Bitrix\Bizproc\Internal\Service\TemplateBlock\WriteBoundary())
 				->withinLockedTemplate($templateId, rowLocked: true, operation: static function () use (
 					$templateId, &$fields, $publishesCommonVersion, $publishesPilotVersion, $publicationKind,
-					$loader, $systemImport, $validationRequired,
+					$loader, $systemImport, $validationRequired, $journal, $journalChange, &$journaledBefore,
+					&$journaledAfter,
 				): \Bitrix\Main\Result {
 					if (is_array($fields['TEMPLATE'] ?? null))
 					{
@@ -1129,8 +1155,11 @@ class CBPWorkflowTemplateLoader
 						->prepareForUpdate($templateId, $fields, $publishesCommonVersion, $publicationKind)
 					;
 
+					$journaledBefore = $journalChange ? $journal->capture($templateId, $fields) : null;
+
 					$returnId = $loader->writeTemplateUpdate($templateId, $fields, $systemImport, $validationRequired);
 					$loader->updateTemplateSettings($templateId, $fields);
+					$journaledAfter = $journal->captureAfter($templateId, $journaledBefore);
 
 					return (new \Bitrix\Main\Result())->setData(['id' => $returnId]);
 				}, keepsBody: !array_key_exists('TEMPLATE', $fields));
@@ -1139,6 +1168,7 @@ class CBPWorkflowTemplateLoader
 				throw new PersistenceException("Workflow template {$templateId} was not found");
 			}
 			$returnId = $write->getData()['id'];
+			(new DraftFieldAligner())->align($templateId, $journaledBefore, $journaledAfter);
 
 			$connection->commitTransaction();
 		}
@@ -1152,6 +1182,17 @@ class CBPWorkflowTemplateLoader
 		if (!$deferCacheInvalidation)
 		{
 			self::invalidateCachesAfterUpdate($returnId, $fields);
+		}
+
+		if ($journalChange)
+		{
+			$journal->record(
+				$templateId,
+				$journaledBefore,
+				$journaledAfter,
+				$changeAttribution
+					?? TemplateChangeAttribution::forUser($actorUserId, TemplateChangeRequestSource::System),
+			);
 		}
 
 		return $returnId;
@@ -2132,6 +2173,11 @@ class CBPWorkflowTemplateLoader
 
 	private static function importTemplateChecker($arActivity, $user)
 	{
+		if (!is_array($arActivity))
+		{
+			throw new Exception(GetMessage('BPCGWTL_WRONG_TEMPLATE'));
+		}
+
 		$arErrors = CBPActivity::CallStaticMethod($arActivity["Type"], "ValidateProperties", array($arActivity["Properties"], $user));
 		if (count($arErrors) > 0)
 		{
@@ -2244,13 +2290,9 @@ class CBPWorkflowTemplateLoader
 		// a system import is how a module installs a template of its own: nobody creates it
 		$creationMethod = $systemImport ? null : CreationMethod::Import;
 
-		if ($id > 0 && !$systemImport)
+		if ($id > 0)
 		{
-			self::importOverTemplate($id, $templateData);
-		}
-		elseif ($id > 0)
-		{
-			self::Update($id, $templateData, $systemImport);
+			self::importOverTemplate($id, $templateData, (bool)$systemImport);
 		}
 		else
 		{
@@ -2270,12 +2312,13 @@ class CBPWorkflowTemplateLoader
 	 * of the import whichever of them the user took.
 	 * See {@see \Bitrix\Bizproc\Api\Service\WorkflowTemplateService::importCommonVersion()}.
 	 */
-	private static function importOverTemplate(int $templateId, array $templateData): void
+	private static function importOverTemplate(int $templateId, array $templateData, bool $systemImport): void
 	{
 		$response = (new \Bitrix\Bizproc\Api\Service\WorkflowTemplateService())->importCommonVersion(
 			$templateId,
 			$templateData,
 			(int)CurrentUser::get()->getId(),
+			$systemImport,
 		);
 
 		if (!$response->isSuccess())

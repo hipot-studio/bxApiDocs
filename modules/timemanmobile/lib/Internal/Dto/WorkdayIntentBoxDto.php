@@ -42,6 +42,7 @@ class WorkdayIntentBoxDto extends Dto
 	public int $checkedAt = 0;
 
 	public bool $isDayStartCheckInEnabled = false;
+	public bool $supportsStartLocationRetry = false;
 	public int $chatIdWithAiAdvice = 0;
 	public string $preselectedIntentId = 'WORKDAY';
 

@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
+use Bitrix\BIConnector\Superset\Dashboard\ReportSliceLink;
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
@@ -105,7 +106,7 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 			(int)$args['dashboardId'],
 			$args['appliedFilters'] ?? [],
 			is_array($args['urlParams'] ?? null) ? $args['urlParams'] : [],
-			new Actor($userId, Channel::Mcp),
+			new Actor($userId, Channel::Mcp, self::isPrivateChatRead($subject)),
 		);
 		if (!$result->isSuccess())
 		{
@@ -257,6 +258,22 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 		if (!empty($rawData['filter_coverage']))
 		{
 			$result['filter_coverage'] = $rawData['filter_coverage'];
+		}
+
+		if (self::isPrivateChatRead($subject))
+		{
+			if (AppliedFilters::needsPeriodConfirmation($dashboardDto->nativeFilterConfig, $callerFiltersEcho, $meta))
+			{
+				$result['dashboard']['periodNeedsConfirmation'] = true;
+			}
+			$result['dashboard'] += ReportSliceLink::fields(
+				$dashboardId,
+				$appliedFilters,
+				$urlParams,
+				array_filter($result['charts'], static fn(array $chart) => !empty($chart['stats'])),
+				$rawData,
+				$dashboardDto->nativeFilterConfig,
+			);
 		}
 
 		$pinnedArguments->completeRunCall($runId, $userId, self::hasChartStats($charts));

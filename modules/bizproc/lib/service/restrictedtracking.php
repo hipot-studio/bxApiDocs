@@ -11,7 +11,16 @@ class RestrictedTracking extends \CBPTrackingService
 
 	public function canWrite($type, $workflowId)
 	{
-		if (!$this->isForcedMode($workflowId) && $this->isOff($workflowId))
+		if (
+			!$this->isForcedMode($workflowId)
+			&& $this->isOff($workflowId)
+			// The node progress and the errors of a run in its own debug session feed the diagnostics of the run.
+			&& !$this->getDiagnosticTrackingPolicy()->allowsPastRestriction(
+				(int)$type,
+				(string)$workflowId,
+				$this->runtime,
+			)
+		)
 		{
 			return false;
 		}

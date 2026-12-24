@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Internal\Repository\WorkflowTemplate;
 
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Fields\ExpressionField;
@@ -12,6 +13,8 @@ use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\UserTable;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Api\Enum\Template\CreateSource;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateSection;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
@@ -1218,7 +1221,15 @@ class AiAgentRepository
 			return;
 		}
 
-		\CBPWorkflowTemplateLoader::update($templateId, ['ACTIVE' => $value], systemImport: true);
+		\CBPWorkflowTemplateLoader::update(
+			$templateId,
+			['ACTIVE' => $value],
+			systemImport: true,
+			changeAttribution: TemplateChangeAttribution::forUser(
+				(int)CurrentUser::get()->getId(),
+				TemplateChangeRequestSource::AiAgentLaunch,
+			),
+		);
 	}
 
 	public function updateActivationTimestamp(int $templateId, DateTime $dateTime): UpdateResult

@@ -6,6 +6,7 @@ use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
 use Bitrix\Bizproc\Internal\Service\LastValues\RuntimeIntegration;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
 use Bitrix\Bizproc\Internal\Integration\UI\ParametersFileUploaderContext;
+use Bitrix\Bizproc\Internal\Service\WorkflowStart\SystemParameters;
 use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
@@ -850,7 +851,11 @@ class CBPDocument
 			}
 		}
 		if ($terminate && !$errors)
-			static::TerminateWorkflow($workflowId, $documentId, $errors, '', $cause);
+		{
+			// a stopped workflow has no instance and its termination fails, yet its data is to be deleted all the same
+			$terminationErrors = [];
+			static::TerminateWorkflow($workflowId, $documentId, $terminationErrors, '', $cause);
+		}
 
 		if (!$errors)
 		{
@@ -973,9 +978,10 @@ class CBPDocument
 	 * @param int $status Task user status.
 	 * @param int|array $ids Task ids.
 	 * @param array $errors Error collection.
+	 * @param string|null $buttonId Button of the task node the tasks are answered with; others ignore it.
 	 * @return bool
 	 */
-	public static function setTasksUserStatus($userId, $status, $ids = [], &$errors = [])
+	public static function setTasksUserStatus($userId, $status, $ids = [], &$errors = [], ?string $buttonId = null)
 	{
 		$filter = [
 			'USER_ID' => $userId,
@@ -993,13 +999,20 @@ class CBPDocument
 			$filter,
 			false,
 			false,
-			['ID', 'NAME', 'WORKFLOW_ID', 'ACTIVITY', 'ACTIVITY_NAME', 'IS_INLINE']);
+			// the task node finds the answered button among the buttons of the task
+			['ID', 'NAME', 'WORKFLOW_ID', 'ACTIVITY', 'ACTIVITY_NAME', 'IS_INLINE', 'PARAMETERS']);
 		while ($task = $iterator->fetch())
 		{
 			if ($task['IS_INLINE'] == 'Y')
 			{
 				$taskErrors = [];
-				self::PostTaskForm($task, $userId, ['INLINE_USER_STATUS' => $status], $taskErrors);
+				$request = ['INLINE_USER_STATUS' => $status];
+				if ($buttonId !== null && $buttonId !== '')
+				{
+					// the control the task node reads the pressed button from (CBPTaskNode::CONTROL_BUTTON)
+					$request['bptn_button'] = $buttonId;
+				}
+				self::PostTaskForm($task, $userId, $request, $taskErrors);
 				if (!empty($taskErrors))
 					foreach ($taskErrors as $error)
 						$errors[] = GetMessage('BPCGDOC_ERROR_ACTION_MSGVER_1', ['#NAME#' => $task['NAME'], '#ERROR#' => $error['message']]);
@@ -1231,12 +1244,14 @@ class CBPDocument
 			}
 		}
 
-		if (count($arWorkflowParameters) > 0)
+		// system start parameters are set by the server only: a form neither fills nor requires them
+		$userParameters = SystemParameters::withoutSystem($arWorkflowParameters);
+		if (count($userParameters) > 0)
 		{
 			$arErrorsTmp = [];
 			$ar = [];
 
-			foreach ($arWorkflowParameters as $parameterKey => $arParameter)
+			foreach ($userParameters as $parameterKey => $arParameter)
 			{
 				$key = "bizproc" . $templateId . "_" . $parameterKey;
 				$ar[$parameterKey] = $arRequest[$key] ?? null;
@@ -1250,12 +1265,14 @@ class CBPDocument
 			);
 
 			$arWorkflowParametersValues = CBPWorkflowTemplateLoader::CheckWorkflowParameters(
-				$arWorkflowParameters,
+				$userParameters,
 				$ar,
 				$documentType,
 				$arErrors,
 			);
 		}
+
+		$arWorkflowParametersValues = SystemParameters::shield($arWorkflowParametersValues, $arWorkflowParameters);
 
 		return $arWorkflowParametersValues;
 	}
@@ -1350,6 +1367,8 @@ class CBPDocument
 		var entity = '<?=CUtil::JSEscape($entity)?>';
 		var documentType = '<?=CUtil::JSEscape($document_type)?>';
 		var documentId = '<?=CUtil::JSEscape($document_id)?>';
+		var field = document.getElementById(id);
+		var hideAuthor = type === 'user' && field && field.getAttribute('data-bp-hide-author') === 'Y';
 
 		var loadAccessLib = (typeof BX.Access === 'undefined');
 
@@ -1359,17 +1378,21 @@ class CBPDocument
 
 		if (mode == "only_users")
 		{
+			var post = {
+				'document_type': documentType,
+				'document_id': documentId,
+				'fieldName': id,
+				'fieldType': type,
+				'only_users': 'Y',
+				'sessid': '<?= bitrix_sessid() ?>'
+			};
+			if (hideAuthor)
+				post.hideAuthor = 'Y';
+
 			BX.WindowManager.setStartZIndex(1150);
 			(new BX.CDialog({
 				'content_url': contentUrl,
-				'content_post': {
-					'document_type': documentType,
-					'document_id': documentId,
-					'fieldName': id,
-					'fieldType': type,
-					'only_users': 'Y',
-					'sessid': '<?= bitrix_sessid() ?>'
-				},
+				'content_post': post,
 				'height': 400,
 				'width': 485
 			})).Show();
@@ -1416,6 +1439,8 @@ class CBPDocument
 				'workflowTemplateAutostart': workflowTemplateAutostartCur,
 				'sessid': '<?= bitrix_sessid() ?>'
 			};
+			if (hideAuthor)
+				p.hideAuthor = 'Y';
 
 			JSToPHPHidd(p, arWorkflowParametersCur, 'arWorkflowParameters');
 			JSToPHPHidd(p, arWorkflowVariablesCur, 'arWorkflowVariables');
@@ -1721,7 +1746,13 @@ class CBPDocument
 	 * @param array $arFields - Data for update.
 	 * @param array $arErrors - Errors array(array("code" => error_code, "message" => message, "file" => file_path), ...).
 	 */
-	public static function updateWorkflowTemplate($id, $documentType, $arFields, &$arErrors)
+	public static function updateWorkflowTemplate(
+		$id,
+		$documentType,
+		$arFields,
+		&$arErrors,
+		?\Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution $changeAttribution = null,
+	)
 	{
 		$arErrors = [];
 
@@ -1746,7 +1777,7 @@ class CBPDocument
 
 		try
 		{
-			CBPWorkflowTemplateLoader::Update($id, $arFields);
+			CBPWorkflowTemplateLoader::Update($id, $arFields, changeAttribution: $changeAttribution);
 		}
 		catch (Exception $e)
 		{

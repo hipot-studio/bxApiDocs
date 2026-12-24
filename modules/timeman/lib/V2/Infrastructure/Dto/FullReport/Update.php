@@ -25,8 +25,6 @@ final class Update implements Arrayable
 		public readonly ?array $tasks = null,
 		/** @var list<array<string, int|string|float|bool|null>>|null */
 		public readonly ?array $events = null,
-		/** @var list<array<string, int|string|float|bool|null>>|null */
-		public readonly ?array $files = null,
 		public readonly ?int $dateFrom = null,
 		public readonly ?int $dateTo = null,
 		public readonly ?string $mark = null,
@@ -49,7 +47,6 @@ final class Update implements Arrayable
 			plansText: self::mapString($props, 'plansText'),
 			tasks: self::mapTasks($props),
 			events: self::mapEvents($props),
-			files: self::mapFiles($props),
 			dateFrom: self::mapInteger($props, 'dateFrom'),
 			dateTo: self::mapInteger($props, 'dateTo'),
 			mark: self::mapMark($props),
@@ -77,7 +74,6 @@ final class Update implements Arrayable
 			'plansText' => $this->plansText,
 			'tasks' => $this->tasks,
 			'events' => $this->events,
-			'files' => $this->files,
 			'dateFrom' => $this->dateFrom,
 			'dateTo' => $this->dateTo,
 			'mark' => $this->mark,
@@ -94,7 +90,6 @@ final class Update implements Arrayable
 			plansText: $this->plansText,
 			tasks: $this->tasks,
 			events: $this->events,
-			files: $this->files,
 			dateFrom: $this->dateFrom,
 			dateTo: $this->dateTo,
 			mark: $this->mark,

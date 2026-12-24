@@ -90,7 +90,7 @@ class ChatService
 	 */
 	private function getTitle(Feature $feature): string
 	{
-		return match ($feature)
+		return (string)match ($feature)
 		{
 			Feature::ENABLE_CHECK_IN => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_ENABLE_FEATURE_TITLE'),
 			Feature::ENABLE_CHECK_IN_GEO => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_ENABLE_GEO_FEATURE_TITLE'),
@@ -116,7 +116,7 @@ class ChatService
 	 */
 	private function getBannerMessage(Feature $feature): string
 	{
-		return match ($feature)
+		return (string)match ($feature)
 		{
 			Feature::ENABLE_CHECK_IN => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_ENABLE_FEATURE_BANNER_MESSAGE'),
 			Feature::ENABLE_CHECK_IN_GEO => Loc::getMessage('STAFFTRACK_INTEGRATION_IM_CHAT_ENABLE_GEO_FEATURE_BANNER_MESSAGE'),

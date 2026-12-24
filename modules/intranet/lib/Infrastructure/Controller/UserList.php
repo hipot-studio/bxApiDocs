@@ -16,6 +16,7 @@ use Bitrix\Intranet\Infrastructure\Controller\AutoWire\UserCollectionParameterTr
 use Bitrix\Intranet\Integration\HumanResources\DepartmentAssigner;
 use Bitrix\Intranet\Internal\Entity\FireWizardConfig;
 use Bitrix\Intranet\Internal\Integration\Im\ChatService;
+use Bitrix\Intranet\Internal\Integration\StaffTrack\EmployeeOfficeFilter;
 use Bitrix\Intranet\Public\Facade\Invitation\ReInvitationFacade;
 use Bitrix\Intranet\Public\Type\Collection\InvitationCollection;
 use Bitrix\Intranet\Public\Type\EmailInvitation;
@@ -554,6 +555,10 @@ class UserList extends Controller
 		else
 		{
 			$filter = $fields['filter'];
+			if (is_array($filter))
+			{
+				$filter = EmployeeOfficeFilter::applyToOrmFilter($filter, (int)$this->getCurrentUser()?->getId());
+			}
 		}
 
 		return UserTable::getList([

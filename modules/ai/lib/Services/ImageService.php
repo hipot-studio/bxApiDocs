@@ -11,6 +11,8 @@ use Bitrix\Main\ObjectNotFoundException;
 
 class ImageService
 {
+	private const MODULE_ID = 'ai';
+
 	protected ImageController $imageController;
 
 	public function getImg(int $id, string $hashId): ?BFile
@@ -25,7 +27,11 @@ class ImageService
 		}
 
 		$fileData = $file->getFile();
-		if (isset($fileData['EXTERNAL_ID']) && $fileData['EXTERNAL_ID'] === $hashId)
+		if (
+			($fileData['MODULE_ID'] ?? null) === self::MODULE_ID
+			&& isset($fileData['EXTERNAL_ID'])
+			&& $fileData['EXTERNAL_ID'] === $hashId
+		)
 		{
 			return $file;
 		}

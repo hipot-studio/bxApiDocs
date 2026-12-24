@@ -41,6 +41,7 @@ class Message
 
 	protected $statusId;
 	protected $externalStatus;
+	protected ?DateTime $dateInsert = null;
 
 	protected ?Error $error = null;
 
@@ -423,6 +424,11 @@ class Message
 		return $this->statusId;
 	}
 
+	public function getDateInsert(): ?DateTime
+	{
+		return $this->dateInsert;
+	}
+
 	public function update(array $fields): bool
 	{
 		$updateResult = MessageTable::update($this->id, $fields);
@@ -600,6 +606,10 @@ class Message
 		if (isset($fields['STATUS_ID']))
 		{
 			$this->statusId = $fields['STATUS_ID'];
+		}
+		if (isset($fields['DATE_INSERT']) && $fields['DATE_INSERT'] instanceof DateTime)
+		{
+			$this->dateInsert = $fields['DATE_INSERT'];
 		}
 		if (isset($fields['EXTERNAL_STATUS']))
 		{

@@ -15,6 +15,7 @@ enum DocumentHeaderElement: string
 	case Logo = 'logo';
 	case Name = 'name';
 	case ContentWarning = 'contentWarning';
+	case PasswordProtected = 'passwordProtected';
 	case Rename = 'rename';
 	case SaveStatus = 'saveStatus';
 	case Boost = 'boost';

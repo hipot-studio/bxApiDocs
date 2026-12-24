@@ -14,12 +14,15 @@ use Bitrix\AiAssistant;
 use Bitrix\Bitrix24\Integration\AI\Engine\BaseEngine;
 use Bitrix\Call\Settings as CallSettings;
 use Bitrix\Crm\Public\Service\CopilotEditorAccess;
+use Bitrix\Intranet\Util;
 use Bitrix\Landing\Copilot\Manager as LandingCopilotManager;
 use Bitrix\Landing\Public\Service\CopilotEditorAccess as LandingCopilotEditorAccess;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
+use Bitrix\Main\UserTable;
+use Bitrix\Tasks\Integration\AI\Settings;
 use Bitrix\Vibecodeconnector\Public\Provider\AiLimits\AiLimitsDetailsProvider;
 
 final class CompanyQuotaModeService
@@ -59,6 +62,14 @@ final class CompanyQuotaModeService
 		'ai.landing.image_site',
 		'ai.landing.landing_site_copilot_text',
 		'ai.landing.landing_site_copilot_image',
+		'ai.tasks.tasks_description',
+		'ai.tasks.tasks_field_checklist',
+		'ai.tasks.tasks_result',
+		'ai.tasks.tasks_template',
+		'ai.tasks.tasks_template_description',
+		'ai.tasks.tasks_task_view_copilot',
+		'ai.tasks.tasks_task',
+		'ai.tasks.comments_task',
 	];
 
 	private const DYNAMIC_SCENARIOS = [
@@ -67,6 +78,8 @@ final class CompanyQuotaModeService
 		'~^ai\.crm\.crm_timeline_(?:comment_editor|todo_editor_add_item|todo_editor_update_item)_[0-9]+$~D',
 		'~^ai\.crm\.crm_details_comment_editor_[A-Za-z0-9_-]+$~D',
 		'~^ai\.crm\.uf-[A-Za-z0-9_-]+$~D',
+		'~^ai\.tasks\.(?:tasks|tasks_result|tasks_task_view_copilot|tasks_task|comments)_[0-9]+$~D',
+		'~^ai\.tasks\.tasks_template_?[0-9]+$~D',
 	];
 
 	private const FOLLOW_UP_SCENARIOS = [
@@ -77,16 +90,35 @@ final class CompanyQuotaModeService
 		'ai.call.MeetingEvaluationTask',
 	];
 
+	private const IM_SCENARIOS = [
+		'ai.im.chat_file_transcribe',
+		'ai.im.chat_task_creation_from_transcription',
+		'ai.im.chat_task_creation_from_single_message',
+		'ai.im.chat_task_creation_from_multiple_messages',
+		'ai.im.chat_task_duplicate_check',
+	];
+
+	private const BIZPROC_SCENARIOS = [
+		'ai.bizproc.agent',
+		'ai.bizproc.agent_search',
+		'ai.bizproc.chatHistory',
+		'ai.bizproc.ai_activity',
+	];
+
 	private static ?self $instance = null;
 	private \WeakMap $contexts;
 	private ?ModeSnapshot $portalMode = null;
 	private ?ModeSnapshot $followUpMode = null;
+	private ?ModeSnapshot $imMode = null;
+	private ?ModeSnapshot $bizprocMode = null;
 	private readonly \Closure $portalInScope;
 	private readonly \Closure $desired;
 	private readonly \Closure $resolveSwitch;
 	private readonly \Closure $modulesReady;
 	private readonly \Closure $followUpModulesReady;
 	private readonly \Closure $landingAssistantReady;
+	private readonly \Closure $imModulesReady;
+	private readonly \Closure $bizprocModulesReady;
 
 	public function __construct(
 		?\Closure $portalInScope = null,
@@ -95,6 +127,8 @@ final class CompanyQuotaModeService
 		?\Closure $modulesReady = null,
 		?\Closure $followUpModulesReady = null,
 		?\Closure $landingAssistantReady = null,
+		?\Closure $bizprocModulesReady = null,
+		?\Closure $imModulesReady = null,
 	)
 	{
 		$this->contexts = new \WeakMap();
@@ -106,6 +140,8 @@ final class CompanyQuotaModeService
 		$this->modulesReady = $modulesReady ?? self::areModulesReady(...);
 		$this->followUpModulesReady = $followUpModulesReady ?? self::areFollowUpModulesReady(...);
 		$this->landingAssistantReady = $landingAssistantReady ?? self::isLandingAssistantReady(...);
+		$this->imModulesReady = $imModulesReady ?? self::areImModulesReady(...);
+		$this->bizprocModulesReady = $bizprocModulesReady ?? self::areQuotaDependenciesReady(...);
 	}
 
 	public static function isPortalInScope(): bool
@@ -154,7 +190,10 @@ final class CompanyQuotaModeService
 				$context->getModuleId() === 'landing' && !($this->landingAssistantReady)()
 					=> new ModeSnapshot(ModeSnapshot::LEGACY, 0, null),
 				$this->isLandingPersonalScenario($context) => new ModeSnapshot(ModeSnapshot::PERSONAL, 0, null),
+				in_array($feature, self::IM_SCENARIOS, true) => $this->resolveImMode(),
 				in_array($feature, self::FOLLOW_UP_SCENARIOS, true) => $this->resolveFollowUpMode(),
+				in_array($feature, self::BIZPROC_SCENARIOS, true)
+					=> $this->bizprocMode ??= $this->resolveMode($this->isBizprocRolloutEnabled(...)),
 				self::isCompanyFeature($feature) && self::isScenarioReady($context) => $this->resolvePortalMode(),
 				default => new ModeSnapshot(ModeSnapshot::LEGACY, 0, null),
 			};
@@ -176,6 +215,11 @@ final class CompanyQuotaModeService
 	public function resolveFollowUpMode(): ModeSnapshot
 	{
 		return $this->followUpMode ??= $this->resolveMode($this->isFollowUpRolloutEnabled(...));
+	}
+
+	private function resolveImMode(): ModeSnapshot
+	{
+		return $this->imMode ??= $this->resolveMode($this->isImRolloutEnabled(...));
 	}
 
 	private function resolveMode(\Closure $rolloutEnabled): ModeSnapshot
@@ -217,11 +261,26 @@ final class CompanyQuotaModeService
 		$feature = self::getScenario($context);
 		$normalizedFeature = FeatureTag::fromContext($context)->value;
 		if (
+			in_array($feature, self::IM_SCENARIOS, true)
+			|| in_array($normalizedFeature, self::IM_SCENARIOS, true)
+		)
+		{
+			return self::getInstance()->isImRolloutEnabled();
+		}
+
+		if (
 			in_array($feature, self::FOLLOW_UP_SCENARIOS, true)
 			|| in_array($normalizedFeature, self::FOLLOW_UP_SCENARIOS, true)
 		)
 		{
 			return self::getInstance()->isFollowUpRolloutEnabled();
+		}
+		if (
+			in_array($feature, self::BIZPROC_SCENARIOS, true)
+			|| in_array($normalizedFeature, self::BIZPROC_SCENARIOS, true)
+		)
+		{
+			return self::getInstance()->isBizprocRolloutEnabled();
 		}
 
 		return (
@@ -252,11 +311,14 @@ final class CompanyQuotaModeService
 
 	private static function isScenarioReady(Context $context): bool
 	{
-		return $context->getModuleId() !== 'landing' || (
-			Loader::includeModule('landing')
-			&& is_callable([LandingCopilotEditorAccess::class, 'canUse'])
-			&& method_exists(LandingCopilotManager::class, 'usesCompanyQuota')
-		);
+		return match ($context->getModuleId()) {
+			'landing' => Loader::includeModule('landing')
+				&& is_callable([LandingCopilotEditorAccess::class, 'canUse'])
+				&& method_exists(LandingCopilotManager::class, 'usesCompanyQuota'),
+			'tasks' => Loader::includeModule('tasks')
+				&& defined(Settings::class . '::SUPPORTS_COMPANY_QUOTA_REFUSALS'),
+			default => true,
+		};
 	}
 
 	private function isRolloutEnabled(): bool
@@ -278,6 +340,11 @@ final class CompanyQuotaModeService
 		return ($this->portalInScope)() && ($this->desired)() && ($this->followUpModulesReady)();
 	}
 
+	private function isBizprocRolloutEnabled(): bool
+	{
+		return ($this->portalInScope)() && ($this->desired)() && ($this->bizprocModulesReady)();
+	}
+
 	private static function areFollowUpModulesReady(): bool
 	{
 		return
@@ -295,6 +362,34 @@ final class CompanyQuotaModeService
 			&& Loader::includeModule('vibecodeconnector')
 			&& method_exists(AiLimitsDetailsProvider::class, 'getCompanyEnforcement')
 			&& method_exists(AiLimitsDetailsProvider::class, 'forCompany')
+		;
+	}
+
+	private function isImRolloutEnabled(): bool
+	{
+		return ($this->portalInScope)() && ($this->desired)() && ($this->imModulesReady)();
+	}
+
+	public static function canShowImQuotaDetails(int $userId): bool
+	{
+		if ($userId <= 0 || !Loader::includeModule('intranet') || !Loader::includeModule('humanresources'))
+		{
+			return false;
+		}
+
+		$activeUser = UserTable::query()->setSelect(['ID'])->where('ID', $userId)->where('ACTIVE', true)->fetch();
+
+		return $activeUser !== false && Util::isIntranetUser($userId);
+	}
+
+	private static function areImModulesReady(): bool
+	{
+		return
+			Loader::includeModule('im')
+			&& defined(\Bitrix\Im\Settings::class . '::SUPPORTS_CHAT_AI_COMPANY_QUOTA')
+			&& Loader::includeModule('immobile')
+			&& defined(\Bitrix\ImMobile\Settings::class . '::SUPPORTS_COMPANY_QUOTA')
+			&& self::areQuotaDependenciesReady()
 		;
 	}
 

@@ -12,8 +12,11 @@ use Bitrix\Mobile\Context;
 use Bitrix\Mobile\Tab\Tabable;
 use Bitrix\Mobile\Tab\Utils;
 use Bitrix\MobileApp\Janative\Manager;
+use Bitrix\Intranet\User as IntranetUser;
+use Bitrix\StaffTrack\Dictionary\OfficesAccess;
 use Bitrix\StaffTrack\Feature as StaffTrackFeature;
 use Bitrix\StaffTrack\Public\Provider\CheckInSettingsProvider;
+use Bitrix\StaffTrack\Public\Provider\OfficesAvailabilityProvider;
 use Bitrix\StaffTrackMobile\Internal\WorkReport\WorkReportCounter;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
 use Bitrix\StaffTrackMobile\Public\Features\OfficesTabFlag;
@@ -22,6 +25,9 @@ use Bitrix\Main\Config\Option;
 
 class CheckInTab implements Tabable
 {
+	private const OFFICES_ACCESS_TARIFF_LOCKED = 'tariff_locked';
+	private const OFFICES_ACCESS_HIDDEN = 'hidden';
+
 	private Context $context;
 	private ?array $tabItems = null;
 	private ?array $timemanDependentTabs = null;
@@ -197,7 +203,28 @@ class CheckInTab implements Tabable
 			? []
 			: array_column($this->getTimemanDependentTabs(), 'id');
 
+		$isOfficesTariffLocked = in_array('offices', array_column($items, 'id'), true)
+			&& $this->isOfficesAccess(self::OFFICES_ACCESS_TARIFF_LOCKED)
+		;
+		if ($isOfficesTariffLocked)
+		{
+			$unavailableTabIds[] = 'offices';
+		}
+
 		$componentCode = 'stafftrack.check-in-v3.tabs';
+		$params = [
+			'COMPONENT_CODE' => $componentCode,
+			'USER_ID' => $this->context->userId,
+			'SITE_ID' => $this->context->siteId,
+			'UNAVAILABLE_TAB_IDS' => $unavailableTabIds,
+		];
+		if ($isOfficesTariffLocked)
+		{
+			$params['OFFICES_TARIFF_STUB'] = [
+				'isCloud' => $this->isCloud(),
+				'canChangeTariff' => $this->canChangeTariff(),
+			];
+		}
 
 		return [
 			'name' => 'JSStackComponent',
@@ -217,12 +244,7 @@ class CheckInTab implements Tabable
 					],
 				],
 			],
-			'params' => [
-				'COMPONENT_CODE' => $componentCode,
-				'USER_ID' => $this->context->userId,
-				'SITE_ID' => $this->context->siteId,
-				'UNAVAILABLE_TAB_IDS' => $unavailableTabIds,
-			],
+			'params' => $params,
 		];
 	}
 
@@ -311,6 +333,7 @@ class CheckInTab implements Tabable
 		if (
 			!$this->isOfficesTabFlagEnabled()
 			|| !$this->isGeoFeaturesAvailableByRegion()
+			|| $this->isOfficesAccess(self::OFFICES_ACCESS_HIDDEN)
 		)
 		{
 			return [];
@@ -334,6 +357,39 @@ class CheckInTab implements Tabable
 	protected function isOfficesTabFlagEnabled(): bool
 	{
 		return CoreFeature::isEnabled(OfficesTabFlag::class);
+	}
+
+	private function isOfficesAccess(string $access): bool
+	{
+		return $this->getOfficesAccess()?->value === $access;
+	}
+
+	protected function getOfficesAccess(): ?OfficesAccess
+	{
+		$provider = new OfficesAvailabilityProvider();
+		// @phpstan-ignore function.alreadyNarrowedType (an older stafftrack has no such method)
+		if (!method_exists($provider, 'getAccess'))
+		{
+			return null;
+		}
+
+		return $provider->getAccess();
+	}
+
+	protected function isCloud(): bool
+	{
+		return Loader::includeModule('bitrix24');
+	}
+
+	protected function canChangeTariff(): bool
+	{
+		$userId = (int)$this->context->userId;
+		if ($userId <= 0 || !Loader::includeModule('intranet'))
+		{
+			return false;
+		}
+
+		return (new IntranetUser($userId))->isAdmin();
 	}
 
 	protected function isGeoFeaturesAvailableByRegion(): bool

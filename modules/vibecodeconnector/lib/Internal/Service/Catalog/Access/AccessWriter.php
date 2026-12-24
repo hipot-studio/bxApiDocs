@@ -10,6 +10,7 @@ use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\DepartmentCodes
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AudienceCodeSet;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AccessRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatAvailability;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\AvailabilityScheduler;
 
 final class AccessWriter
@@ -18,6 +19,7 @@ final class AccessWriter
 		private readonly AccessRepository $accessRepository = new AccessRepository(),
 		private readonly CatalogItemRepository $itemRepository = new CatalogItemRepository(),
 		private readonly DepartmentCodesCache $departmentCodesCache = new DepartmentCodesCache(),
+		private readonly AppChatAvailability $appChatAvailability = new AppChatAvailability(),
 	) {}
 
 	/**
@@ -108,7 +110,10 @@ final class AccessWriter
 			$result = $write();
 			if ($result->changed)
 			{
-				$this->itemRepository->bumpAppChatSyncRevision($catalogItemId);
+				if ($this->appChatAvailability->isEnabled())
+				{
+					$this->itemRepository->bumpAppChatSyncRevision($catalogItemId);
+				}
 				(new AvailabilityScheduler())->scheduleItem($catalogItemId);
 			}
 			$connection->commitTransaction();

@@ -8,6 +8,7 @@ use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\StaffTrack\Feature;
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Internal\Entity\CheckInType;
 use Bitrix\StaffTrack\Internal\Integration\Disk\FileResolver;
 use Bitrix\StaffTrack\Internal\Model\CheckInDailyStatsTable;
@@ -18,6 +19,17 @@ use Bitrix\StaffTrack\Internal\Service\CheckIn\CheckInDayRowsReader;
 use Bitrix\StaffTrack\Internal\Service\CheckIn\CheckInVisitCounter;
 use Bitrix\StaffTrack\Public\Provider\CheckInMarkerNormalizer;
 
+/**
+ * @phpstan-type Marker array{
+ *     kind: string,
+ *     event: array,
+ *     duration: ?int,
+ *     observedDuration: ?int,
+ *     auto: ?array,
+ *     timestamp: int,
+ *     endTimestamp: int,
+ * }
+ */
 class DailyStatsUpdater
 {
 	private const DESCRIPTION_ENTER = 'ENTER';
@@ -48,7 +60,15 @@ class DailyStatsUpdater
 	 * The coordinates are optional: a caller of the six-argument contract has none to pass, and
 	 * {@see buildAddDelta} then reads the point of the delta off the stored row.
 	 *
-	 * @return array{userId: int, cnt?: int, lastMarker: ?array, isTechnical: bool, point: ?array{lat: float, lon: float, time: int}}
+	 * Without the rollout for the user the delta is empty.
+	 *
+	 * @return array{}|array{
+	 *     userId: int,
+	 *     cnt?: int,
+	 *     lastMarker: ?array,
+	 *     isTechnical: bool,
+	 *     point: ?array{lat: float, lon: float, time: int},
+	 * }
 	 */
 	public function update(
 		int $userId,
@@ -170,7 +190,7 @@ class DailyStatsUpdater
 
 	/**
 	 * @param array<int, array> $rows
-	 * @param array<int, array> $markers
+	 * @param array<int, Marker> $markers
 	 */
 	private function buildLastMarker(array $rows, array $markers, int $checkInId, int $userId, int $userTimezone): ?array
 	{
@@ -198,7 +218,8 @@ class DailyStatsUpdater
 	/**
 	 * The push is about the check-in that has just been written, so its own marker wins.
 	 *
-	 * @param array<int, array> $markers
+	 * @param array<int, Marker> $markers
+	 * @return ?Marker
 	 */
 	private function findMarkerOfCheckIn(array $markers, int $checkInId): ?array
 	{
@@ -222,7 +243,8 @@ class DailyStatsUpdater
 	 * start, and a stay is no longer broken by a manual check-in inside it, so the just closed stay
 	 * can start earlier than that manual and still be the last thing to end.
 	 *
-	 * @param array<int, array> $markers
+	 * @param non-empty-array<int, Marker> $markers
+	 * @return Marker
 	 */
 	private function findLastFinishedMarker(array $markers): array
 	{
@@ -266,8 +288,8 @@ class DailyStatsUpdater
 	 * off the stored row here, in the read phase: no write transaction holds the read, and a portal
 	 * without the rollout never reaches this phase at all.
 	 *
-	 * @param array{userId: int, checkInId: int, latitude: ?float, longitude: ?float} $addState
-	 * @return array{userId: int, checkInId: int, latitude: ?float, longitude: ?float}
+	 * @param array{userId: int, checkInId: int, timestamp: int, latitude: ?float, longitude: ?float} $addState
+	 * @return array{userId: int, checkInId: int, timestamp: int, latitude: ?float, longitude: ?float}
 	 */
 	private function withStoredPoint(array $addState): array
 	{
@@ -355,7 +377,15 @@ class DailyStatsUpdater
 	 * a screen showing the earlier one recognises nothing else.
 	 *
 	 * @param int $userId
-	 * @param array<int, array{id: int, entityType: int, description: string, timestamp: int, latitude?: float, longitude?: float}> $points
+	 * @param array<int, array{
+	 *     id: int,
+	 *     entityType: int,
+	 *     description: string,
+	 *     timestamp: int,
+	 *     latitude?: float,
+	 *     longitude?: float,
+	 *     source?: int,
+	 * }> $points
 	 * @param int $userTimezone
 	 * @return array<int, array{userId: int, userTimezone: int, localDate: ?Date, markerCheckInId: int, points: array<int, array{lat: float, lon: float, time: int}>}>
 	 */
@@ -414,24 +444,27 @@ class DailyStatsUpdater
 			{
 				$entityType = (int)($point['entityType'] ?? 0);
 				$description = (string)($point['description'] ?? '');
+				$source = (int)($point['source'] ?? CheckInSource::MOBILE->value);
 
 				if ($entityType === CheckInType::MANUAL->value)
 				{
 					$manualCount++;
 				}
 
-				if ($this->producesMarker($entityType, $description, $hasOpenEnter))
+				if ($this->producesMarker($entityType, $description, $hasOpenEnter, $source))
 				{
 					$markerCheckInId = (int)($point['id'] ?? 0);
 				}
 
-				[$cntDelta, $newHasOpenEnter] = $this->calculateDelta($entityType, $description, $hasOpenEnter);
+				[$cntDelta, $newHasOpenEnter] = $this->calculateDelta(
+					$entityType,
+					$description,
+					$hasOpenEnter,
+					$source,
+				);
 				$cnt += $cntDelta;
 
-				$isClosingLeave =
-					$entityType !== CheckInType::MANUAL->value
-					&& $description === self::DESCRIPTION_LEAVE
-					&& $hasOpenEnter;
+				$isClosingLeave = $this->isClosingLeave($entityType, $description, $hasOpenEnter, $source);
 
 				$pointTimestamp = (int)($point['timestamp'] ?? 0);
 				$pointLocalTimestamp = $pointTimestamp + $userTimezone;
@@ -555,11 +588,21 @@ class DailyStatsUpdater
 	 * the day carries before the point is applied. This is the whole technical/marker decision of both
 	 * write paths: neither of them reads the day to take it.
 	 */
-	private function producesMarker(int $entityType, string $description, bool $hasOpenEnter): bool
+	private function producesMarker(
+		int $entityType,
+		string $description,
+		bool $hasOpenEnter,
+		int $source = CheckInSource::MOBILE->value,
+	): bool
 	{
 		if ($entityType === CheckInType::MANUAL->value)
 		{
 			return true;
+		}
+
+		if ($this->isWebStayPoint($entityType, $source))
+		{
+			return $description === self::DESCRIPTION_ENTER || $description === self::DESCRIPTION_LEAVE;
 		}
 
 		if ($description === self::DESCRIPTION_ENTER)
@@ -613,12 +656,22 @@ class DailyStatsUpdater
 	 *
 	 * @return array{0: int, 1: bool}
 	 */
-	private function calculateDelta(int $entityType, string $description, bool $hasOpenEnter): array
+	private function calculateDelta(
+		int $entityType,
+		string $description,
+		bool $hasOpenEnter,
+		int $source = CheckInSource::MOBILE->value,
+	): array
 	{
 		if ($entityType === CheckInType::MANUAL->value)
 		{
 			// A manual check-in is a marker of its own and never closes an open stay.
 			return [1, $hasOpenEnter];
+		}
+
+		if ($this->isWebStayPoint($entityType, $source))
+		{
+			return [$description === self::DESCRIPTION_LEAVE ? 1 : 0, $hasOpenEnter];
 		}
 
 		if ($description === self::DESCRIPTION_ENTER)
@@ -633,6 +686,21 @@ class DailyStatsUpdater
 		}
 
 		return [0, $hasOpenEnter];
+	}
+
+	private function isWebStayPoint(int $entityType, int $source): bool
+	{
+		return $source === CheckInSource::WEB->value && $entityType !== CheckInType::MANUAL->value;
+	}
+
+	private function isClosingLeave(int $entityType, string $description, bool $hasOpenEnter, int $source): bool
+	{
+		if ($entityType === CheckInType::MANUAL->value || $description !== self::DESCRIPTION_LEAVE)
+		{
+			return false;
+		}
+
+		return $hasOpenEnter || $this->isWebStayPoint($entityType, $source);
 	}
 
 	private function isNewerThanLast(int $lastCheckInId, int $localTimestamp): bool
@@ -724,18 +792,16 @@ class DailyStatsUpdater
 		{
 			$entityType = (int)($row['ENTITY_TYPE'] ?? 0);
 			$description = (string)($row['DESCRIPTION'] ?? '');
+			$source = (int)($row['SOURCE'] ?? CheckInSource::MOBILE->value);
 			if ($entityType === CheckInType::MANUAL->value)
 			{
 				$manualCount++;
 			}
 
-			[$cntDelta, $newHasOpenEnter] = $this->calculateDelta($entityType, $description, $hasOpenEnter);
+			[$cntDelta, $newHasOpenEnter] = $this->calculateDelta($entityType, $description, $hasOpenEnter, $source);
 			$cnt += $cntDelta;
 
-			$isClosingLeave =
-				$entityType !== CheckInType::MANUAL->value
-				&& $description === self::DESCRIPTION_LEAVE
-				&& $hasOpenEnter;
+			$isClosingLeave = $this->isClosingLeave($entityType, $description, $hasOpenEnter, $source);
 
 			// Lazy backfill runs over historical rows, where a point from the future is the most likely
 			// to be met, so the marker is protected here as well as on the write paths.

@@ -444,7 +444,7 @@ final class ApprovalRules extends Base
 			return null;
 		}
 
-		$drafted = $this->draftService()->draft($text, $this->presentFields($type), $userId);
+		$drafted = $this->draftService()->draft($text, $this->presentFields($type, withOptions: true), $userId);
 		if (!$drafted->isSuccess())
 		{
 			$this->addError($this->draftRefusal($drafted->getError()));
@@ -482,7 +482,7 @@ final class ApprovalRules extends Base
 			return null;
 		}
 
-		$draft = $this->draftService()->normalize($answer, $this->presentFields($type));
+		$draft = $this->draftService()->normalize($answer, $this->presentFields($type, withOptions: true));
 		if ($draft === null)
 		{
 			$this->addError(ErrorMessage::GET_DATA_ERROR->getError([], self::ERROR_CODE_DRAFT_UNREADABLE));
@@ -597,6 +597,9 @@ final class ApprovalRules extends Base
 	 * The operators the closed list allows for a field of this base type. The server is the only source
 	 * of the list: the editor asks for it with the fields and offers nothing else.
 	 *
+	 * A text field is ordered too: a document may keep a number in one - the amount of a deal is declared
+	 * as a string - and ordering holds for numbers only, so over a word it is simply false.
+	 *
 	 * @return string[]
 	 */
 	public static function operatorsOfBaseType(string $baseType): array
@@ -605,7 +608,13 @@ final class ApprovalRules extends Base
 		{
 			FieldType::INT, FieldType::DOUBLE, FieldType::DATE, FieldType::DATETIME, FieldType::TIME =>
 				array_merge(self::EQUALITY_OPERATORS, self::ORDER_OPERATORS, self::PRESENCE_OPERATORS),
-			FieldType::STRING, FieldType::TEXT, FieldType::SELECT, FieldType::INTERNALSELECT, FieldType::USER =>
+			FieldType::STRING => array_merge(
+				self::EQUALITY_OPERATORS,
+				self::ORDER_OPERATORS,
+				self::TEXT_OPERATORS,
+				self::PRESENCE_OPERATORS,
+			),
+			FieldType::TEXT, FieldType::SELECT, FieldType::INTERNALSELECT, FieldType::USER =>
 				array_merge(self::EQUALITY_OPERATORS, self::TEXT_OPERATORS, self::PRESENCE_OPERATORS),
 			FieldType::BOOL => array_merge(self::EQUALITY_OPERATORS, self::PRESENCE_OPERATORS),
 			default => self::PRESENCE_OPERATORS,
@@ -1241,8 +1250,10 @@ final class ApprovalRules extends Base
 
 	/**
 	 * @param string[] $documentType
+	 * @param bool $withOptions whether a field of a list carries its options, code => name: the draft
+	 *        from the text needs them, the editor is not given them
 	 */
-	private function presentFields(array $documentType): array
+	private function presentFields(array $documentType, bool $withOptions = false): array
 	{
 		$fields = [];
 		foreach ($this->documentFields($documentType) as $id => $field)
@@ -1250,16 +1261,51 @@ final class ApprovalRules extends Base
 			$baseType = (string)($field['BaseType'] ?? $field['Type'] ?? FieldType::STRING);
 			$name = trim((string)($field['Name'] ?? ''));
 
-			$fields[] = [
+			$presented = [
 				'id' => (string)$id,
 				'name' => $name === '' ? (string)$id : $name,
 				'type' => $baseType,
 				'multiple' => (bool)($field['Multiple'] ?? false),
 				'operators' => self::operatorsOfBaseType($baseType),
 			];
+
+			// only a list keeps its options under the key; other types keep settings there, such as
+			// ['COMPANY' => 'Y'] of a crm binding
+			$options = $withOptions && $baseType === FieldType::SELECT
+				? $this->optionsOf($field['Options'] ?? null)
+				: []
+			;
+			if ($options)
+			{
+				$presented['options'] = $options;
+			}
+
+			$fields[] = $presented;
 		}
 
 		return $fields;
+	}
+
+	/**
+	 * @return array<string, string> code => name of every option a field of a list declares
+	 */
+	private function optionsOf(mixed $options): array
+	{
+		if (!is_array($options))
+		{
+			return [];
+		}
+
+		$read = [];
+		foreach ($options as $code => $name)
+		{
+			if (is_scalar($name) && (string)$code !== '')
+			{
+				$read[(string)$code] = (string)$name;
+			}
+		}
+
+		return $read;
 	}
 
 	private function presentSet(RuleSet $set, bool $withAssignments = false): array

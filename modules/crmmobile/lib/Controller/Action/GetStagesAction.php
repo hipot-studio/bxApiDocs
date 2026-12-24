@@ -8,7 +8,7 @@ use Bitrix\Crm\Service\Container;
 
 class GetStagesAction extends Action
 {
-	public function run(string $entityType, array $extra = [])
+	public function run(string $entityType, array $extra = []): array
 	{
 		$this->checkModules();
 		if ($this->hasErrors())

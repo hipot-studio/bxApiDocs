@@ -11,6 +11,7 @@ use Bitrix\Disk\Internal\Repository\UnifiedLinkAccessRepository;
 use Bitrix\Disk\Internal\Service\Audit\AuditCaptureService;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditUnifiedLinkEventProducer;
+use Bitrix\Disk\Internal\Service\HtmlEditor\AccessChangeNotifier;
 use Bitrix\Disk\Internal\Service\Sync\Access\LinkAccessPublisher;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Configuration;
 use Bitrix\Disk\Public\Event\Audit\AuditLinkEvent;
@@ -57,6 +58,12 @@ class SetAccessCommandHandler
 					}
 
 					$publisher->publishUnifiedLinkLevelChanged($command->objectId, $levelBefore, $command->level);
+					if ($object instanceof File)
+					{
+						$owner->tryAddAfterConfirmedCommit(
+								static fn() => AccessChangeNotifier::schedule($command->objectId),
+						);
+					}
 
 					(new AuditUnifiedLinkEventProducer(
 						static function (AuditLinkEvent $event) use ($owner): Result {

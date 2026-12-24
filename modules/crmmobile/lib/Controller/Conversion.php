@@ -29,7 +29,7 @@ class Conversion extends Base
 		];
 	}
 
-	public function getConfigCrmModeAction()
+	public function getConfigCrmModeAction(): array
 	{
 		$modes = [
 			Mode::CLASSIC => 'CLASSIC',
@@ -76,6 +76,11 @@ class Conversion extends Base
 		}
 
 		$conversionConfig = ConversionManager::getConfig($entity->getEntityTypeId());
+		if ($conversionConfig === null)
+		{
+			return [];
+		}
+
 		$conversionConfig->deleteItemByEntityTypeId(\CCrmOwnerType::SmartDocument);
 		$conversionData = $conversionConfig->getScheme()->toJson(true);
 

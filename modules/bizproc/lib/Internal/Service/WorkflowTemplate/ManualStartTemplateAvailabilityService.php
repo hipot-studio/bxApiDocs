@@ -16,10 +16,23 @@ final class ManualStartTemplateAvailabilityService
 
 	private const NO_TEMPLATE_ID = 0;
 
-	/** @var array<string, array<string, true>> manual start trigger types of a template on a document type */
+	/**
+	 * Common registry metadata reused within this service's list/form operation. Actor-dependent pilot
+	 * choices never enter this cache. An optional list projection owns their reuse for that operation;
+	 * the default form/start service resolves them anew before every membership decision.
+	 * @var array<string, array<string, true>>
+	 */
 	private array $availabilityCache = [];
 
 	private ?array $manualStartTriggerTypes = null;
+
+	public function __construct(
+		private readonly ?int $actorId = null,
+		private readonly ?string $surface = null,
+		private readonly ?ManualStartTemplateMetadataService $metadata = null,
+	)
+	{
+	}
 
 	public function restrictToManualStart(Query $query): Query
 	{
@@ -40,10 +53,14 @@ final class ManualStartTemplateAvailabilityService
 	/**
 	 * Narrows $query to the templates that carry a manual start trigger on $documentType itself.
 	 */
-	public function restrictToManualStartOn(Query $query, array $documentType): Query
+	public function restrictToManualStartOn(
+		Query $query, array $documentType, ?int $actorId = null, ?string $surface = null,
+	): Query
 	{
+		$actorId ??= $this->actorId;
+		$surface ??= $this->surface;
 		$triggerTypes = $this->getManualStartTriggerTypes();
-		if (!$triggerTypes || count($documentType) !== 3)
+		if (count($documentType) !== 3 || (!$triggerTypes && ($actorId === null || $surface === null)))
 		{
 			return $query->where('ID', self::NO_TEMPLATE_ID);
 		}
@@ -51,11 +68,27 @@ final class ManualStartTemplateAvailabilityService
 		[$moduleId, $entity, $type] = array_values($documentType);
 		$manualStartTemplateIds = WorkflowTemplateTriggerTable::query()
 			->setSelect(['TEMPLATE_ID'])
-			->whereIn('TRIGGER_TYPE', $triggerTypes)
+			->whereIn('TRIGGER_TYPE', $triggerTypes ?: [''])
 			->where('MODULE_ID', $moduleId)
 			->where('ENTITY', $entity)
 			->where('DOCUMENT_TYPE', $type)
 		;
+
+		if ($actorId !== null && $surface !== null)
+		{
+			$metadata = $this->metadata ?? new ManualStartTemplateMetadataService();
+			$commonIds = array_map('intval', array_column((clone $manualStartTemplateIds)->fetchAll(), 'TEMPLATE_ID'));
+			$overrides = $metadata->getOverrides($commonIds, $actorId, $surface);
+			$matching = $metadata->findMatchingTemplateIds($documentType, $actorId, $surface);
+			$common = Query::filter()->whereIn('ID', $manualStartTemplateIds);
+			if ($overrides)
+			{
+				$common->whereNotIn('ID', array_keys($overrides));
+			}
+
+			return $query->where(Query::filter()->logic('or')
+				->where($common)->whereIn('ID', $matching ?: [self::NO_TEMPLATE_ID]));
+		}
 
 		return $query->whereIn('ID', $manualStartTemplateIds);
 	}
@@ -110,20 +143,30 @@ final class ManualStartTemplateAvailabilityService
 	 *
 	 * @return int[]
 	 */
-	public function getAvailableTemplateIds(array $templateDocumentTypes): array
+	public function getAvailableTemplateIds(
+		array $templateDocumentTypes, ?int $actorId = null, ?string $surface = null,
+	): array
 	{
+		$actorId ??= $this->actorId;
+		$surface ??= $this->surface;
 		$templateDocumentTypes = $this->normalizeTemplateDocumentTypes($templateDocumentTypes);
 		if (!$templateDocumentTypes)
 		{
 			return [];
 		}
 
-		$this->ensureAvailabilityLoaded($templateDocumentTypes);
+		$metadata = $this->metadata ?? new ManualStartTemplateMetadataService();
+		$overrides = $actorId !== null && $surface !== null
+			? $metadata->getOverrides(array_keys($templateDocumentTypes), $actorId, $surface)
+			: [];
+		$this->ensureAvailabilityLoaded(array_diff_key($templateDocumentTypes, $overrides));
 
 		$result = [];
 		foreach ($templateDocumentTypes as $templateId => $documentType)
 		{
-			if ($this->availabilityCache[$this->makeCacheKey($templateId, $documentType)] ?? [])
+			if (isset($overrides[$templateId])
+				? $metadata->matches($overrides[$templateId], $documentType)
+				: ($this->availabilityCache[$this->makeCacheKey($templateId, $documentType)] ?? []))
 			{
 				$result[] = $templateId;
 			}
@@ -137,12 +180,27 @@ final class ManualStartTemplateAvailabilityService
 	 * code is compared with the stored triggers of the template only, so a code that comes from a request
 	 * never reaches the loading of an activity file.
 	 */
-	public function isManualStartTriggerOf(int $templateId, array $documentType, string $triggerType): bool
+	public function isManualStartTriggerOf(
+		int $templateId, array $documentType, string $triggerType, ?int $actorId = null, ?string $surface = null,
+		?string $sectionPath = null,
+	): bool
 	{
+		$actorId ??= $this->actorId;
+		$surface ??= $this->surface;
 		$templateDocumentTypes = $this->normalizeTemplateDocumentTypes([$templateId => $documentType]);
 		if (!$templateDocumentTypes || $triggerType === '')
 		{
 			return false;
+		}
+
+		if ($actorId !== null && $surface !== null)
+		{
+			$metadata = $this->metadata ?? new ManualStartTemplateMetadataService();
+			$overrides = $metadata->getOverrides([$templateId], $actorId, $surface);
+			if (isset($overrides[$templateId]))
+			{
+				return $metadata->matches($overrides[$templateId], $documentType, $triggerType, null, $sectionPath);
+			}
 		}
 
 		$this->ensureAvailabilityLoaded($templateDocumentTypes);

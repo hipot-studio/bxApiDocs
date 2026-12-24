@@ -26,7 +26,9 @@ class Structure
 		foreach ($departmentNodes->getIterator() as $departmentNode)
 		{
 			$departments[] = new Item\Department(
+				// @phpstan-ignore argument.type (a node read from the storage has its id)
 				id: $departmentNode->id,
+				// @phpstan-ignore argument.type (a node read from the storage has its name)
 				name: $departmentNode->name,
 			);
 		}
@@ -107,8 +109,10 @@ class Structure
 			return 0;
 		}
 
-		$headMembers = Container::getNodeMemberRepository()->findAllByRoleIdAndNodeId($headRole, $departmentId);
+		$headMembers = Container::getNodeMemberRepository()
+			->findAllByRoleIdAndNodeId($headRole, $departmentId, null, null)
+		;
 
-		return $headMembers->getIterator()->current()?->entityId ?? 0;
+		return $headMembers->getIterator()->current()->entityId ?? 0;
 	}
 }

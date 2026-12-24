@@ -4,7 +4,6 @@ namespace Bitrix\Mail;
 
 use Bitrix\Mail\Helper\Enum\MailboxStatus;
 use Bitrix\Mail\Internal\Agent\DeletedMailboxCleanupAgent;
-use Bitrix\Mail\Internal\Service\Message\Conversation\ConversationBackfill;
 use Bitrix\Mail\Internals\MailboxAccessTable;
 use Bitrix\Mail\Internals\Repository\MailboxAddressAliasRepository;
 use Bitrix\Mail\Internals\Service\Mailbox\AddressBindingResolver;
@@ -379,30 +378,12 @@ class MailboxTable extends Entity\DataManager
 	}
 
 	/**
-	 * Decides whether a mailbox that has just been connected may group its list.
-	 *
-	 * It stores no letter yet, so this is the whole pass of the backfill over it: the check counts
-	 * three empty sets instead of walking history. The rule stays the one of the feature: readiness
-	 * comes from the check and from nowhere else, and everything that can leave the projection behind
-	 * takes it back and arms the background pass.
-	 *
-	 * Never throws: connecting a mailbox must not fail because of a read model.
+	 * Whether a mailbox of the server type has the conversation projection: the background pass over the history
+	 * walks it and decides its readiness.
 	 */
-	private static function decideConversationProjectionReadiness(int $mailboxId): void
+	public static function hasConversationProjection(string $serverType): bool
 	{
-		if ($mailboxId <= 0)
-		{
-			return;
-		}
-
-		try
-		{
-			(new ConversationBackfill())->completePass($mailboxId, 0);
-		}
-		catch (\Throwable)
-		{
-			// Readiness simply stays unset, and the background pass decides it later.
-		}
+		return $serverType === 'imap';
 	}
 
 	private static function rollbackOwnTransaction(\Bitrix\Main\DB\Connection $connection): void
@@ -748,11 +729,10 @@ class MailboxTable extends Entity\DataManager
 		{
 			self::cleanOwnerCacheByUserId((int)$mailbox['USER_ID']);
 		}
-
-		if ((string)($mailbox['SERVER_TYPE'] ?? '') === 'imap')
-		{
-			self::decideConversationProjectionReadiness((int)$event->getParameter('id'));
-		}
+		/*
+			A mailbox just connected gets no readiness: the first sync of its history projects the letters as they
+			come, a reply before the letter it answers, and only the pass armed by that sync joins such threads.
+		*/
 	}
 
 	public static function onBeforeAdd(Entity\Event $event): Entity\EventResult

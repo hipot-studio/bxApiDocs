@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Internal\Service\SourceGeneration;
 
+use Bitrix\Mail\Internals\MailboxSourceGenerationTable;
+
 final class ConnectionSnapshot
 {
 	public const STORAGE_FIELDS = [
@@ -116,5 +118,44 @@ final class ConnectionSnapshot
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether this snapshot names the same physical source as the stored generation, coming from the
+	 * same migrator service.
+	 */
+	public function hasSameIdentityAs(array $generation, string $migratorService): bool
+	{
+		if (!self::isCompleteStorage($generation))
+		{
+			return false;
+		}
+
+		$stored = self::fromStorage($generation)->toStorageFields();
+		$accepted = $this->toStorageFields();
+		/*
+			The passwords are left out because they are the one thing a repeated kit is expected to
+			bring anew, and the number of the mail service because it is no part of the connection at
+			all: the identity of a source is its address, its host, its port and its login, while the
+			number is a reference into the directory of this module. The other side names the service
+			by name and leaves the number at zero for this module to resolve, so the same mailbox
+			arrives with a zero before the row of the directory exists and with a number afterwards.
+			Counted as identity, that alone would refuse every later kit of the operation.
+		*/
+		unset($stored['PASSWORD'], $stored['SMTP_PASSWORD'], $stored['SERVICE_ID']);
+		unset($accepted['PASSWORD'], $accepted['SMTP_PASSWORD'], $accepted['SERVICE_ID']);
+
+		foreach ($accepted as $field => $value)
+		{
+			if (($stored[$field] ?? null) !== $value)
+			{
+				return false;
+			}
+		}
+
+		$options = is_array($generation['OPTIONS'] ?? null) ? $generation['OPTIONS'] : [];
+		$storedMigratorService = trim((string)($options[MailboxSourceGenerationTable::OPTION_MIGRATOR_SERVICE] ?? ''));
+
+		return $storedMigratorService === $migratorService;
 	}
 }

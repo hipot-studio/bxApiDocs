@@ -9,6 +9,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\Result;
 use Bitrix\Main\SystemException;
+use Bitrix\Timeman\Service\Worktime\DailyReportSnapshot;
 use Bitrix\Timeman\V2\Internal\Entity\Report\RecordReportType;
 use Bitrix\Timeman\V2\Internal\Repository\RecordRepository;
 use Bitrix\Timeman\V2\Internal\Repository\ReportRepository;
@@ -65,6 +66,12 @@ class ReportService
 			$this->fullReportService->scheduleGenerationAiReport($userId);
 		}
 
-		return $this->reportRepository->upsertRecordReport($recordId, $userId, $reportText, $reportType);
+		$result = $this->reportRepository->upsertRecordReport($recordId, $userId, $reportText, $reportType);
+		if ($result->isSuccess() && $reportType === RecordReportType::REPORT)
+		{
+			DailyReportSnapshot::saveForClosedRecord($recordId, updateText: true);
+		}
+
+		return $result;
 	}
 }

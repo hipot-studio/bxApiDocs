@@ -21,7 +21,14 @@ final class FilterState
 		public readonly array $filter,
 		public readonly string $currentDir,
 		public readonly bool $applied = false,
+		public readonly bool $labelFilterDropped = false,
 	)
 	{
+	}
+
+	// A label without an explicit folder spans the mailbox; intersections can stay grouped.
+	public function isCrossFolderLabelApplied(): bool
+	{
+		return (int)($this->filter['LABEL_ID'] ?? 0) > 0 && $this->currentDir === '';
 	}
 }

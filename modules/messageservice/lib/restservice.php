@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\MessageService;
 
+use Bitrix\Main\DB\DuplicateEntryException;
 use \Bitrix\Main\Loader;
 use \Bitrix\Rest\AppTable;
 use Bitrix\Rest\HandlerHelper;
@@ -78,6 +79,7 @@ class RestService extends \IRestService
 		while ($row = $iterator->fetch())
 		{
 			Internal\Entity\RestAppTable::delete($row['ID']);
+			Internal\Entity\RestAppLangTable::deleteByApp($row['ID']);
 		}
 	}
 
@@ -133,7 +135,14 @@ class RestService extends \IRestService
 		unset($params['NAME'], $params['DESCRIPTION']);
 
 		$params['AUTHOR_ID'] = $USER->getId();
-		$result = Internal\Entity\RestAppTable::add($params);
+		try
+		{
+			$result = Internal\Entity\RestAppTable::add($params);
+		}
+		catch (DuplicateEntryException)
+		{
+			throw new RestException('Sender already installed!', self::ERROR_SENDER_ALREADY_INSTALLED);
+		}
 
 		if ($result->getErrors())
 		{

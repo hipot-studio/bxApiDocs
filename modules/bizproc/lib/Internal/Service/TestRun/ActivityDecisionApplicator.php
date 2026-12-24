@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TestRun;
 
+use Bitrix\Bizproc\BaseType;
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
 use Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision;
 use Bitrix\Bizproc\Public\Provider\TestRun\NodeSettingsProvider;
@@ -37,12 +39,7 @@ final class ActivityDecisionApplicator
 	): ?array
 	{
 		$decision = self::resolveDecision($activity);
-		if (
-			$decision !== null
-			&& $activity instanceof \CBPTaskNode
-			&& $decision->action !== ActivityDecision::ACTION_PIN
-			&& !self::isSafeTaskSubstitution($decision)
-		)
+		if ($decision !== null && $activity instanceof \CBPTaskNode && !self::isAllowedTaskDecision($decision))
 		{
 			throw new \InvalidArgumentException(Loc::getMessage('BIZPROC_TEST_RUN_UNSAFE_TASK_DECISION') ?? '');
 		}
@@ -56,7 +53,7 @@ final class ActivityDecisionApplicator
 				'skipped',
 				self::REASON_SKIP,
 				$intent,
-				$activity->completeWithoutExecution($payload ?? new ExecutionPayload()),
+				$activity->completeWithoutExecution($payload ?? new ExecutionPayload(), [], $decision->outputTypes),
 			);
 		}
 
@@ -65,7 +62,7 @@ final class ActivityDecisionApplicator
 			$intent = (new SideEffectIntentBuilder())->build($activity);
 			$status = $activity->completeWithoutExecution(
 				$payload ?? new ExecutionPayload(),
-				$decision->outputValues,
+				self::internalizePinnedValues($decision->outputValues, $decision->outputTypes),
 				$decision->outputTypes,
 				$decision->portId,
 			);
@@ -75,7 +72,7 @@ final class ActivityDecisionApplicator
 
 		if ($decision?->action === ActivityDecision::ACTION_SUBSTITUTE)
 		{
-			$activity->setProperties($decision->propertyOverlay);
+			$activity->replacePropertiesForTest($decision->propertyOverlay);
 
 			return self::record(
 				$decision,
@@ -181,6 +178,27 @@ final class ActivityDecisionApplicator
 		return (new SafetyPolicy())->settingsSchemaOf(strtolower($type), $description['SIDE_EFFECT'] ?? null);
 	}
 
+	/**
+	 * A pinned chain of employees comes as a list, a step per element (C-USER-ITERATOR-PIN): the node gets it as
+	 * the value of its type, so a reader walks the same steps as after a real run. The other values stay as given.
+	 */
+	private static function internalizePinnedValues(array $values, array $types): array
+	{
+		foreach ($values as $name => $value)
+		{
+			if (($types[$name]['Type'] ?? null) === FieldType::USER_ITERATOR)
+			{
+				$values[$name] = BaseType\UserIterator::internalizeValueSingle(
+					new FieldType($types[$name], [], BaseType\UserIterator::class),
+					'TestRun',
+					$value,
+				);
+			}
+		}
+
+		return $values;
+	}
+
 	private static function isPlainValue(mixed $value): bool
 	{
 		if (!is_array($value))
@@ -218,10 +236,19 @@ final class ActivityDecisionApplicator
 		];
 	}
 
-	private static function isSafeTaskSubstitution(ActivityDecision $decision): bool
+	/**
+	 * A task is never skipped and runs for real only by the choice of the author in the node modes;
+	 * its test values keep it with the owner of the run.
+	 */
+	private static function isAllowedTaskDecision(ActivityDecision $decision): bool
 	{
-		return $decision->action === ActivityDecision::ACTION_SUBSTITUTE
-			&& (new SafetyPolicy())->isSafeTaskOverlay($decision->propertyOverlay);
+		return match ($decision->action)
+		{
+			ActivityDecision::ACTION_SKIP => false,
+			ActivityDecision::ACTION_EXECUTE => NodeModePolicy::isEnabled(),
+			ActivityDecision::ACTION_SUBSTITUTE => (new SafetyPolicy())->isSafeTaskOverlay($decision->propertyOverlay),
+			default => true,
+		};
 	}
 
 	private static function resolveDecision(\CBPActivity $activity): ?ActivityDecision

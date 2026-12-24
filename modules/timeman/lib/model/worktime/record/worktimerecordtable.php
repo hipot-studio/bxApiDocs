@@ -11,6 +11,7 @@ use Bitrix\Timeman\Helper\UserHelper;
 use Bitrix\Timeman\Model\User\UserTable;
 use Bitrix\Timeman\Model\Worktime\EventLog\WorktimeEventTable;
 use Bitrix\Timeman\Service\DependencyManager;
+use Bitrix\Timeman\V2\Internal\Repository\RecordStartRepository;
 
 /**
  * Class WorktimeRecordTable
@@ -267,6 +268,16 @@ class WorktimeRecordTable extends Main\ORM\Data\DataManager
 		);
 
 		return $result;
+	}
+
+	public static function onAfterDelete(Event $event): EventResult
+	{
+		$primary = $event->getParameter('primary');
+		$recordId = is_array($primary) ? (int)($primary['ID'] ?? 0) : 0;
+
+		(new RecordStartRepository())->deleteByRecordId($recordId);
+
+		return new EventResult();
 	}
 
 	private static function issetKey($key, $data)

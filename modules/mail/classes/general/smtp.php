@@ -1144,6 +1144,12 @@ class CSMTPConnection
 					['fresh_arrival' => true],
 				);
 
+				// The letter is saved past the mailbox helper, so the projection is brought up to date here as well
+				\Bitrix\Mail\Helper\Message::syncConversationProjection(
+					(int)$this->server->arFields["ID"],
+					(int)$message_id,
+				);
+
 				$this->WriteToLog('['.$this->arMsg["LOCAL_ID"].'] Message sent to '.implode(", ", $arLocalTo).' ('.$message_id.')', 7);
 			}
 			$this->Send('250', $message_id.' Message accepted for delivery');

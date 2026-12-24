@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Location\Entity\Address\Normalizer;
 
+use Bitrix\Location\Common\LanguageId;
 use Bitrix\Main\IO\File;
 use Bitrix\Main\Localization;
 
@@ -113,6 +114,11 @@ class LanguageNormalizer implements INormalizer
 	protected function loadLangData(string $lang): array
 	{
 		$result = [];
+
+		if (!LanguageId::isValid($lang))
+		{
+			return $result;
+		}
 
 		if(empty($result))
 		{

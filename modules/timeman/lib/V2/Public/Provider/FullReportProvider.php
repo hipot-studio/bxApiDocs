@@ -55,6 +55,39 @@ final class FullReportProvider
 		);
 	}
 
+	/**
+	 * Sent reports only, drafts are never returned; a filter of another kind than Filter gives no reports.
+	 * The order of the caller comes first, by default DATE_FROM DESC, and the report ID ends it for stable pages.
+	 * Unlike getReports(), reads no participants and no serialized payload (tasks, events, files).
+	 */
+	public function getSubmittedReports(ListParams $params): FullReportCollection
+	{
+		if (!$params->filter instanceof Filter)
+		{
+			return new FullReportCollection();
+		}
+
+		$order = $params->getSort() ?: ['DATE_FROM' => 'DESC'];
+		if (!array_key_exists('ID', $order))
+		{
+			$order['ID'] = 'DESC';
+		}
+
+		$reports = $this->repository->getSubmittedList(
+			filter: $params->filter->withActiveOnly(true)->prepareFilter(),
+			order: $order,
+			offset: $params->getOffset(),
+			limit: $params->getLimit(),
+		);
+
+		return new FullReportCollection(
+			...array_map(
+				fn (Entity\FullReport\FullReport $report): FullReport => $this->mapEntityReportToDto($report, null),
+				iterator_to_array($reports, false),
+			),
+		);
+	}
+
 	public function getSubordinateUserReports(
 		int $managerUserId,
 		Filter $filter,

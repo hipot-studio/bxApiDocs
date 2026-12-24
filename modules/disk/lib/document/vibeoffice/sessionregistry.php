@@ -7,6 +7,7 @@ namespace Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
+use Bitrix\Disk\Document\Vibeoffice\Logging\DatabaseErrorDiagnostic;
 use Bitrix\Disk\Document\Vibeoffice\Models\DocumentStateTable;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
@@ -26,6 +27,7 @@ class SessionRegistry
 	use OpenRecoveryRegistry;
 	/** A refusal of the registry the open path cannot repeat its way out of. */
 	public const ERROR_CODE_FAILED = 'vibeoffice_registry_failed';
+	public const ERROR_CODE_READ_TIMEOUT = 'vibeoffice_registry_read_timeout';
 
 	/**
 	 * A refusal the document is merely busy with: the metadata of the open could not be written
@@ -61,6 +63,7 @@ class SessionRegistry
 	private const OPEN_TOKEN_MAX_AGE_SECONDS = 7 * 24 * 3600;
 	private const UNBOUND_CLOSE_WAIT_SECONDS = 60;
 	private const PARTICIPANT_PATTERN = '/^[a-f0-9]{64}$/D';
+	private const READ_TIMEOUT_ERROR_CODES = ['57014', '55P03', 1205, 1969, 3024];
 
 	protected array $tokenSessionIds = [];
 
@@ -71,6 +74,7 @@ class SessionRegistry
 	public function __construct(
 		private readonly DocumentStateRepository $stateRepository = new DocumentStateRepository(),
 		?ClientOriginProviderInterface $clientOriginProvider = null,
+		private readonly ?Open\EntryAdmission $viewEntry = null,
 	)
 	{
 		$this->clientOriginProvider = $clientOriginProvider;
@@ -126,15 +130,21 @@ class SessionRegistry
 				$pool->useMasterOnly(false);
 			}
 		}
-		catch (\Throwable)
+		catch (\Throwable $exception)
 		{
+			$code = DatabaseErrorDiagnostic::fromException($exception)['db_error_code'] ?? null;
+			if (in_array($code, self::READ_TIMEOUT_ERROR_CODES, true))
+			{
+				return $this->failure('The current registry read timed out.', self::ERROR_CODE_READ_TIMEOUT);
+			}
+
 			return $this->failure('The current registry state is unavailable.');
 		}
 
 		return (new Result())->setData(['rowsBySessionId' => $rowsBySessionId]);
 	}
 
-	public static function findMatchingBinding(DocumentSession $session): ?array
+	public static function findMatchingBinding(DocumentSession $session, ?string $openToken = null): ?array
 	{
 		if ((int)$session->getId() <= 0 || !SharedEditingSchema::isReady())
 		{
@@ -143,7 +153,7 @@ class SessionRegistry
 
 		$rows = Models\PlatformSessionTable::getList([
 			'select' => SharedEditingSchema::sessionFields(),
-			'filter' => ['=DOCUMENT_SESSION_ID' => (int)$session->getId()],
+			'filter' => ['=DOCUMENT_SESSION_ID' => (int)$session->getId()] + ($openToken !== null ? ['=OPEN_TOKEN' => $openToken] : []),
 			'order' => ['ID' => 'DESC'],
 		])->fetchAll();
 		foreach ($rows as $row)
@@ -155,6 +165,69 @@ class SessionRegistry
 		}
 
 		return null;
+	}
+
+	/** Null leaves a different entry or a carrier without an opening to the component's native access check. */
+	public static function canReadUnifiedView(DocumentSession $session, ?\Bitrix\Main\Engine\CurrentUser $user): ?bool
+	{
+		$vo = DocumentSessionManager::extractVoMetadata($session);
+		$token = OpenAttemptState::readLastToken($vo);
+		if (!$session->isView() || !isset($vo['viewKey']) || $session->getExternalLinkId() || !$token)
+		{
+			return null;
+		}
+		$row = PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())->where('OPEN_TOKEN', $token)->fetch();
+		if (!$row || !SharedSessionScope::matchesViewBinding($session, $row))
+		{
+			return false;
+		}
+		$context = SharedSessionScope::access($row)['context'];
+		if ($context['channel'] !== 'unified')
+		{
+			return null;
+		}
+		if (!$user || !$session->belongsToUser((int)$user->getId()) || !$session->isActive()
+			|| !in_array($row['STATUS'], [PlatformSessionTable::STATUS_PENDING, PlatformSessionTable::STATUS_ACTIVE], true)
+			|| !Open\EntryAdmission::canRetainView($session, $row))
+		{
+			return false;
+		}
+		$file = File::loadById((int)$context['sourceObjectId']);
+		$entry = $file ? Open\EntryAdmission::resolve('unified', [
+			'uniqueCode' => $file->getUniqueCode(), 'attachedId' => (int)$context['attachedId'],
+			'versionId' => (int)$context['versionId'],
+		], $user) : null;
+
+		return $entry !== null && $entry->viewFingerprint() === $vo['viewEntry'];
+	}
+
+	public static function allowsViewSource(
+		DocumentSession $session,
+		array $state,
+		?int $versionId,
+		?string $sourceVersion,
+	): bool
+	{
+		$vo = DocumentSessionManager::extractVoMetadata($session);
+		$token = OpenAttemptState::readLastToken($vo);
+		if (!(new DocumentStateRepository())->isViewNamespaceCurrent($state)
+			|| !$session->isActive() || !$token || !isset($vo['viewKey']) || (int)$session->getVersionId() !== (int)$versionId
+			|| ($vo['viewKey'] === 'edit') !== (SharedSessionScope::version($state) === 1)
+			|| $state['HOST_DOC_KEY'] !== HostDocumentKey::resolve($session)
+			|| (int)$state['OBJECT_ID'] !== (int)$session->getObjectId()
+			|| (int)$state['CONFLICTED'] !== 0 || (int)$state['EDIT_FENCE_STATE'] === 2
+			|| ($session->isVersion() ? $sourceVersion !== null : (!is_string($sourceVersion)
+				|| $sourceVersion !== ($vo[SharedOpenRequest::CONTEXT_KEY][$token]['body']['document']['source_version'] ?? null))))
+		{
+			return false;
+		}
+		$row = PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())
+			->where('OPEN_TOKEN', $token)->fetch();
+		return $row && SharedSessionScope::matchesViewBinding($session, $row)
+			&& in_array($row['STATUS'], [PlatformSessionTable::STATUS_PENDING, PlatformSessionTable::STATUS_ACTIVE], true)
+			&& (int)$row['ACCESS_REVOKE_STATE'] === 0
+			&& (!$row['ACCESS_EXPIRES_AT'] || $row['ACCESS_EXPIRES_AT']->getTimestamp() > time())
+			&& Open\EntryAdmission::canRetainView($session, $row);
 	}
 
 	public static function hasSharedBindingRecord(DocumentSession $session): bool
@@ -279,6 +352,25 @@ class SessionRegistry
 	}
 
 	/**
+	 * Tells whether a repeated revoke of a legacy session of the same key and user is being sent, see
+	 * VibeofficeSessionTerminationService::finishLegacySessions(): read under the lock of the document.
+	 */
+	private function isLegacyRevokeInFlight(DocumentSession $session, string $hostDocKey): bool
+	{
+		$rows = DocumentSessionTable::findDropRevokesInFlight((int)$session->getObjectId(), $session->getUserId());
+		foreach ($rows as $row)
+		{
+			if ((int)$row['ID'] !== (int)$session->getId()
+				&& HostDocumentKey::resolve(DocumentSession::buildFromArray($row)) === $hostDocKey)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * @param callable(DocumentSession): bool $isOpenable
 	 */
 	private function reserveOpen(
@@ -291,7 +383,8 @@ class SessionRegistry
 		?string $confirmedClosedToken = null,
 	): Result
 	{
-		if (!$session->getId() || HostDocumentKey::resolve($session) !== $hostDocKey)
+		if (isset(DocumentSessionManager::extractVoMetadata($session)['viewKey']) || !$session->getId()
+			|| HostDocumentKey::resolve($session) !== $hostDocKey)
 		{
 			return $this->failure('Invalid Vibeoffice open binding.');
 		}
@@ -329,6 +422,11 @@ class SessionRegistry
 				if (!$fresh || !$isOpenable($fresh) || HostDocumentKey::resolve($fresh) !== $hostDocKey)
 				{
 					return $this->failure('Vibeoffice session is no longer active.');
+				}
+				if (SharedSessionScope::version($state) === 0 && $this->isLegacyRevokeInFlight($fresh, $hostDocKey))
+				{
+					// the platform keeps one legacy grant per key and user: granted now, the revoke would end it
+					return $this->failure('A revoke of the grant of the user is in flight.', self::ERROR_CODE_BUSY);
 				}
 
 				$vo = DocumentSessionManager::extractVoMetadata($fresh);
@@ -721,20 +819,7 @@ class SessionRegistry
 		}
 		$attempts = OpenAttemptState::readMap($vo);
 		$state = $attempts[(string)$pending['OPEN_TOKEN']] ?? null;
-		$initialState = OpenAttemptState::create();
-		if (!is_array($state) || count($state) !== count($initialState))
-		{
-			return false;
-		}
-		foreach ($initialState as $field => $value)
-		{
-			if (!array_key_exists($field, $state) || $state[$field] !== $value)
-			{
-				return false;
-			}
-		}
-
-		return true;
+		return OpenAttemptState::isUnsent($state);
 	}
 
 	/**
@@ -1446,8 +1531,135 @@ class SessionRegistry
 	 * The outstanding counter is committed before the caller may touch the network.
 	 */
 	/** Restores the committed admission and fixes the first wire body before any send right. */
+	public function prepareViewOpen(DocumentSession $session, array $body, ?string $expectedId): Result
+	{
+		if (DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock())
+		{
+			return $this->failure('An opening requires its own transaction.', self::ERROR_CODE_BUSY);
+		}
+		$key = HostDocumentKey::resolve($session);
+		return $this->stateRepository->withLockedDocument($key, function (array $state) use (
+			$session, $body, $expectedId, $key,
+		): Result {
+			$fresh = $this->fetchLockedSession((int)$session->getId());
+			$entry = $this->viewEntry?->refresh();
+			if (!$fresh || !$entry || !$fresh->isView() || !$entry->matches($fresh)
+				|| $fresh->getExternalHash() !== $session->getExternalHash() || HostDocumentKey::resolve($fresh) !== $key
+				|| ($body['grant']['mode'] ?? null) !== 'view')
+			{
+				return $this->failure('The viewing source is unavailable.', 'vibeoffice_access_denied');
+			}
+			$vo = DocumentSessionManager::extractVoMetadata($fresh);
+			$shared = SharedSessionScope::version($state) === 1;
+			if (!in_array(SharedSessionScope::version($state), [0, 1], true) || !isset($vo['viewEntry'])
+				|| $shared !== (($vo['viewKey'] ?? null) === 'edit')
+				|| (int)$state['OBJECT_ID'] !== (int)$fresh->getObjectId()
+				|| ($shared && !HostDocumentKey::matchesSharedEditScope($state, $key)))
+			{
+				return $this->failure('Invalid viewing document.');
+			}
+			$token = OpenAttemptState::readLastToken($vo);
+			if ($expectedId !== null && $expectedId !== $token)
+			{
+				return $this->failure('The opening reservation changed.', 'open_identity_mismatch');
+			}
+			if ($token === null)
+			{
+				$fileId = (int)$state['EXPECTED_FILE_ID'];
+				$source = $fresh->isVersion()
+					? Filters\EgressUrlSignatureCheck::versionSourceVersion((int)$fresh->getVersionId(), $fileId)
+					: Filters\EgressUrlSignatureCheck::sourceVersion($fileId, (int)$state['EXPECTED_CONTENT_VERSION']);
+				if (($body['document']['source_version'] ?? null) !== $source)
+				{
+					return $this->failure('The viewing source changed.', OpenFailureCode::SOURCE_CHANGED);
+				}
+				if (OpenAttemptState::isFloorCorrupt($vo) || !empty($vo[DocumentSessionManager::CONTEXT_VO_OPEN_ATTEMPTS_KEY]))
+				{
+					return $this->unresolved('Invalid viewing reservation.');
+				}
+				$linkId = (int)$entry->link?->getId();
+				$type = $linkId ? ($entry->shortLink ? 'unified' : 'external') : ($entry->attachment ? 'attached' : 'internal');
+				$context = [
+					'grantMode' => 'view', 'sourceObjectId' => (int)$entry->file->getId(), 'entry' => $vo['viewEntry'],
+					'key' => $vo['viewKey'], 'channel' => $entry->channel, 'sourceType' => $type,
+					'objectId' => (int)$fresh->getObjectId(), 'versionId' => (int)$fresh->getVersionId(),
+					'externalId' => $linkId, 'attachedId' => (int)$entry->attachment?->getId(), 'userId' => $fresh->getUserId(),
+				];
+				if ($entry->isUnifiedObjectView())
+				{
+					$confirmation = Open\EntryAdmission::unifiedViewConfirmation(
+						$entry->file, $entry->attachment, $entry->version, $fresh->getUserId(),
+					);
+					if ($confirmation === null)
+					{
+						return $this->failure('The viewing source is unavailable.', 'vibeoffice_access_denied');
+					}
+					$context['confirmationFingerprints'] = $confirmation;
+				}
+				if ($linkId)
+				{
+					$revision = AccessRevocation::sourceRevisions([$linkId], true)[$linkId] ?? null;
+					if ($revision === null)
+					{
+						return $this->failure('Unknown viewing source revision.', self::ERROR_CODE_BUSY);
+					}
+					if ($revision > 0)
+					{
+						$context['confirmationFingerprints']['sourceRevision'] = AccessRevocation::sourceRevisionFingerprint($revision);
+					}
+				}
+				$json = \Bitrix\Main\Web\Json::encode($context);
+				$identity = [
+					'PLATFORM_USER_ID' => SharedSessionScope::viewSubject($fresh),
+					'ACTOR_USER_ID' => null, 'ACCESS_SOURCE_TYPE' => $type,
+					'ACCESS_SOURCE_ID' => $linkId ?: $context['attachedId'],
+					'ACCESS_CONTEXT_HASH' => hash('sha256', $json), 'ACCESS_CONTEXT' => $json,
+					'ACCESS_EXPIRES_AT' => $entry->link?->getDeathTime(),
+				];
+				$reserved = $this->reserveNewOpen($fresh, $key, $vo, null, null, null,
+					sessionRowLocked: true, identity: $identity);
+				if (!$reserved->isSuccess())
+				{
+					return $reserved;
+				}
+				$token = $reserved->getData()['openToken'];
+				$fresh = $this->fetchLockedSession((int)$fresh->getId());
+				$vo = DocumentSessionManager::extractVoMetadata($fresh);
+			}
+			$row = $this->fetchLocked(PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())
+				->where('OPEN_TOKEN', $token));
+			if (!$row || !$this->canUseViewBinding($fresh, $row, $entry))
+			{
+				return $this->failure('The viewing source is unavailable.', 'vibeoffice_access_denied');
+			}
+			return $this->snapshotOpenBody($fresh, $row, $vo, $body);
+		}, lockObject: true);
+	}
+
+	public function allowsViewConfig(DocumentSession $session, string $token, Open\EntryAdmission $entry): bool
+	{
+		$fresh = DocumentSession::loadById((int)$session->getId());
+		$row = PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())->where('OPEN_TOKEN', $token)->fetch();
+		return $row && $fresh && $this->canUseViewBinding($fresh, $row, $entry);
+	}
+
+	private function canUseViewBinding(DocumentSession $session, array $row, ?Open\EntryAdmission $entry): bool
+	{
+		return $entry !== null && SharedSessionScope::matchesViewBinding($session, $row)
+			&& (int)$row['ACCESS_REVOKE_STATE'] === 0
+			&& in_array($row['STATUS'], [PlatformSessionTable::STATUS_PENDING, PlatformSessionTable::STATUS_ACTIVE], true)
+			&& $row['ACCESS_EXPIRES_AT']?->getTimestamp() === $entry->link?->getDeathTime()?->getTimestamp()
+			&& (!$row['ACCESS_EXPIRES_AT'] || $row['ACCESS_EXPIRES_AT']->getTimestamp() > time())
+			&& $entry->matches($session)
+			&& Open\EntryAdmission::canRetainView($session, $row);
+	}
+
 	public function prepareSharedOpen(DocumentSession $session, array $body): Result
 	{
+		if (!$session->isEdit() || ($body['grant']['mode'] ?? null) !== 'edit')
+		{
+			return $this->failure('Invalid editing grant.', 'vibeoffice_access_denied');
+		}
 		if (DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock())
 		{
 			return $this->failure('An opening requires its own transaction.', self::ERROR_CODE_BUSY);
@@ -1468,71 +1680,86 @@ class SessionRegistry
 			{
 				return $this->failure('Invalid shared opening attempt.');
 			}
-			$checked = $this->checkSharedAccessLocked($row, $state, $lockedFile);
+			$checked = $this->checkSharedAccessLocked($row, $state, $lockedFile, opening: true);
 			if (!$checked->isSuccess() || !($checked->getData()['allowed'] ?? false))
 			{
 				return $checked;
 			}
-			$origins = $vo[DocumentSessionManager::CONTEXT_VO_CLIENT_ORIGINS_KEY] ?? [];
-			if (!is_array($origins) || !array_key_exists($token, $origins))
-			{
-				return $this->unresolved('Missing opening origin.');
-			}
-			$body['user']['id'] = $row['PLATFORM_USER_ID'];
-			$body['host_open_id'] = $token;
-			unset($body['grant']['expires_at'], $body['client']);
-			if ($row['ACCESS_EXPIRES_AT'] instanceof DateTime)
-			{
-				$body['grant']['expires_at'] = gmdate('Y-m-d\TH:i:s\Z', $row['ACCESS_EXPIRES_AT']->getTimestamp());
-			}
-			if (is_string($origins[$token]))
-			{
-				$body['client']['origin'] = $origins[$token];
-			}
-			$bodies = $vo[SharedOpenRequest::CONTEXT_KEY] ?? [];
-			if (!is_array($bodies) || count($bodies) > SharedOpenRequest::MAX_ATTEMPTS)
-			{
-				return $this->unresolved('Invalid opening request snapshots.');
-			}
-			if (array_key_exists($token, $bodies))
-			{
-				$saved = $bodies[$token];
-				if (!is_array($saved) || ($saved['version'] ?? null) !== 1 || !is_array($saved['body'] ?? null)
-					|| !SharedOpenRequest::isValid($saved['body'])
-					|| $saved['body']['host_open_id'] !== $token
-					|| $saved['body']['user']['id'] !== $body['user']['id']
-					|| ($saved['body']['grant'] ?? null) !== $body['grant']
-					|| ($saved['body']['document']['permissions'] ?? null) !== $body['document']['permissions'])
-				{
-					return $this->unresolved('The opening request cannot be replayed.');
-				}
-				$body = $saved['body'];
-			}
-			else
-			{
-				$attempt = $this->readAttemptState($vo, $token);
-				if (!is_array($attempt) || $attempt['fingerprint'] !== null
-					|| count($bodies) >= SharedOpenRequest::MAX_ATTEMPTS || !SharedOpenRequest::isValid($body))
-				{
-					return $this->unresolved('The opening request cannot be recorded.');
-				}
-				$bodies[$token] = ['version' => 1, 'body' => $body];
-				if (!(new DocumentSessionManager())->mergeVoMetadataLocked($fresh,
-					static function (array $current) use ($bodies): array {
-						$current[SharedOpenRequest::CONTEXT_KEY] = $bodies;
-
-						return $current;
-					}))
-				{
-					return $this->unresolved('Could not persist the opening request.');
-				}
-			}
-
-			return (new Result())->setData(['allowed' => true, 'openToken' => $token,
-				'clientOrigin' => $origins[$token], 'body' => $body]);
+			return $this->snapshotOpenBody($fresh, $row, $vo, $body);
 		});
 
 		return $this->publicSharedResult($result);
+	}
+
+	private function snapshotOpenBody(DocumentSession $fresh, array $row, array $vo, array $body): Result
+	{
+		$token = $row['OPEN_TOKEN'];
+		$origins = $vo[DocumentSessionManager::CONTEXT_VO_CLIENT_ORIGINS_KEY] ?? [];
+		if (!is_array($origins) || !array_key_exists($token, $origins))
+		{
+			return $this->unresolved('Missing opening origin.');
+		}
+		$body['user']['id'] = $row['PLATFORM_USER_ID'];
+		$body['host_open_id'] = $token;
+		unset($body['grant']['expires_at'], $body['client']);
+		if ($row['ACCESS_EXPIRES_AT'] instanceof DateTime)
+		{
+			$body['grant']['expires_at'] = gmdate('Y-m-d\TH:i:s\Z', $row['ACCESS_EXPIRES_AT']->getTimestamp());
+		}
+		if (is_string($origins[$token]))
+		{
+			$body['client']['origin'] = $origins[$token];
+		}
+		$bodies = $vo[SharedOpenRequest::CONTEXT_KEY] ?? [];
+		if (!is_array($bodies) || count($bodies) > SharedOpenRequest::MAX_ATTEMPTS)
+		{
+			return $this->unresolved('Invalid opening request snapshots.');
+		}
+		$needsSourceAuthorization = false;
+		if (array_key_exists($token, $bodies))
+		{
+			$saved = $bodies[$token];
+			$version = is_array($saved) ? ($saved['version'] ?? null) : null;
+			if (!in_array($version, $fresh->isView() ? [1, 2] : [1], true) || !is_array($saved['body'] ?? null)
+				|| !SharedOpenRequest::isValid($saved['body'])
+				|| $saved['body']['host_open_id'] !== $token
+				|| $saved['body']['user']['id'] !== $body['user']['id']
+				|| ($saved['body']['grant'] ?? null) !== $body['grant']
+				|| ($saved['body']['ended_editor_key'] ?? null) !== ($body['ended_editor_key'] ?? null)
+				|| ($saved['body']['document']['permissions'] ?? null) !== $body['document']['permissions'])
+			{
+				return $this->unresolved('The opening request cannot be replayed.');
+			}
+			$body = $saved['body'];
+			$needsSourceAuthorization = $version === 2;
+		}
+		else
+		{
+			$attempt = $this->readAttemptState($vo, $token);
+			if (!is_array($attempt) || $attempt['fingerprint'] !== null
+				|| count($bodies) >= SharedOpenRequest::MAX_ATTEMPTS || !SharedOpenRequest::isValid($body))
+			{
+				return $this->unresolved('The opening request cannot be recorded.');
+			}
+			$snapshot = $fresh->isView() ? SharedOpenRequest::maskSourceAuthorization($body) : $body;
+			if ($snapshot === null)
+			{
+				return $this->unresolved('Could not record the opening source identity.');
+			}
+			$bodies[$token] = ['version' => $fresh->isView() ? 2 : 1, 'body' => $snapshot];
+			if (!(new DocumentSessionManager())->mergeVoMetadataLocked($fresh,
+				static function (array $current) use ($bodies): array {
+					$current[SharedOpenRequest::CONTEXT_KEY] = $bodies;
+
+					return $current;
+				}))
+			{
+				return $this->unresolved('Could not persist the opening request.');
+			}
+		}
+
+		return (new Result())->setData(['allowed' => true, 'openToken' => $token,
+			'clientOrigin' => $origins[$token], 'body' => $body, 'needsSourceAuthorization' => $needsSourceAuthorization]);
 	}
 
 	public function validateSharedConfig(string $openToken, bool $retiringOriginal = false): Result
@@ -1559,11 +1786,17 @@ class SessionRegistry
 
 	/** A successful denied outcome commits its pending revoke; callers expose errors after commit. */
 	private function checkSharedAccessLocked(
-		array $row, array $state, ?File $file, bool $retiringOriginal = false,
+		array $row, array $state, ?File $file, bool $retiringOriginal = false, bool $opening = false,
 	): Result
 	{
 		$denied = (new Result())->setData(['allowed' => false]);
 		$session = $this->fetchLockedSession((int)$row['DOCUMENT_SESSION_ID']);
+		if ($session?->isView())
+		{
+			return (new Result())->setData([
+				'allowed' => $this->canUseViewBinding($session, $row, $this->viewEntry?->refresh()),
+			]);
+		}
 		$access = SharedSessionScope::access($row);
 		$checker = new SharedEditingAccess();
 		if (!$session || !$access || !SharedSessionScope::matchesBinding($session, $row)
@@ -1573,15 +1806,20 @@ class SessionRegistry
 		}
 		$verified = $file ? $checker->revalidate($file, $access) : null;
 		$fresh = $verified?->getData() ?? [];
-		if ((int)$row['ACCESS_REVOKE_STATE'] !== 0
-			|| !in_array($row['STATUS'], [PlatformSessionTable::STATUS_PENDING, PlatformSessionTable::STATUS_ACTIVE], true)
-			|| !$session->isActive())
+		if ((int)$row['ACCESS_REVOKE_STATE'] !== 0 || !$session->isActive())
+		{
+			return $denied;
+		}
+		$readmit = $opening && $this->viewEntry !== null && $row['STATUS'] === PlatformSessionTable::STATUS_REFUSED
+			&& $row['API_SESSION_ID'] === null && $row['EDITOR_KEY'] === null && $row['REV'] === null
+			&& $this->isPristineReservation($session, $row) && $this->viewEntry->matchesEditingEntry($session, $row);
+		if (!$readmit && !in_array($row['STATUS'], [PlatformSessionTable::STATUS_PENDING, PlatformSessionTable::STATUS_ACTIVE], true))
 		{
 			return $denied;
 		}
 		$expiry = $access['expiresAt']?->getTimestamp();
 		$freshExpiry = ($fresh['expiresAt'] ?? null)?->getTimestamp();
-		// Only a signed retirement retry may return the old carrier to the controller for readmission.
+		// A signed original-retirement retry can validate its old internal carrier.
 		$retired = $retiringOriginal && (int)$state['EDIT_FENCE_STATE'] === 2
 			&& $access['sourceType'] === 'internal' && !$session->isVersion() && !$session->getContext()?->getAttachedObjectId()
 			&& $file && !$file->isLink() && (int)$file->getId() === (int)$state['OBJECT_ID']
@@ -1589,13 +1827,25 @@ class SessionRegistry
 		if (!$file || $file->isDeleted() || !$verified?->isSuccess()
 			|| ($fresh['contextHash'] ?? null) !== $access['contextHash']
 			|| ($freshExpiry !== null && ($expiry === null || $freshExpiry < $expiry))
-			|| (!$retired && ((int)$state['CONFLICTED'] !== 0 || !$this->stateRepository->isCurrentGeneration($session, $file))))
+			|| (!$retired
+				&& !($readmit && $this->stateRepository->matchesRetiredEditingSource($state, $session, $file))
+				&& ((int)$state['CONFLICTED'] !== 0 || !$this->stateRepository->isCurrentGeneration($session, $file))))
 		{
+			if ($readmit)
+			{
+				return $denied;
+			}
 			$updated = PlatformSessionTable::update($row['ID'], [
 				'ACCESS_REVOKE_STATE' => 1, 'REVOKE_RETRY_AT' => new DateTime(), 'UPDATE_TIME' => new DateTime(),
 			] + $this->requestedTimeFields($row));
 
 			return $updated->isSuccess() ? $denied : (new Result())->addErrors($updated->getErrors());
+		}
+
+		if ($readmit)
+		{
+			// The token stays fenced. Its signed stage may request a fresh admission on the next poll.
+			return $this->failure('A fresh editing admission is required.', self::ERROR_CODE_BUSY, ['readmitOpenId' => $row['OPEN_TOKEN']]);
 		}
 
 		return (new Result())->setData(['allowed' => true]);
@@ -1605,26 +1855,31 @@ class SessionRegistry
 	 * Admits one send of the token. $sourcelessFingerprint is the digest of the same request without
 	 * document.source_version, as sends were built before the field appeared: a send whose token is
 	 * bound to that digest is admitted under it, and the result carries sourceVersionDropped so the
-	 * caller sends the request without the field.
+	 * caller sends the request without the field. $legacyFingerprint and $legacySourcelessFingerprint
+	 * are the same two digests with the capabilities announced before main-state-open-v1: a token bound
+	 * to one of them keeps that binding, only the header of the send is the current one.
 	 */
 	public function admitOpenSend(
 		string $openToken,
 		string $fingerprint,
 		?array $replayBody = null,
 		?string $sourcelessFingerprint = null,
+		?string $legacyFingerprint = null,
+		?string $legacySourcelessFingerprint = null,
 	): Result
 	{
-		if (
-			preg_match('/^[a-f0-9]{64}$/D', $fingerprint) !== 1
-			|| ($sourcelessFingerprint !== null && preg_match('/^[a-f0-9]{64}$/D', $sourcelessFingerprint) !== 1)
-		)
+		foreach ([$fingerprint, $sourcelessFingerprint, $legacyFingerprint, $legacySourcelessFingerprint] as $digest)
 		{
-			return $this->unresolved('Invalid Vibeoffice open fingerprint.');
+			if ($digest !== null && preg_match('/^[a-f0-9]{64}$/D', $digest) !== 1)
+			{
+				return $this->unresolved('Invalid Vibeoffice open fingerprint.');
+			}
 		}
 
 		$outerTransaction = DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock();
 		$result = $this->withOpenToken($openToken, function (array $row, array $document, ?File $lockedFile) use (
-			$openToken, $fingerprint, $replayBody, $outerTransaction, $sourcelessFingerprint,
+			$openToken, $fingerprint, $replayBody, $outerTransaction, $sourcelessFingerprint, $legacyFingerprint,
+			$legacySourcelessFingerprint,
 		): Result {
 			if ($document && (int)$document['SESSION_TYPE'] === DocumentSession::TYPE_EDIT
 				&& (int)$document['VERSION_ID'] === 0
@@ -1644,7 +1899,7 @@ class SessionRegistry
 				{
 					return $this->failure('Send admission requires its own transaction.', self::ERROR_CODE_BUSY);
 				}
-				$checked = $this->checkSharedAccessLocked($row, $document, $lockedFile);
+				$checked = $this->checkSharedAccessLocked($row, $document, $lockedFile, opening: true);
 				if (!$checked->isSuccess() || !$checked->getData()['allowed'])
 				{
 					return $checked;
@@ -1662,6 +1917,11 @@ class SessionRegistry
 				);
 			}
 			$sessionVo = DocumentSessionManager::extractVoMetadata($session);
+			if (!$shared && isset($sessionVo['viewKey'])
+				&& !$this->canUseViewBinding($session, $row, $this->viewEntry?->refresh()))
+			{
+				return $this->failure('The viewing source is unavailable.', 'vibeoffice_access_denied');
+			}
 			$seal = $this->sealedOpenRefusal($sessionVo, $openToken);
 			if ($seal !== null)
 			{
@@ -1735,7 +1995,8 @@ class SessionRegistry
 			);
 			if ($state === null)
 			{
-				$invalidated = $this->stateRepository->invalidateTerminalProof((string)$row['HOST_DOC_KEY']);
+				$invalidated = $shared && $session->isView() ? new Result()
+				: $this->stateRepository->invalidateTerminalProof((string)$row['HOST_DOC_KEY']);
 
 				return $invalidated->isSuccess() ? (new Result())->setData(['right' => $right]) : $invalidated;
 			}
@@ -1747,7 +2008,7 @@ class SessionRegistry
 				$session,
 				function (array $vo) use (
 					$openToken, $fingerprint, $bound, $status, $shared, $replayBody, $sourcelessFingerprint,
-					&$refusal, &$sourceVersionDropped,
+					$legacyFingerprint, $legacySourcelessFingerprint, &$refusal, &$sourceVersionDropped,
 				): ?array {
 					$state = $this->readAttemptState($vo, $openToken);
 					if (!is_array($state))
@@ -1777,12 +2038,23 @@ class SessionRegistry
 					// same token and origin snapshot; while a send is outstanding the first fingerprint binds.
 					$sourceVersionDropped = false;
 					$binds = $state['fingerprint'] !== null && ($shared || $bound || $state['outstanding'] > 0);
-					if ($binds && !hash_equals($state['fingerprint'], $fingerprint)
-						&& $sourcelessFingerprint !== null && hash_equals($state['fingerprint'], $sourcelessFingerprint))
+					if ($binds && !hash_equals($state['fingerprint'], $fingerprint))
 					{
-						// The first send went out before document.source_version: repeat it as it was.
-						$fingerprint = $sourcelessFingerprint;
-						$sourceVersionDropped = true;
+						// The first send went out before document.source_version (repeat it without the field)
+						// or before main-state-open-v1 was announced (keep the binding of that send).
+						foreach ([
+							[$sourcelessFingerprint, true],
+							[$legacyFingerprint, false],
+							[$legacySourcelessFingerprint, true],
+						] as [$earlier, $sourceless])
+						{
+							if ($earlier !== null && hash_equals($state['fingerprint'], $earlier))
+							{
+								$fingerprint = $earlier;
+								$sourceVersionDropped = $sourceless;
+								break;
+							}
+						}
 					}
 					if ($binds && !hash_equals($state['fingerprint'], $fingerprint))
 					{
@@ -1820,7 +2092,8 @@ class SessionRegistry
 				);
 			}
 
-			$invalidated = $this->stateRepository->invalidateTerminalProof((string)$row['HOST_DOC_KEY']);
+			$invalidated = $shared && $session->isView() ? new Result()
+				: $this->stateRepository->invalidateTerminalProof((string)$row['HOST_DOC_KEY']);
 
 			return $invalidated->isSuccess()
 				? (new Result())->setData(['right' => $right, 'sourceVersionDropped' => $sourceVersionDropped])
@@ -2122,7 +2395,7 @@ class SessionRegistry
 			if ($shared)
 			{
 				$access = SharedSessionScope::access($pending);
-				if (($session && !SharedSessionScope::matchesBinding($session, $pending))
+				if (($session && !SharedSessionScope::matchesGrantBinding($session, $pending))
 					|| !$access || ($access['context']['objectId'] ?? null) !== (int)$document['OBJECT_ID'])
 				{
 					return $this->failure('Invalid shared completion binding.');
@@ -2311,10 +2584,7 @@ class SessionRegistry
 					{
 						return $this->unresolved('Vibeoffice open attempt still has an unknown outcome.');
 					}
-					$update = PlatformSessionTable::update($row['ID'], [
-						'STATUS' => PlatformSessionTable::STATUS_REFUSED,
-						'UPDATE_TIME' => new DateTime(),
-					]);
+					$update = $this->markOpenRefused($row);
 					if (!$update->isSuccess())
 					{
 						return (new Result())->addErrors($update->getErrors());
@@ -2334,6 +2604,69 @@ class SessionRegistry
 		{
 			return $this->failure($exception->getMessage());
 		}
+	}
+
+	/** The final save is known and a copy is offered. Never cancel a reservation that admitted a send. */
+	public function refuseUnsentOpensForCopy(array $document, DocumentSession $requester, OpeningBudget $budget): Result
+	{
+		$budget->requireTime();
+		$key = $document['HOST_DOC_KEY'];
+		if (!DocumentStateRepository::hasOpenTransaction() || !DocumentStateRepository::isDocumentLocked($key)
+			|| !HostDocumentKey::matchesSharedEditScope($document, $key)
+			|| (int)$document['OBJECT_ID'] !== (int)$requester->getObjectId()
+			|| !$this->stateRepository->isInCurrentNamespace($document))
+		{
+			return $this->failure('The save recovery scope is unavailable.', self::ERROR_CODE_BUSY);
+		}
+		$requester = $this->fetchLockedSession((int)$requester->getId());
+		$token = $requester ? OpenAttemptState::readLastToken(DocumentSessionManager::extractVoMetadata($requester)) : null;
+		$refused = $token !== null ? $this->fetchLocked(PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())
+			->where('HOST_DOC_KEY', $key)->where('OPEN_TOKEN', $token)) : null;
+		if (!$refused || !SharedSessionScope::matchesBinding($requester, $refused)
+			|| $refused['STATUS'] !== PlatformSessionTable::STATUS_REFUSED || $refused['API_SESSION_ID'] !== null
+			|| (int)$refused['ACCESS_REVOKE_STATE'] !== 0)
+		{
+			return new Result();
+		}
+		$source = SharedSessionScope::access($refused)['context']['confirmationFingerprints'] ?? [];
+		foreach ($this->stateRepository->iteratePendingOpensForCopy($refused, $budget) as $row)
+		{
+			$carrier = $this->fetchLockedSession((int)$row['DOCUMENT_SESSION_ID']);
+			if (!$carrier || !$carrier->isActive() || !SharedSessionScope::matchesBinding($carrier, $row)
+				|| (SharedSessionScope::access($row)['context']['confirmationFingerprints'] ?? []) !== $source)
+			{
+				continue;
+			}
+			if (!$this->isPristineReservation($carrier, $row))
+			{
+				continue;
+			}
+			$budget->requireTime();
+			// The send gate takes the same document lock and requires a pending row.
+			$result = $this->markOpenRefused($row);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+		}
+		return new Result();
+	}
+
+	private function isPristineReservation(DocumentSession $session, array $row): bool
+	{
+		$vo = DocumentSessionManager::extractVoMetadata($session);
+		$floor = OpenAttemptState::readFloor($vo);
+
+		return $floor !== null && (int)$row['ID'] >= $floor && !OpenAttemptState::hasUnfinishedRecovery($vo)
+			&& OpenAttemptState::isUnsent($this->readAttemptState($vo, $row['OPEN_TOKEN']));
+	}
+
+	private function markOpenRefused(array $row): Result
+	{
+		return PlatformSessionTable::update($row['ID'], [
+			'STATUS' => PlatformSessionTable::STATUS_REFUSED,
+			'UPDATE_TIME' => new DateTime(),
+		]);
 	}
 
 	/**
@@ -2375,9 +2708,13 @@ class SessionRegistry
 	 * Drops the pending attempt. Only for a caller that holds a definitive answer of the platform
 	 * on this very token and a known state without outstanding sends; any other outcome is retained.
 	 */
-	public function cancelDefinitiveOpen(string $openToken, bool $discardAttempt = false): Result
+	public function cancelDefinitiveOpen(
+		string $openToken, bool $discardAttempt = false, ?Open\OpenReason $replacementRefusal = null,
+	): Result
 	{
-		return $this->withOpenToken($openToken, function (array $row) use ($openToken, $discardAttempt): Result {
+		return $this->withOpenToken($openToken, function (array $row) use (
+			$openToken, $discardAttempt, $replacementRefusal,
+		): Result {
 			if ($row['STATUS'] !== PlatformSessionTable::STATUS_PENDING
 				|| (int)($row['ACCESS_REVOKE_STATE'] ?? 0) !== 0)
 			{
@@ -2425,6 +2762,16 @@ class SessionRegistry
 				$state['finalized'] = true;
 				$vo['openAttempts'][$openToken] = $state;
 				$this->discardUnsupportedOpenAttempt($vo, $openToken);
+			}
+			$recordRefusal = $replacementRefusal !== null && OpenAttemptState::readLastToken($vo) === $openToken;
+			if ($recordRefusal)
+			{
+				$vo[DocumentSessionManager::CONTEXT_VO_REPLACEMENT_REFUSAL_KEY] = [
+					$openToken => $replacementRefusal->value,
+				];
+			}
+			if ($discardAttempt || $recordRefusal)
+			{
 				if (!(new DocumentSessionManager())->persistOpenAttemptTransition($session,
 					static fn(array $metadata): array => $vo))
 				{
@@ -2595,7 +2942,7 @@ class SessionRegistry
 				return (new Result())->addErrors($updated->getErrors());
 			}
 		}
-		if ($session && SharedSessionScope::matchesBinding($session, $row) && $session->isActive())
+		if ($session && SharedSessionScope::matchesGrantBinding($session, $row) && $session->isActive())
 		{
 			$updated = DocumentSessionTable::update($session->getId(), ['STATUS' => DocumentSession::STATUS_NON_ACTIVE]);
 			if (!$updated->isSuccess())
@@ -2640,7 +2987,8 @@ class SessionRegistry
 			return $this->failure('Invalid revoke subject.');
 		}
 		$document = $this->stateRepository->getByKey($hostDocKey);
-		if (!$document || SharedSessionScope::version($document) !== 1)
+		$isolated = $document && SharedSessionScope::version($document) === 0 && (int)$document['SESSION_TYPE'] === DocumentSession::TYPE_VIEW;
+		if (!$document || (!$isolated && SharedSessionScope::version($document) !== 1))
 		{
 			return $this->failure('Unknown revoke scope.');
 		}
@@ -2649,18 +2997,20 @@ class SessionRegistry
 		$confirmedCount = 0;
 		foreach ($rows as $row)
 		{
-			if ((int)$row['ACCESS_REVOKE_STATE'] !== 1 || !is_string($row['OPEN_TOKEN']))
+			$viewGrant = (SharedSessionScope::access($row)['context']['grantMode'] ?? null) === 'view';
+			if ((int)$row['ACCESS_REVOKE_STATE'] !== 1 || !is_string($row['OPEN_TOKEN'])
+				|| ($isolated && !$viewGrant))
 			{
 				continue;
 			}
 			$session = $this->fetchLockedSession((int)$row['DOCUMENT_SESSION_ID']);
-			if (!$session && $row['STATUS'] === PlatformSessionTable::STATUS_PENDING)
+			if (!$session && ($viewGrant || $row['STATUS'] === PlatformSessionTable::STATUS_PENDING))
 			{
 				continue;
 			}
 			if ($session)
 			{
-				if (!SharedSessionScope::matchesBinding($session, $row))
+				if (!SharedSessionScope::matchesGrantBinding($session, $row))
 				{
 					continue;
 				}
@@ -3025,18 +3375,27 @@ class SessionRegistry
 		});
 	}
 
-	/** Attribution survives revocation and cleanup through exact placement or an unambiguous confirmed subject. */
+	/**
+	 * Attribution survives revocation and cleanup through exact placement or an unambiguous confirmed subject.
+	 * A save of an earlier room may also find its subject on a later placement: a close or a failover of a later
+	 * room moves the bindings it names forward, while the opaque subject still belongs to one open only.
+	 * A lost delivery supplies only the subject. Without a placement, all its bindings must agree on the actor.
+	 */
 	public function resolveActorForPlacement(
 		string $hostDocKey,
 		string $subject,
-		string $editorKey,
-		int $rev,
+		?string $editorKey,
+		?int $rev,
 		?string $apiSessionId = null,
+		bool $includeLaterPlacements = false,
+		bool $requireCopyEligibility = false,
+		?File $copyOriginal = null,
 	): ?int
 	{
+		$subjectOnly = $editorKey === null && $rev === null && $apiSessionId === null;
 		if ($hostDocKey === '' || strlen($hostDocKey) > 128
 			|| preg_match('/^vp1_[a-f0-9]{32}$/D', $subject) !== 1
-			|| !$this->isEditorKey($editorKey) || !$this->isRevision($rev)
+			|| (!$subjectOnly && (!$this->isEditorKey($editorKey) || !$this->isRevision($rev)))
 			|| ($apiSessionId !== null && $this->normalizeUuid($apiSessionId) === null)
 			|| !SharedEditingSchema::hasColumns())
 		{
@@ -3064,21 +3423,42 @@ class SessionRegistry
 				->where('ACTOR_USER_ID', '>', 0)->where('DOCUMENT_SESSION_ID', '>', 0)
 				->whereNotNull('API_SESSION_ID')->whereNotNull('OPEN_TOKEN')
 			;
+			if ($requireCopyEligibility)
+			{
+				$query->addSelect('ACCESS_REVOKE_STATE');
+				if ($copyOriginal !== null)
+				{
+					$query->addSelect('ACCESS_CONTEXT')
+						->addSelect('ACCESS_CONTEXT_HASH')
+						->addSelect('ACCESS_SOURCE_TYPE')
+						->addSelect('ACCESS_SOURCE_ID')
+						->addSelect('ACCESS_EXPIRES_AT')
+					;
+				}
+			}
 			if ($uuid !== null)
 			{
 				$query->where('API_SESSION_ID', $uuid);
 			}
 
-			foreach ($uuid === null ? [true, false] : [true] as $exact)
+			$passes = match (true)
 			{
+				$subjectOnly => ['all'],
+				$uuid !== null => ['exact'],
+				$includeLaterPlacements => ['exact', 'earlier', 'later'],
+				default => ['exact', 'earlier'],
+			};
+			foreach ($passes as $pass)
+			{
+				$exact = $pass === 'exact';
 				$placementQuery = clone $query;
 				if ($exact)
 				{
 					$placementQuery->where('EDITOR_KEY', $editorKey)->where('REV', $rev);
 				}
-				else
+				elseif ($pass !== 'all')
 				{
-					$placementQuery->whereNotNull('REV')->where('REV', '<=', $rev);
+					$placementQuery->whereNotNull('REV')->where('REV', $pass === 'earlier' ? '<=' : '>', $rev);
 				}
 				$actorId = null;
 				$lastId = 0;
@@ -3091,8 +3471,10 @@ class SessionRegistry
 						$lastId = (int)$row['ID'];
 						// SQL collations may compare distinct subject, key and editor strings as equal.
 						if ($row['HOST_DOC_KEY'] !== $hostDocKey || $row['PLATFORM_USER_ID'] !== $subject
+							|| ($subjectOnly && (!$this->isEditorKey($row['EDITOR_KEY']) || !$this->isRevision((int)$row['REV'])))
 							|| ($exact && ($row['EDITOR_KEY'] !== $editorKey || (int)$row['REV'] !== $rev))
-							|| (!$exact && ($row['REV'] === null || (int)$row['REV'] > $rev))
+							|| ($pass === 'earlier' && ($row['REV'] === null || (int)$row['REV'] > $rev))
+							|| ($pass === 'later' && ($row['REV'] === null || (int)$row['REV'] <= $rev))
 							|| $this->normalizeUuid($row['API_SESSION_ID']) === null
 							|| $this->normalizeUuid($row['OPEN_TOKEN']) === null
 							|| ($uuid !== null && $row['API_SESSION_ID'] !== $uuid))
@@ -3100,7 +3482,8 @@ class SessionRegistry
 							continue;
 						}
 						$candidate = (int)$row['ACTOR_USER_ID'];
-						if ($actorId !== null && $actorId !== $candidate)
+						if (($actorId !== null && $actorId !== $candidate)
+							|| ($requireCopyEligibility && !$this->canCopyForBinding($row, $state, $copyOriginal)))
 						{
 							return null;
 						}
@@ -3120,6 +3503,49 @@ class SessionRegistry
 		{
 			$pool->useMasterOnly(false);
 		}
+	}
+
+	private function canCopyForBinding(array $binding, array $state, ?File $original): bool
+	{
+		$sessionId = (int)$binding['DOCUMENT_SESSION_ID'];
+		$session = DocumentStateRepository::hasOpenTransaction()
+			? $this->fetchLockedSession($sessionId) : DocumentSession::loadById($sessionId);
+		// Permanent deletion can remove the local session while keeping the binding as attribution proof.
+		if ($session === null && (int)$binding['ACCESS_REVOKE_STATE'] !== 0)
+		{
+			return false;
+		}
+		if (
+			$session !== null
+			&& ((int)$session->getObjectId() !== (int)$state['OBJECT_ID']
+				|| $session->getService() !== DocumentService::Vibeoffice
+				|| !$session->isEdit() || $session->isVersion()
+				|| HostDocumentKey::resolve($session) !== $state['HOST_DOC_KEY']
+				|| ($session->isDropPending() && !$session->isDropPendingKeepingSave()))
+		)
+		{
+			return false;
+		}
+		if ($original === null)
+		{
+			return true;
+		}
+		if ((int)$original->getRealObjectId() !== (int)$state['OBJECT_ID'])
+		{
+			return false;
+		}
+		$context = $original->getStorage()->getProxyType()->getSecurityContextByUser((int)$binding['ACTOR_USER_ID']);
+		if ($original->canRead($context))
+		{
+			return true;
+		}
+
+		// A later opening by this actor may have attached the same file to a different entity.
+		$attachedId = $session?->getContext()?->getAttachedObjectId();
+		$access = $attachedId === null ? null : SharedSessionScope::access($binding);
+
+		return $access !== null && ($access['context']['attachedObjectId'] ?? null) === $attachedId
+			&& ($access['context']['objectId'] ?? null) === (int)$state['OBJECT_ID'] && $session->canRead($context);
 	}
 
 	public function hasLiveSessions(int $documentSessionId): bool

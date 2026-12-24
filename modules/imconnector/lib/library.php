@@ -43,6 +43,7 @@ class Library
 		ID_OK_CONNECTOR = 'ok',
 		ID_AVITO_CONNECTOR = 'avito',
 		ID_MAX_CONNECTOR = 'max',
+		ID_MAXBUSINESS_CONNECTOR = 'maxbusiness',
 		ID_TELEGRAMBOT_CONNECTOR = 'telegrambot',
 		ID_YANDEXTRAVEL_CONNECTOR = 'yandextravel';
 
@@ -252,6 +253,10 @@ class Library
 			'allow' => ['ru', 'by', 'kz', 'kg', 'tj', 'uz'],
 			'deny' => [],
 		],
+		self::ID_MAXBUSINESS_CONNECTOR => [
+			'allow' => ['ru'],
+			'deny' => [],
+		],
 	];
 
 	public const ENABLE_SETSTATUSREADING = [
@@ -330,6 +335,7 @@ class Library
 		self::ID_FB_COMMENTS_CONNECTOR,
 		self::ID_FBINSTAGRAM_CONNECTOR,
 		self::ID_NOTIFICATIONS_CONNECTOR,
+		self::ID_MAXBUSINESS_CONNECTOR,
 	];
 
 	/** @var array */

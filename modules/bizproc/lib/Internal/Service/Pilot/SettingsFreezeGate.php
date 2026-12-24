@@ -24,9 +24,8 @@ use Bitrix\Main\Localization\Loc;
  * straight to a pilot possible at all - the composition of the settings is declared by the scheme itself,
  * so before it is published there is nowhere to fill the values in.
  *
- * The rollout flag is not read here, for the same reason {@see PilotCascadeHandler} does not read it:
- * switching the feature off deletes no pilot, and letting the settings be edited while a pilot still runs
- * over them would change the values under the audience of that pilot.
+ * The gate depends on the presence of a pilot alone: letting the settings be edited while a pilot still
+ * runs over them would change the values under the audience of that pilot.
  *
  * The gate stands on a path shared by the whole product, so it starts with the presence of a pilot on the
  * portal: while there is none, it costs no query.

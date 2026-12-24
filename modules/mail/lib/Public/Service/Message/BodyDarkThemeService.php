@@ -136,12 +136,8 @@ final class BodyDarkThemeService
 			$styleSheetRewriter->hasUnmovableImportantTextColor()
 		);
 
-		// A body that declares no color of its own is shown in the light default colors of the view inside an
-		// application that is dark, so the theme pair on its root is the whole recolor such a body needs.
-		if ($colorChangeCount === 0)
-		{
-			$colorChangeCount = $bodyColorRewriter->themeRootSurface($document);
-		}
+		// Recolored descendants do not paint the unstyled root around them.
+		$colorChangeCount += $bodyColorRewriter->themeRootSurface($document, $colorChangeCount > 0);
 
 		// A body that holds both a surface the recolor could not move and a text color the pipeline chose is shown
 		// as its author drew it, wherever in the document each of the two was declared.

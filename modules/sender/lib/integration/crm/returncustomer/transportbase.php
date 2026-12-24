@@ -12,6 +12,7 @@ use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Crm\DealTable;
 use Bitrix\Crm\EntityManageFacility;
 use Bitrix\Crm\Integrity\ActualEntitySelector;
+use Bitrix\Crm\LeadTable;
 use Bitrix\Crm\Order\Basket;
 use Bitrix\Crm\Order\BasketItem;
 use Bitrix\Crm\Order\Company;
@@ -122,6 +123,11 @@ class TransportBase implements Transport\iBase
 		$authorId = $config->get('LETTER_CREATED_BY_ID');
 		$crmEntityTypeId = Service::getTypeIdByRecipientType($message->getRecipientType());
 		$crmEntityId = $message->getRecipientCode();
+		if (!$this->isCrmEntityExists((int)$crmEntityTypeId, (int)$crmEntityId))
+		{
+			return false;
+		}
+
 		$text = $message->replaceFields($config->get('COMMENT'), '#', $crmEntityTypeId);
 
 		if (!$this->responsibleQueue || $this->responsibleQueue->getId() <> $message->getId())
@@ -146,14 +152,23 @@ class TransportBase implements Transport\iBase
 			}
 		}
 
+		$selector = (new ActualEntitySelector())
+			->setEntity($crmEntityTypeId, $crmEntityId)
+			->search()
+		;
+		if (!$this->hasSuccessfulHistory($selector, (int)$crmEntityTypeId, (int)$crmEntityId))
+		{
+			return false;
+		}
+
 		$entityFields['TITLE'] = $message->replaceFields($config->get('TITLE'), '#', $crmEntityTypeId);
 		$assignedId = $this->getAssignedWithCrmData((int)$crmEntityTypeId, (int)$crmEntityId);
 		$isAssignedById = ($config->get('LINK_WITH_RESPONSIBLE') === 'Y') && $assignedId;
-		$entityFields['ASSIGNED_BY_ID'] = $isAssignedById ? $assignedId : $this->responsibleQueue->next();
+		$entityFields['ASSIGNED_BY_ID'] = $isAssignedById
+			? $assignedId
+			: ($this->responsibleQueue->next() ?? $authorId)
+		;
 
-		$selector = (new ActualEntitySelector())
-			->setEntity($crmEntityTypeId, $crmEntityId)
-			->search();
 		$facility = new EntityManageFacility($selector);
 		$facility->enableAutoGenRc();
 
@@ -171,6 +186,7 @@ class TransportBase implements Transport\iBase
 				{
 					$entityFields['SOURCE_ID'] = 'RC_GENERATOR';
 				}
+				$entityFields = $this->prepareLeadFields($entityFields, $selector);
 				$facility->registerLead($entityFields, true, $crmRegisterOptions);
 				break;
 
@@ -253,6 +269,61 @@ class TransportBase implements Transport\iBase
 		{
 			$this->responsibleQueue->save();
 		}
+	}
+
+	protected function hasSuccessfulHistory(
+		ActualEntitySelector $selector,
+		int $crmEntityTypeId,
+		int $crmEntityId,
+	): bool
+	{
+		return (new ClientHistory())->hasSuccess(
+			(int)$selector->getCompanyId(),
+			(int)$selector->getContactId(),
+			$crmEntityTypeId === \CCrmOwnerType::Lead ? $crmEntityId : 0,
+		);
+	}
+
+	protected function prepareLeadFields(array $fields, ActualEntitySelector $selector): array
+	{
+		if (!$this->hasLeadCategoryCapability()
+			|| (array_key_exists('CATEGORY_ID', $fields) && $fields['CATEGORY_ID'] !== null))
+		{
+			return $fields;
+		}
+
+		$leadId = $selector->getLeadId() ?: $selector->getReturnCustomerLeadId();
+		if (!$leadId)
+		{
+			return $fields;
+		}
+
+		$sourceLead = LeadTable::getRow([
+			'select' => ['CATEGORY_ID'],
+			'filter' => ['=ID' => (int)$leadId],
+		]);
+		if ($sourceLead !== null)
+		{
+			$fields['CATEGORY_ID'] = (int)$sourceLead['CATEGORY_ID'];
+		}
+
+		return $fields;
+	}
+
+	protected function hasLeadCategoryCapability(): bool
+	{
+		if (!class_exists(\Bitrix\Crm\Feature::class)
+			|| !class_exists(\Bitrix\Crm\Feature\LeadCategories::class)
+			|| !method_exists(\Bitrix\Crm\Feature::class, 'enabled'))
+		{
+			return false;
+		}
+
+		$factory = Container::getInstance()->getFactory(\CCrmOwnerType::Lead);
+		return $factory !== null
+			&& method_exists($factory, 'isCategoriesSupported')
+			&& \Bitrix\Crm\Feature::enabled(\Bitrix\Crm\Feature\LeadCategories::class)
+			&& $factory->isCategoriesSupported();
 	}
 
 	protected function detectDealCategoryId($categoryId, EntityManageFacility $facility)
@@ -483,6 +554,22 @@ class TransportBase implements Transport\iBase
 				$newOrder->save();
 			}
 		}
+	}
+
+	private function isCrmEntityExists(int $typeId, int $entityId): bool
+	{
+		if ($entityId <= 0)
+		{
+			return false;
+		}
+
+		$factory = Container::getInstance()->getFactory($typeId);
+		if (!$factory)
+		{
+			return false;
+		}
+
+		return $factory->getItem($entityId, ['ID']) !== null;
 	}
 
 	private function getAssignedWithCrmData(int $typeId, int $entityId): ?int

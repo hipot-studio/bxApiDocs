@@ -59,7 +59,7 @@ class Lead extends ConnectorBaseFilter implements Connector\IncrementallyConnect
 	public function getQuery($selectList = [])
 	{
 		$filter = Helper::getFilterByFields(
-			self::getUiFilterFields(),
+			self::getUiFilterFields($this->isCheckAccessRights()),
 			$this->getFieldValues()
 		);
 		$runtime = Helper::getRuntimeByEntity(null);
@@ -291,7 +291,8 @@ class Lead extends ConnectorBaseFilter implements Connector\IncrementallyConnect
 				'enableCrm' => 'Y',
 				'enableCrmProducts' => 'Y',
 				'convertJson' => 'Y'
-			)
+			),
+			'filter_callback' => [Helper::class, 'productRowFilter'],
 		);
 
 		$list[] = array(

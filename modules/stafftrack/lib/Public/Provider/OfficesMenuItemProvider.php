@@ -36,7 +36,12 @@ class OfficesMenuItemProvider
 
 	protected function isFeatureAvailable(): bool
 	{
-		return (new OfficesAvailabilityProvider())->isAvailable();
+		return $this->getAvailabilityProvider()->isAvailable();
+	}
+
+	protected function getAvailabilityProvider(): OfficesAvailabilityProvider
+	{
+		return new OfficesAvailabilityProvider();
 	}
 
 	protected function getSiteDir(): string

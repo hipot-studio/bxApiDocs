@@ -25,6 +25,12 @@ class CVoxImplantIncoming
 	const COMMAND_BUSY = 'busy';
 	const COMMAND_INTERCEPT = 'interceptCall';
 
+	/**
+	 * Connection and response timeout, in seconds, of the synchronous commands sent on the operator's answer
+	 * (wait with ANSWER and user). Well below the operator answer hold of the scenario (20 s).
+	 */
+	const ANSWER_COMMAND_TIMEOUT = 5;
+
 	const TYPE_CONNECT_SIP = 'sip';
 	const TYPE_CONNECT_DIRECT = 'direct';
 	const TYPE_CONNECT_CRM = 'crm';
@@ -225,21 +231,18 @@ class CVoxImplantIncoming
 		return true;
 	}
 
-	public static function SendCommand($params, $waitResponse = false)
+	/**
+	 * Builds the body of the command sent to the call scenario.
+	 *
+	 * @param array $params Command parameters.
+	 * @param int $currentUserId Id of the current user, used when OPERATOR_ID is not set.
+	 * @return array
+	 */
+	public static function buildCommand(array $params, int $currentUserId): array
 	{
-		// TODO check $params
-		$result = new \Bitrix\Main\Result();
-		$call = VI\Model\CallTable::getByCallId($params['CALL_ID']);
-		if (!$call)
-		{
-			$result->addError(new \Bitrix\Main\Error('Call not found', 'NOT_FOUND'));
-			return $result;
-		}
-
-		global $USER;
-
+		$answer = [];
 		$answer['COMMAND'] = $params['COMMAND'];
-		$answer['OPERATOR_ID'] = $params['OPERATOR_ID'] ?? $USER->GetId();
+		$answer['OPERATOR_ID'] = $params['OPERATOR_ID'] ?? $currentUserId;
 		if ($params['COMMAND'] == CVoxImplantIncoming::COMMAND_INVITE)
 		{
 		}
@@ -279,9 +282,47 @@ class CVoxImplantIncoming
 		}
 		$answer['CALL_ID'] = $params['CALL_ID'];
 
-		$http = VI\HttpClientFactory::create(array(
-			'waitResponse' => $waitResponse
-		));
+		if ($answer['COMMAND'] === CVoxImplantIncoming::RULE_WAIT && ($params['ANSWER'] ?? null) === 'Y')
+		{
+			// Marks the wait command sent by the "answer" press, so the scenario can hold the operator.
+			$answer['ANSWER'] = 'Y';
+		}
+
+		return $answer;
+	}
+
+	/**
+	 * Sends the command to the call scenario.
+	 *
+	 * @param array $params Command parameters.
+	 * @param bool $waitResponse Wait for the scenario response.
+	 * @param int|null $timeout Connection and response timeout in seconds; null keeps the HTTP client defaults.
+	 * @return \Bitrix\Main\Result
+	 */
+	public static function SendCommand($params, $waitResponse = false, ?int $timeout = null)
+	{
+		// TODO check $params
+		$result = new \Bitrix\Main\Result();
+		$call = VI\Model\CallTable::getByCallId($params['CALL_ID']);
+		if (!$call)
+		{
+			$result->addError(new \Bitrix\Main\Error('Call not found', 'NOT_FOUND'));
+			return $result;
+		}
+
+		global $USER;
+
+		$answer = self::buildCommand($params, (int)$USER->GetId());
+
+		$httpOptions = [
+			'waitResponse' => $waitResponse,
+		];
+		if ($timeout !== null)
+		{
+			$httpOptions['socketTimeout'] = $timeout;
+			$httpOptions['streamTimeout'] = $timeout;
+		}
+		$http = VI\HttpClientFactory::create($httpOptions);
 		$queryResult = $http->query('POST', $call['ACCESS_URL'], Json::encode($answer));
 		if ($waitResponse)
 		{

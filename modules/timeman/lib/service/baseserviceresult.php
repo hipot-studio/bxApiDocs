@@ -33,8 +33,14 @@ class BaseServiceResult extends \Bitrix\Main\Result
 
 	public static function isSuccessResult(\Bitrix\Main\Result $result)
 	{
-		return $result->isSuccess()
-			   || (!$result->isSuccess() && reset($result->getErrorMessages()) === 'There is no data to update.');
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		$errorMessages = $result->getErrorMessages();
+
+		return reset($errorMessages) === 'There is no data to update.';
 	}
 
 	/**
@@ -42,6 +48,8 @@ class BaseServiceResult extends \Bitrix\Main\Result
 	 */
 	public function getFirstError()
 	{
-		return empty($this->getErrors()) ? null : reset($this->getErrors());
+		$errors = $this->getErrors();
+
+		return reset($errors) ?: null;
 	}
 }

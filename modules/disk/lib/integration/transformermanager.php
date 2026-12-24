@@ -4,6 +4,7 @@ namespace Bitrix\Disk\Integration;
 
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Public\Enum\ContentEncryptionState;
 use Bitrix\Disk\Internals\FileHelper;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\View;
@@ -148,6 +149,11 @@ class TransformerManager implements InterfaceCallback
 	 */
 	public static function transformToView(File $file)
 	{
+		if (File::getContentEncryptionResolver()->resolve($file) === ContentEncryptionState::Encrypted)
+		{
+			return false;
+		}
+
 		$transformation = static::buildViewTransformation($file);
 		if ($transformation === null)
 		{

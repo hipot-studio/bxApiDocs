@@ -75,6 +75,25 @@ class ObjectExtendedIndexTable extends BaseIndexTable
 		]);
 	}
 
+	public static function invalidateContentIfExists(int $objectId, string $searchIndex): void
+	{
+		try
+		{
+			static::updateBatch(
+				[
+					'SEARCH_INDEX' => static::limitValue(trim($searchIndex)),
+					'STATUS' => self::STATUS_SHORT,
+					'UPDATE_TIME' => new DateTime(),
+				],
+				['=OBJECT_ID' => $objectId],
+			);
+		}
+		catch (SqlQueryException $exception)
+		{
+			static::logSkippedWrite($objectId, $exception);
+		}
+	}
+
 	/**
 	 * Writes the fields only while the row still holds the search index and the status that were read, so a value
 	 * written by another process in between is not overwritten. A failed write is reported as in mergeOrSkip().

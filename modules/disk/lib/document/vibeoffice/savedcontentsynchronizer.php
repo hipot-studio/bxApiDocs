@@ -178,6 +178,12 @@ final class SavedContentSynchronizer
 			}
 		}
 		$registryResult = (new SessionRegistry())->getOpenRowsBySessionIds(array_keys($candidateKeys));
+		if ($registryResult->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_READ_TIMEOUT) !== null)
+		{
+			$result->addError($this->createTimeoutError());
+
+			return [];
+		}
 		$rowsBySessionId = $registryResult->isSuccess()
 			? $registryResult->getData()['rowsBySessionId'] : [];
 
@@ -244,7 +250,11 @@ final class SavedContentSynchronizer
 	{
 		$now = hrtime(true) / 1e9;
 		$bounded = $budget !== null || $operation !== null;
-		$remainingMs = null;
+		$deadline = $now + $this->queuedBudgetSec;
+		if ($budget !== null)
+		{
+			$deadline = min($deadline, $budget->deadlineForOpen());
+		}
 		if ($operation !== null)
 		{
 			$remainingMs = $operation->remainingMs();
@@ -252,17 +262,13 @@ final class SavedContentSynchronizer
 			{
 				return $result->addError($this->createTimeoutError());
 			}
-			$budget = $budget?->limitedTo($remainingMs);
+			$deadline = min($deadline, $now + $remainingMs / 1000);
 		}
-		$deadline = $budget !== null
-			? $budget->deadlineForOpen()
-			: ($remainingMs !== null
-				? min($now + $this->queuedBudgetSec, $now + $remainingMs / 1000)
-				: $now + $this->queuedBudgetSec);
 		foreach ($sessionsByKey as $docKey => $session)
 		{
 			if (($budget !== null && $budget->remainingMs() <= 0)
-				|| ($operation !== null && ($operation->isExhausted() || hrtime(true) / 1e9 >= $deadline)))
+				|| ($bounded && hrtime(true) / 1e9 >= $deadline)
+				|| $operation?->isExhausted() === true)
 			{
 				return $result->addError($this->createTimeoutError());
 			}

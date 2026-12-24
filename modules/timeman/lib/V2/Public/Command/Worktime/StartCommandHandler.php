@@ -27,6 +27,9 @@ class StartCommandHandler
 			device: $command->device,
 		);
 
-		return $this->service->startWorktime($this->service->createLegacyRecordForm($recordForm));
+		$legacyRecordForm = $this->service->createLegacyRecordForm($recordForm);
+		$legacyRecordForm->startContext = $command->startContext;
+
+		return $this->service->startWorktime($legacyRecordForm);
 	}
 }

@@ -159,6 +159,18 @@ final class Starter
 		return $this;
 	}
 
+	/**
+	 * Values of the system start parameters set by the server itself. Keys outside
+	 * CBPDocument::PARAM_* are ignored, the start parameters of the scenario take precedence.
+	 */
+	public function setSystemParameters(array $values): self
+	{
+		$this->processStarterStacker?->setSystemParameters($values);
+		$this->automationStarter?->setSystemParameters($values);
+
+		return $this;
+	}
+
 	public function setValidateParameters(bool $validateParameters = true): self
 	{
 		$this->processStarterStacker?->setValidateParameters($validateParameters);

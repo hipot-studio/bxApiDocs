@@ -8,7 +8,7 @@ use Bitrix\Main\Service\MicroService\BaseSender;
 use Bitrix\Vibecodeconnector\Internal\Exception\PublicKeyFetchFailedException;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\EndpointResolver;
 
-final class PublicKeyMicroserviceFetcher extends BaseSender implements PublicKeyFetcher
+class PublicKeyMicroserviceFetcher extends BaseSender implements PublicKeyFetcher
 {
 	private const ACTION = 'getPublicKey';
 	private const PEM_HEAD_MARKER = '-----BEGIN PUBLIC KEY-----';

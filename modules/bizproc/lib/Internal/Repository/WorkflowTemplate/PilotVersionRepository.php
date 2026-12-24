@@ -145,6 +145,39 @@ class PilotVersionRepository
 	}
 
 	/**
+	 * Read only snapshots whose publication still owns the matched audience. One indexed query per
+	 * bounded list batch; a stop or republish between the two reads simply removes that choice.
+	 * @param array<int, int> $expectedPilotIds pilot ID by template ID
+	 * @return array<int, array{revision:string, executableFields:array}>
+	 */
+	public function getRuntimeVersions(array $expectedPilotIds): array
+	{
+		if (!$expectedPilotIds)
+		{
+			return [];
+		}
+		$rows = WorkflowTemplatePilotTable::query()
+			->setSelect(['ID', 'TEMPLATE_ID', 'TEMPLATE_DATA', 'REVISION'])
+			->whereIn('ID', array_values($expectedPilotIds))
+			->fetchAll()
+		;
+		$result = [];
+		foreach ($rows as $row)
+		{
+			$templateId = (int)$row['TEMPLATE_ID'];
+			if (($expectedPilotIds[$templateId] ?? null) === (int)$row['ID'] && is_array($row['TEMPLATE_DATA']))
+			{
+				$result[$templateId] = [
+					'revision' => (string)$row['REVISION'],
+					'executableFields' => $row['TEMPLATE_DATA'],
+				];
+			}
+		}
+
+		return $result;
+	}
+
+	/**
 	 * Which of the given templates a pilot acts on - the question a list asks about a whole page at once,
 	 * because asking it row by row would cost a query per row.
 	 *
@@ -168,6 +201,75 @@ class PilotVersionRepository
 		;
 
 		return array_map('intval', array_column($rows, 'TEMPLATE_ID'));
+	}
+
+	/**
+	 * Coarse discovery bound only: a generic WORKFLOW scheme can carry triggers on another document.
+	 * The effective trigger configuration, not this tuple, decides the final match.
+	 *
+	 * @return int[]
+	 */
+	public function findCandidateTemplateIds(array $documentType): array
+	{
+		if (count($documentType) !== 3)
+		{
+			return [];
+		}
+
+		$documents = \Bitrix\Main\ORM\Query\Query::filter()->logic('or');
+		foreach ([$documentType, \Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType()] as $type)
+		{
+			$documents->where(\Bitrix\Main\ORM\Query\Query::filter()
+				->where('MODULE_ID', $type[0])
+				->where('ENTITY', $type[1])
+				->where('DOCUMENT_TYPE', $type[2])
+			);
+		}
+
+		$rows = WorkflowTemplatePilotTable::query()
+			->setSelect(['TEMPLATE_ID'])
+			->where($documents)
+			->fetchAll()
+		;
+
+		return array_map('intval', array_column($rows, 'TEMPLATE_ID'));
+	}
+
+	/**
+	 * Ordinary common templates need no projection. Keep only live pilots and publication-marked
+	 * templates; the latter still suppress converter placeholders after a stop.
+	 * @return int[]
+	 */
+	public function findOverrideCandidateTemplateIds(array $documentType, string $sectionId): array
+	{
+		if (count($documentType) !== 3)
+		{
+			return [];
+		}
+		$marked = \Bitrix\Bizproc\Workflow\Template\WorkflowTemplateSettingsTable::query()
+			->setSelect(['TEMPLATE_ID'])
+			->where('NAME', \Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings::PILOT_PUBLISHED)
+			->where('VALUE', \Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings::PILOT_PUBLISHED_VALUE)
+		;
+		$candidates = Query::filter()->logic('or')
+			->whereIn('ID', $marked)
+			->whereIn('ID', WorkflowTemplatePilotTable::query()->setSelect(['TEMPLATE_ID']))
+		;
+		$documents = Query::filter()->logic('or')
+			->where(Query::filter()->where('MODULE_ID', $documentType[0])
+				->where('ENTITY', $documentType[1])->where('DOCUMENT_TYPE', $documentType[2]))
+			->whereIn('ID', \Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateSectionTable::query()
+				->setSelect(['TEMPLATE_ID'])->where('SECTION_ID', $sectionId))
+		;
+		$rows = WorkflowTemplateTable::query()->setSelect(['ID'])
+			->where($candidates)->where($documents)->where('ACTIVE', 'Y')->where('IS_SYSTEM', 'N')
+			->fetchAll()
+		;
+
+		return array_values(array_unique(array_merge(
+			array_map('intval', array_column($rows, 'ID')),
+			$this->findCandidateTemplateIds($documentType),
+		)));
 	}
 
 	/**

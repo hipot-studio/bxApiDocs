@@ -9,6 +9,7 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Timeman\V2\Internal\Entity\AbstractEntity;
 use Bitrix\Timeman\V2\Internal\Entity\AbstractEntityCollection;
 use Bitrix\Timeman\V2\Internal\Entity\ValueObjectInterface;
+use Bitrix\Timeman\V2\Internal\Service\ReportText\ReportTextLineProjector;
 
 trait MapTypeTrait
 {
@@ -52,18 +53,7 @@ trait MapTypeTrait
 			return $value;
 		}
 
-		$value = preg_replace('#<br\b[^>]*>#i', "\n", $value);
-		$value = preg_replace('/<[^>]+>/', ' ', (string)$value);
-		$value = strip_tags((string)$value);
-		$value = preg_replace('/\[\/?[a-z][^\]]*\]/iu', ' ', $value);
-		$value = html_entity_decode((string)$value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-
-		$lines = array_map(
-			static fn(string $line): string => trim(preg_replace('/\s+/u', ' ', $line)),
-			explode("\n", $value),
-		);
-
-		return implode("\n", array_filter($lines, static fn(string $line): bool => $line !== ''));
+		return (new ReportTextLineProjector())->toPlain($value);
 	}
 
 	/**

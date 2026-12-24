@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\BizprocDesigner\Internal\Service\Activity;
 
+use Bitrix\Bizproc\Public\Activity\BaseComplexActivity;
 use Bitrix\Bizproc\Public\Service\AiAgent\SystemTemplateViewService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\BizprocDesigner\Internal\Service\SystemTemplateView\SystemTemplateViewServiceProvider;
@@ -64,10 +65,45 @@ class ActivitySettingsPageAccess
 		array $templateDocumentType,
 		array $dialogDocumentType,
 		bool $handlesDocument,
+		?string $hostActivityType = null,
 	): bool
 	{
+		$hostClass = $hostActivityType !== null ? 'CBP' . $hostActivityType : null;
+		if ($handlesDocument && $hostClass !== null && is_subclass_of($hostClass, BaseComplexActivity::class))
+		{
+			$allowed = $this->getNodeActionDocumentTypeDecision($hostClass, $dialogDocumentType);
+			if ($allowed !== null)
+			{
+				return $allowed;
+			}
+		}
+
 		return ($fixedDocumentType ?? $templateDocumentType) === $dialogDocumentType
 			|| ($fixedDocumentType === null && $handlesDocument);
+	}
+
+	public function requiresActualDocumentTypeAccess(string $hostActivityType, array $documentType): bool
+	{
+		$hostClass = 'CBP' . $hostActivityType;
+
+		return is_subclass_of($hostClass, BaseComplexActivity::class)
+			&& $this->getNodeActionDocumentTypeDecision($hostClass, $documentType) !== null;
+	}
+
+	private function getNodeActionDocumentTypeDecision(string $hostClass, array $documentType): ?bool
+	{
+		$allowed = method_exists($hostClass, 'isDocumentTypeAllowedForNodeAction')
+			&& is_callable([$hostClass, 'isDocumentTypeAllowedForNodeAction'])
+			? $hostClass::isDocumentTypeAllowedForNodeAction($documentType)
+			: null;
+		if ($allowed !== null)
+		{
+			return $allowed;
+		}
+
+		// Legacy scoped hosts need their owner's policy before admitting even the representative type.
+		return method_exists($hostClass, 'getNodeFilterDynamicTypeScope')
+			&& is_callable([$hostClass, 'getNodeFilterDynamicTypeScope']) ? false : null;
 	}
 
 	public function isBaseSettingsActionAllowed(
@@ -86,6 +122,11 @@ class ActivitySettingsPageAccess
 	public function canSave(array $post): bool
 	{
 		return !$this->isViewRequest($post);
+	}
+
+	public function canCreateWorkflowForActualDocumentType(int $userId, array $documentType): bool
+	{
+		return $this->canCreateWorkflow($userId, $documentType);
 	}
 
 	protected function canCreateWorkflow(int $userId, array $documentType): bool

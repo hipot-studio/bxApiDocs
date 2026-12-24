@@ -18,7 +18,7 @@ final class CatalogItemEmbeddingUnbinder
 		private readonly EmbeddingCommandRunner $commandRunner = new EmbeddingCommandRunner(),
 	) {}
 
-	public function unbindById(int $embeddingId, int $userId): void
+	public function unbindById(int $embeddingId, int $userId, bool $isAdmin = false): void
 	{
 		$embeddingProvider = $this->providerResolver->resolve();
 		if ($embeddingProvider === null)
@@ -37,7 +37,7 @@ final class CatalogItemEmbeddingUnbinder
 		}
 
 		$item = $this->itemRepository->getById((int)$embedding->entityId);
-		if ($item === null || $item->getOwnerId() !== $userId)
+		if ($item === null || (!$isAdmin && $item->getOwnerId() !== $userId))
 		{
 			throw new EmbeddingNotFoundException($embeddingId);
 		}

@@ -96,13 +96,15 @@ class GeoService
 			$language,
 		);
 
-		if (!$location || !$location->getAddress())
+		$address = $location ? $location->getAddress() : null;
+		if (!$address)
 		{
 			return $result->addError(new Error('Location not found'));
 		}
 
 		$addressString = StringConverter::convertToString(
-			$location->getAddress(),
+			$address,
+			// @phpstan-ignore argument.type (the location module has a default format for every language)
 			FormatService::getInstance()->findDefault($language),
 			StringConverter::STRATEGY_TYPE_TEMPLATE_COMMA,
 			StringConverter::CONTENT_TYPE_TEXT

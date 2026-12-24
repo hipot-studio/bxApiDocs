@@ -97,4 +97,7 @@ final class OfficeErrorCode
 
 	/** The mode of the office or the decision on a request is none the module knows, and nothing was written. */
 	public const INVALID_ACCESS_VALUE = 'STAFFTRACK_OFFICE_INVALID_ACCESS_VALUE';
+
+	public const INVALID_PHOTO_FILE = 'STAFFTRACK_OFFICE_INVALID_PHOTO_FILE';
+	public const PHOTO_LIMIT_REACHED = 'STAFFTRACK_OFFICE_PHOTO_LIMIT_REACHED';
 }

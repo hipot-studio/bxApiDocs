@@ -23,6 +23,9 @@ namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Graph;
  */
 final class AncestorIndex
 {
+	private const RULE_NAME_KEYS = ['action' => 'name', 'loop' => 'name', 'base-settings' => 'name'];
+	private const FILTER_ID_KEYS = ['filter' => 'filterId'];
+
 	/** @var array<string, array<string, true>> ancestors per block id, memoised on the first question */
 	private array $ancestorsByBlockId = [];
 
@@ -33,6 +36,8 @@ final class AncestorIndex
 	private function __construct(
 		private readonly array $blockIds,
 		private readonly array $incomingAdjacency,
+		private readonly array $ruleNameOwners = [],
+		private readonly array $filterIdOwners = [],
 	) {}
 
 	/**
@@ -45,6 +50,8 @@ final class AncestorIndex
 	public static function fromGraph(mixed $blocks, mixed $connections): self
 	{
 		$blockIds = [];
+		$ruleNameOwners = [];
+		$filterIdOwners = [];
 		if (is_array($blocks))
 		{
 			foreach ($blocks as $block)
@@ -53,6 +60,14 @@ final class AncestorIndex
 				if (is_string($id) && $id !== '')
 				{
 					$blockIds[$id] = true;
+					foreach (self::constructionNamesOf($block['rules'] ?? null, self::RULE_NAME_KEYS) as $name)
+					{
+						$ruleNameOwners[$name][] = $id;
+					}
+					foreach (self::constructionNamesOf($block['rules'] ?? null, self::FILTER_ID_KEYS) as $filterId)
+					{
+						$filterIdOwners[$filterId][] = $id;
+					}
 				}
 			}
 		}
@@ -78,12 +93,27 @@ final class AncestorIndex
 			}
 		}
 
-		return new self($blockIds, $incomingAdjacency);
+		return new self($blockIds, $incomingAdjacency, $ruleNameOwners, $filterIdOwners);
 	}
 
 	public function hasBlock(string $blockId): bool
 	{
 		return isset($this->blockIds[$blockId]);
+	}
+
+	public function ownerOf(string $sourceId): ?string
+	{
+		return $this->ruleNameOwners[$sourceId][0] ?? null;
+	}
+
+	public function ruleNameOwners(string $name): array
+	{
+		return $this->ruleNameOwners[$name] ?? [];
+	}
+
+	public function filterOwnerOf(string $filterId): ?string
+	{
+		return $this->filterIdOwners[$filterId][0] ?? null;
 	}
 
 	/**
@@ -127,5 +157,34 @@ final class AncestorIndex
 		}
 
 		return $this->ancestorsByBlockId[$blockId] = $ancestors;
+	}
+
+	private static function constructionNamesOf(mixed $rules, array $keysByType): array
+	{
+		if (!is_array($rules))
+		{
+			return [];
+		}
+
+		$names = [];
+		foreach ($rules as $portRules)
+		{
+			foreach (is_array($portRules) ? $portRules : [] as $rule)
+			{
+				$constructions = is_array($rule) ? ($rule['constructions'] ?? null) : null;
+				foreach (is_array($constructions) ? $constructions : [] as $construction)
+				{
+					$type = is_array($construction) ? ($construction['type'] ?? null) : null;
+					$expression = is_string($type) && isset($keysByType[$type]) ? ($construction[$type] ?? null) : null;
+					$name = is_array($expression) ? ($expression[$keysByType[$type]] ?? null) : null;
+					if (is_string($name) && $name !== '')
+					{
+						$names[] = $name;
+					}
+				}
+			}
+		}
+
+		return $names;
 	}
 }

@@ -276,7 +276,14 @@ final class WriteService
 			$stagedFileArray,
 			$who->userId,
 			false,
-			['commentAttachedObjects' => false],
+			[
+				'commentAttachedObjects' => false,
+				'editorSessionAudit' => [
+					'editor' => 'markdown',
+					'session' => (string)$session->getId(),
+					'authorId' => $lockedWho->userId,
+				],
+			],
 			$transaction,
 		);
 		if (!$version instanceof Version)

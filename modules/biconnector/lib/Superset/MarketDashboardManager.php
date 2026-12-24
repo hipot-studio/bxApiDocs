@@ -10,8 +10,6 @@ use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorInterface;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Integration\Superset\Model;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupBindingTable;
-use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupScopeTable;
-use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\SupersetInitializer;
 use Bitrix\BIConnector\Superset\Logger\MarketDashboardLogger;
@@ -628,17 +626,7 @@ final class MarketDashboardManager
 
 	private function saveDashboardGroupByScope(int $dashboardId, string $groupScopeCode): void
 	{
-		$group = SupersetDashboardGroupScopeTable::getList([
-			'select' => ['GROUP_ID'],
-			'filter' => [
-				'SCOPE_CODE' => $groupScopeCode,
-				'GROUP.TYPE' => SupersetDashboardGroupTable::GROUP_TYPE_SYSTEM,
-			],
-			'limit' => 1,
-		])
-			->fetch()
-		;
-		$groupId = $group['GROUP_ID'] ?? null;
+		$groupId = DashboardGroupService::getSystemGroupIdByScope($groupScopeCode);
 
 		if ($groupId !== null)
 		{

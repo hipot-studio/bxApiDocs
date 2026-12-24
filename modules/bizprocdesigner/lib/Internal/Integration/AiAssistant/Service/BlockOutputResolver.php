@@ -19,7 +19,8 @@ namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
  * agent altogether - so an instance carrying no value under a marker its type declares leaves the package
  * incomplete. That is not an empty package and must never be reported as one: the type has honestly declared
  * that part of its outputs is not in its description, and the caller answers such a reference with a warning
- * rather than a refusal. A type declaring no marker at all is answered exactly, empty package included.
+ * rather than a refusal. A type declaring no marker at all is answered exactly, empty package included, unless
+ * the block carries rules: what their constructions publish exists only after the conversion of the graph.
  *
  * An incomplete package still carries its first half, and {@see self::knownOutputsOf()} answers with it. The
  * halves are kept apart because a reference landing in the declared one needs no warning at all: a loop node
@@ -56,7 +57,7 @@ final class BlockOutputResolver
 		'createstoragenode' => ['marker' => 'StorageFields', 'from' => 'SelectedFields', 'key' => 'code'],
 	];
 
-	/** @var array<string, array{type: string, properties: array}> submitted blocks by id */
+	/** @var array<string, array{type: string, properties: array, hasRules: bool}> submitted blocks by id */
 	private array $blocksById = [];
 
 	/**
@@ -97,7 +98,11 @@ final class BlockOutputResolver
 
 			// The first block of an id wins, exactly as the main pass reads it: a repeated id is refused there,
 			// and answering the second occurrence here would make the outputs depend on which of them asked.
-			$this->blocksById[$id] ??= ['type' => $type, 'properties' => self::propertiesOf($block)];
+			$this->blocksById[$id] ??= [
+				'type' => $type,
+				'properties' => self::propertiesOf($block),
+				'hasRules' => is_array($block['rules'] ?? null) && $block['rules'] !== [],
+			];
 		}
 	}
 
@@ -156,13 +161,18 @@ final class BlockOutputResolver
 			return $this->resolutions[$blockId] = ['outputs' => null, 'known' => [], 'failed' => true];
 		}
 
-		return $this->resolutions[$blockId] = self::packageOf($description, $block['properties'], $block['type']);
+		return $this->resolutions[$blockId] = self::packageOf(
+			$description,
+			$block['properties'],
+			$block['type'],
+			$block['hasRules'],
+		);
 	}
 
 	/**
 	 * @return array{outputs: list<string>|null, known: list<string>, failed: bool}
 	 */
-	private static function packageOf(?array $description, array $properties, string $type): array
+	private static function packageOf(?array $description, array $properties, string $type, bool $hasRules): array
 	{
 		if ($description === null)
 		{
@@ -180,7 +190,7 @@ final class BlockOutputResolver
 
 		$derived = self::DERIVED_MARKERS[mb_strtolower($type)] ?? null;
 		$outputs = $declared;
-		$complete = true;
+		$complete = !$hasRules;
 		foreach ((array)($description['ADDITIONAL_RESULT'] ?? []) as $markerKey)
 		{
 			if ($derived !== null && $markerKey === $derived['marker'])

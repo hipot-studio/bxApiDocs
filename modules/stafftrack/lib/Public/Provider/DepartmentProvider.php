@@ -124,6 +124,28 @@ class DepartmentProvider
 		return in_array($userId, self::getSubordinateIds($headUserId), true);
 	}
 
+	/**
+	 * @return int[]
+	 */
+	public static function getCheckInReadableUserIds(int $readerUserId): array
+	{
+		if ($readerUserId <= 0)
+		{
+			return [];
+		}
+
+		$userIds = [$readerUserId];
+		if (self::isHeadOrDeputyOfDepartment($readerUserId))
+		{
+			$userIds = [...$userIds, ...InternalDepartmentProvider::getAllSubordinateIds($readerUserId)];
+		}
+
+		$userIds = array_values(array_unique(array_map('intval', $userIds)));
+		sort($userIds);
+
+		return $userIds;
+	}
+
 	public static function canReadCheckInsOf(int $readerUserId, int $authorUserId): bool
 	{
 		return self::isAccessibleEmployee($readerUserId, $authorUserId);

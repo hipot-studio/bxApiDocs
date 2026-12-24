@@ -100,28 +100,7 @@ final class SignatureMacroHtmlContext
 
 	private function isMarkupStart(string $html, int $offset): bool
 	{
-		$length = strlen($html);
-		$offset++;
-		if ($offset >= $length)
-		{
-			return false;
-		}
-
-		$character = $html[$offset];
-		if ($character === '!' || $character === '?')
-		{
-			return true;
-		}
-		if ($character !== '/')
-		{
-			return ctype_alpha($character);
-		}
-
-		for ($offset++; $offset < $length && ctype_space($html[$offset]); $offset++)
-		{
-		}
-
-		return $offset < $length && ctype_alpha($html[$offset]);
+		return preg_match('~\G(?:[!?A-Za-z]|/[ \x09-\x0D]*[A-Za-z])~', $html, $matches, 0, $offset + 1) === 1;
 	}
 
 	private function findClosingTagStart(string $html, string $name, int $offset): ?int

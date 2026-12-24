@@ -14,6 +14,7 @@ use Bitrix\Bizproc\Public\Event\UserProcesses\OnCollectStartableProcessesEvent\S
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\ManualStartNodeProvider;
 use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
 use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
+use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\UI\Helpers\DurationFormatter;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowDurationStatTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
@@ -23,6 +24,7 @@ use Bitrix\Lists\Api\Data\IBlockService\IBlockListFilter;
 use Bitrix\Lists\Api\Request\ServiceFactory\GetAverageIBlockTemplateDurationRequest;
 use Bitrix\Lists\Api\Service\ServiceFactory\ProcessService;
 use Bitrix\Lists\Api\Service\ServiceFactory\ServiceFactory;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Error;
@@ -32,10 +34,15 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
+use Bitrix\UI\Buttons\AddButton;
 use Bitrix\UI\Buttons\AirButtonStyle;
 use Bitrix\UI\Buttons\Button;
+use Bitrix\UI\Buttons\Color;
+use Bitrix\UI\Buttons\Icon;
+use Bitrix\UI\Buttons\LinkTarget;
 use Bitrix\UI\Buttons\Size;
 use Bitrix\UI\Format\BBCode\Converter;
+use Bitrix\UI\Toolbar\ButtonLocation;
 use Bitrix\UI\Typography\Text;
 
 class BizprocUserProcessesStart
@@ -1320,6 +1327,45 @@ class BizprocUserProcessesStart
 		];
 
 		\Bitrix\UI\Toolbar\Facade\Toolbar::addFilter($filterParams);
+
+		$createTemplateButton = $this->createTemplateButton();
+		if ($createTemplateButton)
+		{
+			\Bitrix\UI\Toolbar\Facade\Toolbar::addButton($createTemplateButton, ButtonLocation::AFTER_TITLE);
+		}
+	}
+
+	private function createTemplateButton(): ?AddButton
+	{
+		// the page itself stays open without the new editor, unlike the list of templates closed by its public page
+		if (!$this->isEditorEnabled() || !$this->canCreateTemplate())
+		{
+			return null;
+		}
+
+		return new AddButton([
+			'id' => 'bizproc_user_processes_start_create_template',
+			'color' => Color::SUCCESS,
+			'text' => Loc::getMessage('BIZPROC_USER_PROCESSES_START_BUTTON_CREATE_TEMPLATE'),
+			'dataset' => [
+				'toolbar-collapsed-icon' => Icon::ADD,
+			],
+			'link' => EditorLink::url(EntryPoint::StartList),
+			'target' => LinkTarget::LINK_TARGET_BLANK,
+		]);
+	}
+
+	/**
+	 * The same check as the public page of the editor makes: the option may differ from the flag for a site.
+	 */
+	protected function isEditorEnabled(): bool
+	{
+		return Option::get('bizproc', 'designer_v2', 'N') === 'Y';
+	}
+
+	protected function canCreateTemplate(): bool
+	{
+		return (new TemplateAccessService())->canCreate($this->getCurrentUserId());
 	}
 
 	protected function getEditActions(int $iblockId): array

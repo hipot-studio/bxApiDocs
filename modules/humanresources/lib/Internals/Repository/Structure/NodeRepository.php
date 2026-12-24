@@ -255,6 +255,50 @@ final class NodeRepository
 		;
 	}
 
+	/**
+	 * Keyset page of departments ordered by ID, starting at $fromNodeId, for background walks over
+	 * the whole structure. Unlike an offset page it costs the same however far the walk has gone,
+	 * survives nodes being added or removed while it runs and is not cached: every page is read
+	 * exactly once. The page starts AT the given id, so a caller can tell whether the department it
+	 * stopped in is still there.
+	 */
+	public function findDepartmentsFromId(int $structureId, int $fromNodeId, int $limit): NodeCollection
+	{
+		$nodeModelArray = NodeTable::query()
+			->setSelect(['*', 'ACCESS_CODE'])
+			->where('STRUCTURE_ID', $structureId)
+			->where('TYPE', NodeEntityType::DEPARTMENT->value)
+			->where('GLOBAL_ACTIVE', true)
+			->where('ID', '>=', $fromNodeId)
+			->setOrder(['ID' => 'ASC'])
+			->setLimit($limit)
+			->fetchAll()
+		;
+
+		return !$nodeModelArray
+			? new NodeCollection()
+			: $this->mapper->convertFromOrmArrayToNodeCollection($nodeModelArray)
+		;
+	}
+
+	/**
+	 * The highest department id of the structure, active or not, 0 when it has no departments.
+	 * Departments created afterwards get greater ids, so it bounds what a keyset walk is yet to see.
+	 */
+	public function findLastDepartmentId(int $structureId): int
+	{
+		$row = NodeTable::query()
+			->setSelect(['ID'])
+			->where('STRUCTURE_ID', $structureId)
+			->where('TYPE', NodeEntityType::DEPARTMENT->value)
+			->setOrder(['ID' => 'DESC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return (int)($row['ID'] ?? 0);
+	}
+
 	public function countAll(
 		array $nodeTypes = [NodeEntityType::DEPARTMENT],
 		?int $structureId = null,

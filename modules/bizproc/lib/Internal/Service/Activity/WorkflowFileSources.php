@@ -15,6 +15,12 @@ use Bitrix\Main\FileTable;
  */
 final class WorkflowFileSources
 {
+	/**
+	 * Ids of `b_file` an activity has read by itself from the file fields of an element during this execution.
+	 * It is trusted only for the classes of {@see self::TRUSTED_FILE_OUTPUTS}.
+	 */
+	public const TRUSTED_FILE_IDS_PROPERTY = 'TrustedFileIds';
+
 	private const TASK_ANSWER = 'taskAnswer';
 	private const TASK_REQUEST_PROPERTY = 'RequestedInformation';
 	private const TASK_ANSWER_PROPERTY = 'ResponcedInformation';
@@ -25,10 +31,14 @@ final class WorkflowFileSources
 	 * checking that the property is not a copy of an input of the template: an activity passing its input
 	 * through (ForEach, ReadDataStorage, SetVariable, sign activities) does not belong here. The classes are
 	 * compared exactly, a descendant is not trusted.
+	 * The crm and lists info activities: only the service property, not the dynamic outputs of the fields.
 	 */
 	private const TRUSTED_FILE_OUTPUTS = [
 		'CBPCrmGenerateEntityDocumentActivity' => ['DocumentPdf', 'DocumentDocx'],
 		'CBPCrmGetProductInfoActivity' => ['Images'],
+		'CBPCrmGetDynamicInfoActivity' => [self::TRUSTED_FILE_IDS_PROPERTY],
+		'CBPCrmGetDataEntityActivity' => [self::TRUSTED_FILE_IDS_PROPERTY],
+		'CBPGetListsDocumentActivity' => [self::TRUSTED_FILE_IDS_PROPERTY],
 		'CBPBIConnectorDashboardResultActivity' => ['BI_DASHBOARD_RESULT_FILE'],
 		'CBPAiAssistantAgentActivity' => ['generatedFiles'],
 		'CBPRequestInformationActivity' => self::TASK_ANSWER,

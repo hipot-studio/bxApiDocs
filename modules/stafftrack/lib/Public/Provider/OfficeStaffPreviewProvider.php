@@ -100,6 +100,43 @@ class OfficeStaffPreviewProvider
 	}
 
 	/**
+	 * @param int[] $departmentIds
+	 * @param int[] $userIds
+	 * @return array<int, array{type: string, id: int|string}>
+	 */
+	public function buildSelectorEntities(array $departmentIds, bool $withSubdepartments, array $userIds): array
+	{
+		$entities = [];
+
+		foreach ($departmentIds as $departmentId)
+		{
+			$departmentId = (int)$departmentId;
+			if ($departmentId <= 0)
+			{
+				continue;
+			}
+
+			$entities[] = [
+				'type' => 'department',
+				'id' => $withSubdepartments ? (string)$departmentId : $departmentId . ':F',
+			];
+		}
+
+		foreach ($userIds as $userId)
+		{
+			$userId = (int)$userId;
+			if ($userId <= 0)
+			{
+				continue;
+			}
+
+			$entities[] = ['type' => 'user', 'id' => $userId];
+		}
+
+		return $entities;
+	}
+
+	/**
 	 * The raw codes are counted before the parse, and a selection with any code the module cannot take
 	 * is refused whole: nothing the caller asked for is dropped without a word.
 	 *

@@ -27,6 +27,8 @@ use Bitrix\Mobile\Internal\Integration\Bitrix24\License;
  * and arrays only, symbolic values kept as tokens, so the form can be cached. build*() trusts that form
  * and resolves the tokens anew on every call, since the moment they stand for is not the manifest's to
  * know. Which facts exist and which operators they take is the registry's to check, not the parser's.
+ * check*() is the same check reporting each fault to a receiver: normalize*() throws the first, a receiver of all
+ * faults lets the check go on past the nodes it can still check.
  *
  * @phpstan-type NormalizedCondition array{
  *     fact: string,
@@ -98,17 +100,7 @@ final class ConditionParser
 	 */
 	public function normalizeGroup(array $node, string $path = '$'): array
 	{
-		[$anyOf, $items, $itemsPath] = self::readGroup($node, $path);
-		$normalized = [];
-		foreach ($items as $index => $item)
-		{
-			$itemPath = self::itemPath($itemsPath, $index, $item);
-			$normalized[] = array_key_exists(self::KEY_FACT, $item)
-				? $this->normalizeCondition($item, $itemPath)
-				: $this->normalizeInnerGroup($item, $itemPath);
-		}
-
-		return [self::KEY_ANY_OF => $anyOf, 'items' => $normalized];
+		return self::checkedForm($this->checkGroup($node, $path, ManifestFaults::firstOnly()));
 	}
 
 	/**
@@ -117,53 +109,105 @@ final class ConditionParser
 	 */
 	public function normalizeChoice(array $steps, string $path = 'steps'): array
 	{
+		$faults = ManifestFaults::firstOnly();
 		if ($steps === [] || !array_is_list($steps))
 		{
-			throw new ManifestException($path, 'steps must be a non-empty list');
+			$faults->add($path, 'steps must be a non-empty list');
 		}
 
+		return self::checkedForm($this->checkChoice($steps, $path, $faults));
+	}
+
+	/**
+	 * Checks a group, reporting each fault it finds to the receiver; the nodes inside a node of a wrong kind are
+	 * not checked.
+	 *
+	 * @return NormalizedGroup|null the checked form of the group, null when it has a fault
+	 * @throws ManifestException when the receiver throws the fault
+	 */
+	public function checkGroup(array $node, string $path, ManifestFaults $faults): ?array
+	{
+		$group = self::readGroup($node, $path, $faults);
+		if ($group === null)
+		{
+			return null;
+		}
+
+		[$anyOf, $items, $itemsPath] = $group;
+		$normalized = [];
+		$isValid = true;
+		foreach ($items as $index => $item)
+		{
+			$checkedItem = $this->checkItem($item, $itemsPath . '[' . $index . ']', $faults);
+			if ($checkedItem === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$normalized[] = $checkedItem;
+		}
+
+		return $isValid ? [self::KEY_ANY_OF => $anyOf, 'items' => $normalized] : null;
+	}
+
+	/**
+	 * Checks steps, reporting each fault it finds to the receiver; a repeated or bad code of a step does not keep
+	 * its conditions from being checked. The steps keep their indices in the manifest, so the paths stay right
+	 * when the caller has dropped a step; whether they make a non-empty list is the caller's to check.
+	 *
+	 * @param array<mixed> $steps {code, when?} in the order they are tried
+	 * @return list<NormalizedStep>|null the checked form of the steps, null when they have a fault
+	 * @throws ManifestException when the receiver throws the fault
+	 */
+	public function checkChoice(array $steps, string $path, ManifestFaults $faults): ?array
+	{
 		$normalized = [];
 		$codes = [];
+		$isValid = true;
 		foreach ($steps as $index => $step)
 		{
 			$stepPath = $path . '[' . $index . ']';
 			if (!is_array($step))
 			{
-				throw new ManifestException($stepPath, 'a step must be an object');
+				$faults->add($stepPath, 'a step must be an object');
+				$isValid = false;
+
+				continue;
 			}
 
-			self::assertKnownKeys($step, [self::KEY_CODE, self::KEY_WHEN], $stepPath);
+			$isValid = self::checkKnownKeys($step, [self::KEY_CODE, self::KEY_WHEN], $stepPath, $faults) && $isValid;
 
 			$code = $step[self::KEY_CODE] ?? null;
+			$codePath = $stepPath . '.' . self::KEY_CODE;
 			if (!is_string($code) || preg_match(self::STEP_PATTERN, $code) !== 1)
 			{
-				throw new ManifestException(
-					$stepPath . '.' . self::KEY_CODE,
-					'a step code must match ' . self::STEP_PATTERN,
-				);
+				$faults->add($codePath, 'a step code must match ' . self::STEP_PATTERN);
+				$code = null;
 			}
-
-			if (isset($codes[$code]))
+			elseif (isset($codes[$code]))
 			{
-				throw new ManifestException($stepPath . '.' . self::KEY_CODE, 'step "' . $code . '" is declared twice');
+				$faults->add($codePath, 'step "' . $code . '" is declared twice');
+				$isValid = false;
 			}
-			$codes[$code] = true;
-
-			$when = $step[self::KEY_WHEN] ?? [];
-			if (!is_array($when))
+			else
 			{
-				throw new ManifestException($stepPath . '.' . self::KEY_WHEN, 'conditions of a step must be a group');
+				$codes[$code] = true;
 			}
 
-			$normalized[] = [
-				self::KEY_CODE => $code,
-				self::KEY_WHEN => $when === []
-					? self::alwaysMatches()
-					: $this->normalizeGroup($when, $stepPath . '.' . self::KEY_WHEN),
-			];
+			$when = $this->checkWhen($step[self::KEY_WHEN] ?? [], $stepPath . '.' . self::KEY_WHEN, $faults);
+			if ($code === null || $when === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$normalized[] = [self::KEY_CODE => $code, self::KEY_WHEN => $when];
 		}
 
-		return $normalized;
+		return $isValid ? $normalized : null;
 	}
 
 	/**
@@ -221,43 +265,109 @@ final class ConditionParser
 	}
 
 	/**
+	 * The form a check that stops at the first fault gives: it throws the fault, so the form is always there.
+	 *
+	 * @template T of array
+	 * @param T|null $form
+	 * @return T
+	 */
+	private static function checkedForm(?array $form): array
+	{
+		if ($form === null)
+		{
+			throw new \LogicException('A check that stops at the first fault gave no form');
+		}
+
+		return $form;
+	}
+
+	/**
+	 * An item of a group: a condition, or a group of conditions.
+	 *
+	 * @return NormalizedCondition|NormalizedInnerGroup|null
+	 * @throws ManifestException
+	 */
+	private function checkItem(mixed $item, string $path, ManifestFaults $faults): ?array
+	{
+		if (!self::isItem($item, $path, $faults))
+		{
+			return null;
+		}
+
+		return array_key_exists(self::KEY_FACT, $item)
+			? $this->checkCondition($item, $path, $faults)
+			: $this->checkInnerGroup($item, $path, $faults)
+		;
+	}
+
+	/**
 	 * A group nested in a group: conditions only, as ConditionGroup::MAX_DEPTH allows two levels.
 	 *
 	 * @param array<mixed> $node
-	 * @return NormalizedInnerGroup
+	 * @return NormalizedInnerGroup|null
 	 * @throws ManifestException
 	 */
-	private function normalizeInnerGroup(array $node, string $path): array
+	private function checkInnerGroup(array $node, string $path, ManifestFaults $faults): ?array
 	{
-		[$anyOf, $items, $itemsPath] = self::readGroup($node, $path);
-		$normalized = [];
-		foreach ($items as $index => $item)
+		$group = self::readGroup($node, $path, $faults);
+		if ($group === null)
 		{
-			$itemPath = self::itemPath($itemsPath, $index, $item);
-			if (!array_key_exists(self::KEY_FACT, $item))
-			{
-				throw new ManifestException(
-					$itemPath,
-					'condition groups nest no deeper than ' . ConditionGroup::MAX_DEPTH . ' levels',
-				);
-			}
-
-			$normalized[] = $this->normalizeCondition($item, $itemPath);
+			return null;
 		}
 
-		return [self::KEY_ANY_OF => $anyOf, 'items' => $normalized];
+		[$anyOf, $items, $itemsPath] = $group;
+		$normalized = [];
+		$isValid = true;
+		foreach ($items as $index => $item)
+		{
+			$checkedItem = $this->checkInnerItem($item, $itemsPath . '[' . $index . ']', $faults);
+			if ($checkedItem === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$normalized[] = $checkedItem;
+		}
+
+		return $isValid ? [self::KEY_ANY_OF => $anyOf, 'items' => $normalized] : null;
+	}
+
+	/**
+	 * @return NormalizedCondition|null
+	 * @throws ManifestException
+	 */
+	private function checkInnerItem(mixed $item, string $path, ManifestFaults $faults): ?array
+	{
+		if (!self::isItem($item, $path, $faults))
+		{
+			return null;
+		}
+
+		if (!array_key_exists(self::KEY_FACT, $item))
+		{
+			$faults->add($path, 'condition groups nest no deeper than ' . ConditionGroup::MAX_DEPTH . ' levels');
+
+			return null;
+		}
+
+		return $this->checkCondition($item, $path, $faults);
 	}
 
 	/**
 	 * @param array<mixed> $node
-	 * @return array{0: bool, 1: list<mixed>, 2: string} whether the group is anyOf, its items and their path
+	 * @return array{0: bool, 1: list<mixed>, 2: string}|null whether the group is anyOf, its items and their path;
+	 *     null when the group is of a wrong kind
 	 * @throws ManifestException
 	 */
-	private static function readGroup(array $node, string $path): array
+	private static function readGroup(array $node, string $path, ManifestFaults $faults): ?array
 	{
 		if (count($node) !== 1 || !(isset($node[self::KEY_ALL_OF]) || isset($node[self::KEY_ANY_OF])))
 		{
-			throw new ManifestException($path, 'a group must be {"allOf": [...]} or {"anyOf": [...]}');
+			$faults->add($path, 'a group must be {"allOf": [...]} or {"anyOf": [...]}');
+
+			return null;
 		}
 
 		$anyOf = isset($node[self::KEY_ANY_OF]);
@@ -266,43 +376,66 @@ final class ConditionParser
 		$items = $node[$key];
 		if (!is_array($items) || !array_is_list($items))
 		{
-			throw new ManifestException($itemsPath, 'items of a group must be a list');
+			$faults->add($itemsPath, 'items of a group must be a list');
+
+			return null;
 		}
 
 		// "Any of" nothing never matches: what it guards would never be shown. "All of" nothing matches always.
 		if ($anyOf && $items === [])
 		{
-			throw new ManifestException($itemsPath, '"anyOf" needs at least one item');
+			$faults->add($itemsPath, '"anyOf" needs at least one item');
+
+			return null;
 		}
 
 		return [$anyOf, $items, $itemsPath];
 	}
 
 	/**
-	 * The path of an item of a group; an item that is not an object is turned away.
+	 * Whether an item of a group is an object; one that is not is a fault.
 	 *
-	 * @phpstan-assert array<mixed> $item
-	 * @psalm-assert array<mixed> $item
+	 * @phpstan-assert-if-true array<mixed> $item
+	 * @psalm-assert-if-true array<mixed> $item
 	 * @throws ManifestException
 	 */
-	private static function itemPath(string $itemsPath, int $index, mixed $item): string
+	private static function isItem(mixed $item, string $path, ManifestFaults $faults): bool
 	{
-		$itemPath = $itemsPath . '[' . $index . ']';
-		if (!is_array($item))
+		if (is_array($item))
 		{
-			throw new ManifestException($itemPath, 'an item must be a condition or a group');
+			return true;
 		}
 
-		return $itemPath;
+		$faults->add($path, 'an item must be a condition or a group');
+
+		return false;
 	}
 
 	/**
-	 * @return NormalizedCondition
+	 * @return NormalizedGroup|null
 	 * @throws ManifestException
 	 */
-	private function normalizeCondition(array $node, string $path): array
+	private function checkWhen(mixed $when, string $path, ManifestFaults $faults): ?array
 	{
-		self::assertKnownKeys(
+		if (!is_array($when))
+		{
+			$faults->add($path, 'conditions of a step must be a group');
+
+			return null;
+		}
+
+		return $when === [] ? self::alwaysMatches() : $this->checkGroup($when, $path, $faults);
+	}
+
+	/**
+	 * The operands are not checked when the operator is bad: which of them it takes is not known.
+	 *
+	 * @return NormalizedCondition|null
+	 * @throws ManifestException
+	 */
+	private function checkCondition(array $node, string $path, ManifestFaults $faults): ?array
+	{
+		$isValid = self::checkKnownKeys(
 			$node,
 			[
 				self::KEY_FACT,
@@ -314,85 +447,123 @@ final class ConditionParser
 				...array_keys(self::PARAMS),
 			],
 			$path,
+			$faults,
 		);
 
 		$fact = $node[self::KEY_FACT];
 		if (!is_string($fact) || preg_match(self::FACT_PATTERN, $fact) !== 1)
 		{
-			throw new ManifestException($path . '.' . self::KEY_FACT, 'a fact code must match ' . self::FACT_PATTERN);
+			$faults->add($path . '.' . self::KEY_FACT, 'a fact code must match ' . self::FACT_PATTERN);
+			$fact = null;
 		}
 
 		$op = $node[self::KEY_OP] ?? null;
 		if (!is_string($op) || !isset(self::OPERATORS[$op]))
 		{
-			throw new ManifestException(
+			$faults->add(
 				$path . '.' . self::KEY_OP,
 				'the operator must be one of ' . implode(', ', array_keys(self::OPERATORS)),
 			);
+			$op = null;
 		}
 
 		$unknownAs = $node[self::KEY_UNKNOWN_AS] ?? null;
 		if ($unknownAs !== null && !in_array($unknownAs, [Verdict::Matched->value, Verdict::NotMatched->value], true))
 		{
-			throw new ManifestException(
+			$faults->add(
 				$path . '.' . self::KEY_UNKNOWN_AS,
 				'an unknown fact may count as "' . Verdict::Matched->value
 					. '" or "' . Verdict::NotMatched->value . '" only',
 			);
+			$isValid = false;
+			$unknownAs = null;
+		}
+
+		$params = $op === null ? null : self::checkOperands(self::OPERATORS[$op], $node, $path, $faults);
+		$factParams = self::checkFactParams($node, $path, $faults);
+		if (!$isValid || $fact === null || $op === null || $params === null || $factParams === null)
+		{
+			return null;
 		}
 
 		return [
 			self::KEY_FACT => $fact,
 			self::KEY_OP => $op,
-			'params' => self::normalizeOperands(self::OPERATORS[$op], $node, $path),
-			'factParams' => self::normalizeFactParams($node, $path),
+			'params' => $params,
+			'factParams' => $factParams,
 			self::KEY_UNKNOWN_AS => $unknownAs,
 		];
 	}
 
 	/**
-	 * @return array{values?: list<scalar>, from?: int|float|string, to?: int|float|string}
+	 * @return array{values?: list<scalar>, from?: int|float|string, to?: int|float|string}|null
 	 * @throws ManifestException
 	 */
-	private static function normalizeOperands(Operator $operator, array $node, string $path): array
+	private static function checkOperands(Operator $operator, array $node, string $path, ManifestFaults $faults): ?array
 	{
 		$isSet = $operator === Operator::InSet || $operator === Operator::Enumeration;
 		$foreign = $isSet ? [Condition::PARAM_FROM, Condition::PARAM_TO] : [Condition::PARAM_VALUES];
+		$isValid = true;
 		foreach ($foreign as $key)
 		{
 			if (isset($node[$key]))
 			{
-				throw new ManifestException(
-					$path . '.' . $key,
-					'the operator "' . $node[self::KEY_OP] . '" takes no "' . $key . '"',
-				);
+				$faults->add($path . '.' . $key, 'the operator "' . $node[self::KEY_OP] . '" takes no "' . $key . '"');
+				$isValid = false;
 			}
 		}
 
-		if ($isSet)
+		$operands = $isSet
+			? self::checkValues($node, $path, $faults)
+			: self::checkBounds($operator, $node, $path, $faults)
+		;
+
+		return $isValid ? $operands : null;
+	}
+
+	/**
+	 * @return array{values: list<scalar>}|null
+	 * @throws ManifestException
+	 */
+	private static function checkValues(array $node, string $path, ManifestFaults $faults): ?array
+	{
+		$values = $node[Condition::PARAM_VALUES] ?? null;
+		$valuesPath = $path . '.' . Condition::PARAM_VALUES;
+		if (!is_array($values) || $values === [] || !array_is_list($values))
 		{
-			$values = $node[Condition::PARAM_VALUES] ?? null;
-			$valuesPath = $path . '.' . Condition::PARAM_VALUES;
-			if (!is_array($values) || $values === [] || !array_is_list($values))
-			{
-				throw new ManifestException($valuesPath, 'values must be a non-empty list');
-			}
+			$faults->add($valuesPath, 'values must be a non-empty list');
 
-			$checked = [];
-			foreach ($values as $index => $value)
-			{
-				if (!is_scalar($value))
-				{
-					throw new ManifestException($valuesPath . '[' . $index . ']', 'a value must be a scalar');
-				}
-
-				$checked[] = $value;
-			}
-
-			return [Condition::PARAM_VALUES => $checked];
+			return null;
 		}
 
+		$checked = [];
+		$isValid = true;
+		foreach ($values as $index => $value)
+		{
+			if (!is_scalar($value))
+			{
+				$faults->add($valuesPath . '[' . $index . ']', 'a value must be a scalar');
+				$isValid = false;
+
+				continue;
+			}
+
+			$checked[] = $value;
+		}
+
+		return $isValid ? [Condition::PARAM_VALUES => $checked] : null;
+	}
+
+	/**
+	 * Whether the range has a bound and its bounds are in order is not checked when a bound is bad.
+	 *
+	 * @return array{from?: int|float|string, to?: int|float|string}|null
+	 * @throws ManifestException
+	 */
+	private static function checkBounds(Operator $operator, array $node, string $path, ManifestFaults $faults): ?array
+	{
 		$bounds = [];
+		$isValid = true;
 		foreach ([Condition::PARAM_FROM, Condition::PARAM_TO] as $key)
 		{
 			if (!isset($node[$key]))
@@ -400,18 +571,35 @@ final class ConditionParser
 				continue;
 			}
 
-			$bounds[$key] = self::checkBound($operator, $node[$key], $path . '.' . $key);
+			$bound = self::checkBound($operator, $node[$key], $path . '.' . $key, $faults);
+			if ($bound === null)
+			{
+				$isValid = false;
+
+				continue;
+			}
+
+			$bounds[$key] = $bound;
+		}
+
+		if (!$isValid)
+		{
+			return null;
 		}
 
 		if ($bounds === [])
 		{
-			throw new ManifestException($path, 'a range needs "from", "to" or both');
+			$faults->add($path, 'a range needs "from", "to" or both');
+
+			return null;
 		}
 
 		if (isset($bounds[Condition::PARAM_FROM], $bounds[Condition::PARAM_TO])
 			&& $bounds[Condition::PARAM_FROM] > $bounds[Condition::PARAM_TO])
 		{
-			throw new ManifestException($path, '"from" is past "to"');
+			$faults->add($path, '"from" is past "to"');
+
+			return null;
 		}
 
 		return $bounds;
@@ -420,9 +608,15 @@ final class ConditionParser
 	/**
 	 * A bound of a range: a date YYYY-MM-DD for a range of dates, a number for any other.
 	 *
+	 * @return int|float|string|null the bound, null when it is bad
 	 * @throws ManifestException
 	 */
-	private static function checkBound(Operator $operator, mixed $bound, string $path): int|float|string
+	private static function checkBound(
+		Operator $operator,
+		mixed $bound,
+		string $path,
+		ManifestFaults $faults,
+	): int|float|string|null
 	{
 		if ($operator === Operator::DateRange)
 		{
@@ -431,7 +625,9 @@ final class ConditionParser
 				return $bound;
 			}
 
-			throw new ManifestException($path, 'a bound must be a date YYYY-MM-DD');
+			$faults->add($path, 'a bound must be a date YYYY-MM-DD');
+
+			return null;
 		}
 
 		if (is_int($bound) || is_float($bound))
@@ -439,16 +635,19 @@ final class ConditionParser
 			return $bound;
 		}
 
-		throw new ManifestException($path, 'a bound must be a number');
+		$faults->add($path, 'a bound must be a number');
+
+		return null;
 	}
 
 	/**
-	 * @return array<string, self::PORTAL_CREATED_AT> parameter => its symbolic value
+	 * @return array<string, self::PORTAL_CREATED_AT>|null parameter => its symbolic value
 	 * @throws ManifestException
 	 */
-	private static function normalizeFactParams(array $node, string $path): array
+	private static function checkFactParams(array $node, string $path, ManifestFaults $faults): ?array
 	{
 		$params = [];
+		$isValid = true;
 		foreach (self::PARAMS as $name => $symbols)
 		{
 			if (!isset($node[$name]))
@@ -459,16 +658,16 @@ final class ConditionParser
 			$symbol = array_search($node[$name], $symbols, true);
 			if ($symbol === false)
 			{
-				throw new ManifestException(
-					$path . '.' . $name,
-					'the parameter takes ' . implode(', ', $symbols) . ' only',
-				);
+				$faults->add($path . '.' . $name, 'the parameter takes ' . implode(', ', $symbols) . ' only');
+				$isValid = false;
+
+				continue;
 			}
 
 			$params[$name] = $symbols[$symbol];
 		}
 
-		return $params;
+		return $isValid ? $params : null;
 	}
 
 	/**
@@ -551,16 +750,21 @@ final class ConditionParser
 
 	/**
 	 * @param string[] $known
+	 * @return bool whether every key of the node is known; each unknown one is a fault
 	 * @throws ManifestException
 	 */
-	private static function assertKnownKeys(array $node, array $known, string $path): void
+	private static function checkKnownKeys(array $node, array $known, string $path, ManifestFaults $faults): bool
 	{
+		$isKnown = true;
 		foreach (array_keys($node) as $key)
 		{
 			if (!in_array($key, $known, true))
 			{
-				throw new ManifestException($path . '.' . $key, 'unknown key');
+				$faults->add($path . '.' . $key, 'unknown key');
+				$isKnown = false;
 			}
 		}
+
+		return $isKnown;
 	}
 }

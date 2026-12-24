@@ -8,6 +8,7 @@ use Bitrix\StaffTrack\Dictionary\EmployeeOfficeCardStatus;
 use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Item\EmployeeLocationBlock;
 use Bitrix\StaffTrack\Item\EmployeeOfficeCard;
+use Bitrix\StaffTrack\Item\EmployeeProfileBlock;
 use Bitrix\StaffTrack\Provider\UserProvider;
 use Bitrix\StaffTrack\Public\Services\EmployeeRouteAccessService;
 use Bitrix\StaffTrack\Public\Services\PointSnapshot;
@@ -29,45 +30,88 @@ class EmployeeLocationBlockProvider
 			return null;
 		}
 
+		[$block] = $this->resolveBlock($viewerId, $employeeId, $allowSnapshotRender, false);
+
+		return $block;
+	}
+
+	public function getProfileBlock(
+		int $viewerId,
+		int $employeeId,
+		bool $allowSnapshotRender = false,
+	): EmployeeProfileBlock
+	{
+		if (!$this->areOfficesAvailable())
+		{
+			return EmployeeProfileBlock::none();
+		}
+
+		[$block, $card] = $this->resolveBlock($viewerId, $employeeId, $allowSnapshotRender, true);
+		$currentOfficeCard = $card?->status === EmployeeOfficeCardStatus::AVAILABLE ? $card : null;
+
+		return new EmployeeProfileBlock(
+			$block,
+			$card !== null && $card->canAssign,
+			$currentOfficeCard?->officeId,
+			$currentOfficeCard?->title,
+		);
+	}
+
+	/**
+	 * @return array{?EmployeeLocationBlock, ?EmployeeOfficeCard}
+	 */
+	private function resolveBlock(
+		int $viewerId,
+		int $employeeId,
+		bool $allowSnapshotRender,
+		bool $isCardNeededOnRoute,
+	): array
+	{
 		if ($this->hasDayCheckInOfEmployee($employeeId) && $this->isLocationAvailable($viewerId, $employeeId))
 		{
 			$point = $this->getLatestDayPointOfEmployee($employeeId);
 			if ($point !== null)
 			{
-				return $this->makeRouteBlock(
-					$employeeId,
-					$point,
-					$allowSnapshotRender,
-					$this->getRouteUrl($employeeId, $this->getPointDate($point)),
-				);
+				return [
+					$this->makeRouteBlock(
+						$employeeId,
+						$point,
+						$allowSnapshotRender,
+						$this->getRouteUrl($employeeId, $this->getPointDate($point)),
+					),
+					$isCardNeededOnRoute ? $this->getOfficeCard($viewerId, $employeeId, false) : null,
+				];
 			}
 		}
 
 		$card = $this->getOfficeCard($viewerId, $employeeId, $allowSnapshotRender);
 		if ($card->status !== EmployeeOfficeCardStatus::AVAILABLE || $card->officeId === null)
 		{
-			return null;
+			return [null, $card];
 		}
 
 		$isRouteAvailable = $this->isRouteAvailable($viewerId, $employeeId);
 		$mapUrl = $isRouteAvailable ? $this->getRouteUrl($employeeId) : null;
 
-		return EmployeeLocationBlock::office(
-			$card->officeId,
-			$card->title,
-			$card->address,
-			$card->snapshotUrl,
-			$isRouteAvailable,
-			$mapUrl ?? $this->getOfficeUrl($card->officeId),
-			$card->presence,
-		);
+		return [
+			EmployeeLocationBlock::office(
+				$card->officeId,
+				$card->title,
+				$card->address,
+				$card->snapshotUrl,
+				$isRouteAvailable,
+				$mapUrl ?? $this->getOfficeUrl($card->officeId),
+				$card->presence,
+			),
+			$card,
+		];
 	}
 
 	public function hasBlock(int $viewerId, int $employeeId): bool
 	{
 		if (!$this->areOfficesAvailable())
 		{
-			return false;
+			return $this->isOfficesTariffLocked() && $viewerId > 0 && $this->isIntranetUser($viewerId);
 		}
 
 		if (
@@ -109,6 +153,10 @@ class EmployeeLocationBlockProvider
 		$latitude = (float)$point['lat'];
 		$longitude = (float)$point['lon'];
 		$address = trim((string)($point['address'] ?? ''));
+		if ($address === '' && $allowSnapshotRender)
+		{
+			$address = trim($this->resolvePointAddress($latitude, $longitude));
+		}
 		$time = (int)$point['time'];
 		$dateCreate = (string)($point['dateCreate'] ?? '');
 
@@ -122,6 +170,7 @@ class EmployeeLocationBlockProvider
 				: $this->getStoredPointSnapshotUrl($latitude, $longitude),
 			$mapUrl,
 			$this->getEmployeeAvatarUrl($employeeId),
+			(int)$point['id'],
 		);
 	}
 
@@ -169,7 +218,17 @@ class EmployeeLocationBlockProvider
 
 	protected function areOfficesAvailable(): bool
 	{
-		return (new OfficesAvailabilityProvider())->isAvailable();
+		return $this->getOfficesAvailability()->isAccessible();
+	}
+
+	protected function isOfficesTariffLocked(): bool
+	{
+		return $this->getOfficesAvailability()->isTariffLocked();
+	}
+
+	protected function getOfficesAvailability(): OfficesAvailabilityProvider
+	{
+		return new OfficesAvailabilityProvider();
 	}
 
 	protected function isIntranetUser(int $userId): bool
@@ -227,10 +286,24 @@ class EmployeeLocationBlockProvider
 		return (new PointSnapshot())->renderUrl($lat, $lon);
 	}
 
+	protected function resolvePointAddress(float $lat, float $lon): string
+	{
+		try
+		{
+			$result = (new GeoProvider($lat, $lon))->getAddress();
+		}
+		catch (\Throwable)
+		{
+			return '';
+		}
+
+		return $result->isSuccess() ? (string)($result->getData()['address'] ?? '') : '';
+	}
+
 	protected function getEmployeeAvatarUrl(int $employeeId): ?string
 	{
 		$user = UserProvider::getInstance()->getUsers([$employeeId])->getValues()[0] ?? null;
-		$avatarUrl = $user?->avatar ?? '';
+		$avatarUrl = $user->avatar ?? '';
 
 		return $avatarUrl === '' ? null : $avatarUrl;
 	}

@@ -9,10 +9,12 @@ use Bitrix\BIConnector\Access\Table\TableVisibilityService;
 use Bitrix\BIConnector\Access\TableGroup\SystemTableGroupMap;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDataset;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\Internal\Services\TableCell\CellRuleService;
 use Bitrix\BIConnector\Internal\Services\TableCell\TableCellService;
+use Bitrix\BIConnector\Internal\Services\TableLink\DefaultTableLinksInstaller;
 use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkService;
 use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\Crm\Model\Dynamic\Type as SmartProcessType;
@@ -63,6 +65,9 @@ use Bitrix\Main\Result;
  * really happened. A deletion that fails between the two leaves the binding alone. The table of an
  * automated solution needs none of this: its code is built from the primary the event itself brings.
  *
+ * A created smart process also gets the link of its product rows to its items: the batch of the default links
+ * expands the template only by the processes that exist when it is installed.
+ *
  * Nothing here is allowed to break the creation or the deletion of the entity: the handler answers
  * the event of another subsystem, so every failure ends in the module log instead of an exception.
  */
@@ -90,6 +95,46 @@ final class DynamicTableBindingHandler
 
 			return $entityTypeId > 0 ? self::bindSmartProcessTables($entityTypeId) : null;
 		});
+		self::run(static function () use ($event): ?Result {
+			$entityTypeId = self::resolveSmartProcessTypeId($event);
+
+			return $entityTypeId > 0 ? self::installSmartProcessLink($entityTypeId) : null;
+		});
+	}
+
+	/**
+	 * Links the product rows of the smart process to its items, the way the default links of the module do.
+	 *
+	 * @param int $entityTypeId Entity type id of the smart process.
+	 */
+	public static function installSmartProcessLink(int $entityTypeId): Result
+	{
+		$result = (new DefaultTableLinksInstaller())->installSmartProcessLink($entityTypeId);
+		if (($result->getData()['installed'] ?? []) !== [])
+		{
+			Application::getInstance()->addBackgroundJob(
+				[self::class, 'notifyLinkInstalled'],
+				[],
+				Application::JOB_PRIORITY_NORMAL,
+			);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Asks for the reset of the rights cache after a link of a smart process is installed, in a background job: past
+	 * the transaction of crm, where a failed write of the notifier, which it swallows, would abort the transaction
+	 * on PostgreSQL. The link narrows the rows only while the links are on.
+	 *
+	 * @internal Run as a background job by installSmartProcessLink().
+	 */
+	public static function notifyLinkInstalled(): void
+	{
+		if (Feature::isTableLinksEnabled())
+		{
+			PermissionCacheResetNotifier::notifyChanged();
+		}
 	}
 
 	public static function onAfterAutomatedSolutionAdd(Event $event): void

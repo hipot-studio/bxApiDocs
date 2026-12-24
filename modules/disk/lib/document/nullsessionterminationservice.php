@@ -10,4 +10,8 @@ class NullSessionTerminationService implements SessionTerminationService
 	public function terminateSessionsWithInsufficientRights(): void
 	{
 	}
+
+	public function terminateAllSessions(): void
+	{
+	}
 }

@@ -12,6 +12,7 @@ class Service implements IService
 	public const TYPE_YANDEX = 'yandex';
 	public const TYPE_YOOKASSA = 'yookassa';
 	public const TYPE_TBANK_BUSINESS = 'tbankbusiness';
+	public const TYPE_SBER_B2B = 'sberb2b';
 
 	/**
 	 * Get instance.
@@ -47,6 +48,7 @@ class Service implements IService
 			static::TYPE_YANDEX,
 			static::TYPE_YOOKASSA,
 			static::TYPE_TBANK_BUSINESS,
+			static::TYPE_SBER_B2B,
 		];
 	}
 

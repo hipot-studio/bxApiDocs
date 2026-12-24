@@ -18,6 +18,7 @@ use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\Service\Worktime\Violation\WorktimeViolation;
 use Bitrix\Timeman\Service\Worktime\Violation\WorktimeViolationParams;
 use Bitrix\Timeman\V2\Internal\Service\ReportTextNormalizerService;
+use Bitrix\Timeman\V2\Public\Provider\RecordStartDisplayProvider;
 use CBXFeatures;
 use CTimeManReportDaily;
 
@@ -263,7 +264,12 @@ class WorktimeRecordReportComponent extends Timeman\Component\BaseComponent
 		// must round-trip the employee's own clock, not the viewer's. Display (RECORDED_VALUE) may follow
 		// the display zone; it is not a source of form values.
 		$recordedStartForEdit = $record->buildRecordedStartDateTime();
+		$startMetadata = (new RecordStartDisplayProvider())->getByReadableRecords(
+			[(int)$record->getId() => (int)$employee->getId()],
+			(int)$this->currentUserId,
+		);
 		$this->arResult['FIELD_CELLS']['START'] = [
+			'START_METADATA' => $startMetadata[$record->getId()] ?? null,
 			'TITLE' => Loc::getMessage('JS_CORE_TMR_START_TITLE'),
 			'RECORDED_VALUE' => $this->timeHelper->convertUtcTimestampToHoursMinutesAmPm($recordForm->recordedStartTimestamp, $this->showingOffset),
 			'TIME_PICKER_INIT_TIME' => $this->timeHelper->convertSecondsToHoursMinutesAmPm(

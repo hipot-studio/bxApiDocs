@@ -5,8 +5,8 @@ namespace Bitrix\Mail\Helper\Message\Loader;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Dto\Message\SearchMessagesDto;
 use Bitrix\Mail\Helper\Label\LabelsFeature;
-use Bitrix\Mail\Helper\MailboxDirectoryHelper;
 use Bitrix\Mail\Helper\Message;
+use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
 use Bitrix\Mail\Internal\Service\Message\ClassificationLabel;
 use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\Main\ArgumentNullException;
@@ -84,8 +84,16 @@ class MessageFilter
 		$labelId = LabelsFeature::isEnabled() && isset($filterData['LABEL_ID'])
 			? (int)$filterData['LABEL_ID']
 			: 0;
+		$hasExplicitDir = isset($filterData['DIR'])
+			&& is_scalar($filterData['DIR'])
+			&& (string)$filterData['DIR'] !== ''
+		;
 		if ($labelId > 0)
 		{
+			if ($hasExplicitDir)
+			{
+				$this->addDir((string)$filterData['DIR']);
+			}
 			$this->addLabel($labelId);
 		}
 		elseif (self::detectAllMailMode($filterData))
@@ -212,7 +220,7 @@ class MessageFilter
 
 	/**
 	 * A scope the address columns are too expensive for: the list spans more than one mailbox. The folder
-	 * alone is no boundary here - a filter by label and the favorites section take it out as well, and
+	 * alone is no boundary here - a label without a folder and the favorites section span the mailbox, and
 	 * there the columns are still matched over the one mailbox they were opened in. What the gate keeps
 	 * them out of is the list of every mailbox the user has: the all-mail mode, which says so with
 	 * MD5_DIRS, and the favorites of the mobile client, which says so by the mailbox list alone.
@@ -441,20 +449,23 @@ class MessageFilter
 	}
 
 	/**
-	 * Messages bound to the label owned by $userId (defaults to the current user). Mutually exclusive
-	 * with the folder filter, so spam and trash are excluded explicitly, as favorites does it. The
-	 * label counter applies the same rule.
+	 * Messages bound to the label owned by $userId (defaults to the current user). An explicit folder
+	 * intersects the label; without one, spam and trash are excluded as in the label counter.
 	 */
-	public function addLabel(int $labelId, ?int $userId = null): self
+	public function addLabel(int $labelId, ?int $userId = null, bool $excludeSpamAndTrash = true): self
 	{
 		$this->filter[QueryBuilder::FILTER_KEY_LABEL] = [
 			'id' => $labelId,
 			'userId' => $userId ?? $this->userId ?? (int)CurrentUser::get()->getId(),
 		];
 
-		unset($this->filter['=MESSAGE_UID.DIR_MD5'], $this->filter['@MESSAGE_UID.DIR_MD5']);
+		unset($this->filter['@MESSAGE_UID.DIR_MD5']);
 
-		$this->excludeDirs(MailboxDirectoryHelper::getSpamAndTrashDirsMd5ForMailboxes($this->mailboxIds));
+		if ($excludeSpamAndTrash && !isset($this->filter['=MESSAGE_UID.DIR_MD5']))
+		{
+			$roles = (new FolderRoleMapReader())->readSpamAndTrash($this->mailboxIds);
+			$this->addDirectoryScopes($roles->excludedByMailbox());
+		}
 
 		return $this;
 	}

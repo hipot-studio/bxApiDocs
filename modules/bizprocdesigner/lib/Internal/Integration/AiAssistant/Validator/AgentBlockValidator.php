@@ -132,7 +132,12 @@ final class AgentBlockValidator
 		// memoized registry rather than resolving restricted names of its own; the sub-action describer is the one of
 		// the run when the graph pass hands it, a describer of the nested validator's own otherwise.
 		$this->complexRulesValidator = $complexRulesValidator
-			?? new AgentComplexRulesValidator($context, $this->restrictedSettings, $subActionDescriber)
+			?? new AgentComplexRulesValidator(
+				$context,
+				$this->restrictedSettings,
+				$subActionDescriber,
+				$this->ancestorIndex,
+			)
 		;
 	}
 
@@ -358,6 +363,7 @@ final class AgentBlockValidator
 					"$path.rules",
 					$documentType,
 					is_string($type) ? $type : null,
+					is_string($id) ? $id : null,
 				);
 				$result->addErrors($rulesValidationResult->getErrors());
 				$validRules = $this->complexRulesValidator->getValidRules();
@@ -541,28 +547,39 @@ final class AgentBlockValidator
 			}
 
 			$referencedId = (string)($source[1] ?? '');
+			$hostId = null;
 			if (!$this->ancestorIndex->hasBlock($referencedId))
 			{
-				// An id the published version itself addresses is the server's own writing and not the agent's
-				// invention: the child of a complex node's sub-action is one of those, and it is no block of any
-				// graph. Refusing it would cost every template built that way its round-trip, so only an id
-				// nobody but the agent could have written is refused.
-				if (!$this->isAddressedByPublishedVersion($referencedId))
+				$hostId = $this->ancestorIndex->ownerOf($referencedId);
+				if ($hostId === null)
 				{
-					$result->addError(GraphError::at(
-						$path,
-						"{$path} addresses a block the graph does not carry",
-						GraphErrorCode::ExpressionBlockUnknown,
-					));
-				}
+					// An id the published version itself addresses is the server's own writing and not the agent's
+					// invention: the child of a complex node's sub-action is one of those, and it is no block of any
+					// graph. Refusing it would cost every template built that way its round-trip, so only an id
+					// nobody but the agent could have written is refused.
+					if (!$this->isAddressedByPublishedVersion($referencedId))
+					{
+						$filterHostId = $this->ancestorIndex->filterOwnerOf($referencedId);
+						$result->addError(GraphError::at(
+							$path,
+							$filterHostId === null
+								? "{$path} addresses a block the graph does not carry"
+								: "{$path} addresses a filter id, which is no source of an expression:"
+									. " the results of a filter belong to its complex node, address them as"
+									. " {=$filterHostId:$referencedId} or {=$filterHostId:{$referencedId}_all}",
+							GraphErrorCode::ExpressionBlockUnknown,
+						));
+					}
 
-				continue;
+					continue;
+				}
 			}
 
+			$ancestorId = $hostId ?? $referencedId;
 			// A block addressing itself reads the results of its own node filter, which the runtime resolves
 			// inside the very node ({@see \Bitrix\BizprocDesigner\Internal\Service\NodeFilter\FoundItemsService});
 			// that is not a value produced before the node and is not held to the ancestor rule.
-			if ($referencedId !== $consumerId && !$this->ancestorIndex->isAncestorOf($referencedId, $consumerId))
+			if ($ancestorId !== $consumerId && !$this->ancestorIndex->isAncestorOf($ancestorId, $consumerId))
 			{
 				$result->addError(GraphError::at(
 					$path,
@@ -570,6 +587,11 @@ final class AgentBlockValidator
 					GraphErrorCode::ExpressionBlockNotAncestor,
 				));
 
+				continue;
+			}
+
+			if ($hostId !== null)
+			{
 				continue;
 			}
 
@@ -835,9 +857,9 @@ final class AgentBlockValidator
 	 * ({@see ValidationContext::$handedPoolIds}). Such a block is carried rather than authored - the write takes the
 	 * pool from the bound graph whole - so its title, settings and description are not judged and not kept, and
 	 * neither the catalog nor its EXCLUDED barrier is asked: the pool the agent was handed is the one it sends back
-	 * whatever the rollout flag says and whether or not it was ever published. Under any other id the agent authors
-	 * a new pool, which only the rollout flag allows ({@see ValidationContext::$poolAuthoringAvailable}); without it
-	 * the block is refused as a type it cannot use.
+	 * whether or not it was ever published. Under any other id the agent authors a new pool, which only the entry
+	 * allows ({@see ValidationContext::$poolAuthoringAvailable}); without it the block is refused as a type it
+	 * cannot use.
 	 */
 	private function validatePool(mixed $id, string $type, mixed $title, string $path, array $blackListIds): Result
 	{
@@ -874,7 +896,7 @@ final class AgentBlockValidator
 	 * A pool the agent adds. The server builds it from the description of the activity - its size and one empty
 	 * lane - so only the id and the title are the agent's: the id is judged by the rules of any block, the occupied
 	 * id rule included, and the title as the title of any block. Settings, description and preset are not read, and
-	 * neither the cache of descriptions nor its lifting of EXCLUDED is asked: the rollout flag has already answered.
+	 * neither the cache of descriptions nor its lifting of EXCLUDED is asked: the entry has already answered.
 	 * The mark on the block is what layout, converter and frame check tell a new pool by.
 	 */
 	private function validateNewPool(mixed $id, string $type, mixed $title, string $path, array $blackListIds): Result

@@ -232,6 +232,9 @@ abstract class Service
 		$this->dataSourceConnectors = null;
 		$this->dataSourceConnectorMemo = [];
 		$this->missingDataSources = [];
+		// The keys of the parent rows of links are remembered for the request only: the rows of the parent change
+		// without the fingerprint of the rules changing.
+		DataSourceConnector\Rls\RlsLinkKeyReader::reset();
 	}
 
 	/**

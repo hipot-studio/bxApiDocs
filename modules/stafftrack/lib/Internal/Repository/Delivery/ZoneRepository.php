@@ -27,6 +27,7 @@ use Bitrix\StaffTrack\Internal\Service\Delivery\ZoneGeometry;
  *     parts: array,
  *     bbox: array{minLat: float, maxLat: float, minLon: float, maxLon: float},
  *     driverIds: list<int>,
+ *     baseId: int|null,
  * }
  */
 class ZoneRepository
@@ -35,8 +36,25 @@ class ZoneRepository
 	/** The zones whose drivers one query reads. */
 	private const DRIVER_READ_CHUNK = 500;
 
+	/**
+	 * Whether any zone is stored, read once a hit: every card of a visit in the timeline of a deal asks it. Null — not
+	 * read yet, or a zone was added or deleted since.
+	 */
+	private static ?bool $hasAny = null;
+
 	public function __construct(private readonly ZoneGeometry $geometry = new ZoneGeometry())
 	{
+	}
+
+	/**
+	 * Whether at least one zone is stored, whatever its parts: read once a hit and again after this repository adds
+	 * or deletes a zone.
+	 */
+	public function hasAny(): bool
+	{
+		self::$hasAny ??= is_array(ZoneTable::query()->setSelect(['ID'])->setLimit(1)->fetch());
+
+		return self::$hasAny;
 	}
 
 	/**
@@ -66,7 +84,8 @@ class ZoneRepository
 	 *     color: string,
 	 *     parts: list<list<array{float|int, float|int}>>,
 	 *     createdBy: int,
-	 * } $fields valid parts; the author is written only when the zone is added
+	 * } $fields valid parts; the author is written only when the zone is added; the base is not written here:
+	 *     {@see bindBase()}, {@see bindUnbound()} and {@see unbindBase()} own the column
 	 * @param int[] $driverIds unique
 	 * @return int identifier of the zone
 	 * @throws PersistenceException
@@ -88,6 +107,7 @@ class ZoneRepository
 		{
 			$row['CREATED_BY'] = $fields['createdBy'];
 			$addResult = ZoneTable::add($row);
+			self::$hasAny = null;
 			$this->check($addResult, 'add the zone');
 			$id = (int)$addResult->getId();
 		}
@@ -111,7 +131,69 @@ class ZoneRepository
 	public function delete(int $id): void
 	{
 		$this->replaceDrivers($id, []);
-		$this->check(ZoneTable::delete($id), 'delete the zone ' . $id);
+		$deleteResult = ZoneTable::delete($id);
+		self::$hasAny = null;
+		$this->check($deleteResult, 'delete the zone ' . $id);
+	}
+
+	/**
+	 * The given zones start from the base, whichever base they had; the zones of the base that are not given are left
+	 * without one.
+	 *
+	 * @param list<int> $zoneIds
+	 * @throws PersistenceException
+	 */
+	public function bindBase(int $baseId, array $zoneIds): void
+	{
+		$zoneIds = array_values(array_unique(array_map('intval', $zoneIds)));
+
+		$stored = ZoneTable::query()->setSelect(['ID'])->where('BASE_ID', $baseId)->fetchAll();
+		$leftOut = array_diff(array_map(static fn (array $row): int => (int)$row['ID'], $stored), $zoneIds);
+		foreach ($leftOut as $zoneId)
+		{
+			$this->writeBase($zoneId, null);
+		}
+
+		foreach ($zoneIds as $zoneId)
+		{
+			$this->writeBase($zoneId, $baseId);
+		}
+	}
+
+	/**
+	 * Every zone without a base starts from this one.
+	 *
+	 * @throws PersistenceException
+	 */
+	public function bindUnbound(int $baseId): void
+	{
+		$free = ZoneTable::query()->setSelect(['ID'])->whereNull('BASE_ID')->fetchAll();
+		foreach ($free as $row)
+		{
+			$this->writeBase((int)$row['ID'], $baseId);
+		}
+	}
+
+	/**
+	 * The zones of the base are left without one.
+	 *
+	 * @throws PersistenceException
+	 */
+	public function unbindBase(int $baseId): void
+	{
+		$stored = ZoneTable::query()->setSelect(['ID'])->where('BASE_ID', $baseId)->fetchAll();
+		foreach ($stored as $row)
+		{
+			$this->writeBase((int)$row['ID'], null);
+		}
+	}
+
+	/**
+	 * @throws PersistenceException
+	 */
+	private function writeBase(int $zoneId, ?int $baseId): void
+	{
+		$this->check(ZoneTable::update($zoneId, ['BASE_ID' => $baseId]), 'bind the zone ' . $zoneId . ' to a base');
 	}
 
 	/**
@@ -149,7 +231,9 @@ class ZoneRepository
 	private function read(?int $id): array
 	{
 		$query = ZoneTable::query()
-			->setSelect(['ID', 'TITLE', 'COLOR', 'PARTS', 'MIN_LAT', 'MAX_LAT', 'MIN_LON', 'MAX_LON'])
+			->setSelect([
+				'ID', 'TITLE', 'COLOR', 'PARTS', 'MIN_LAT', 'MAX_LAT', 'MIN_LON', 'MAX_LON', 'BASE_ID',
+			])
 			->setOrder(['ID' => 'ASC'])
 		;
 
@@ -182,6 +266,7 @@ class ZoneRepository
 					'maxLon' => (float)$row['MAX_LON'],
 				],
 				'driverIds' => [],
+				'baseId' => $row['BASE_ID'] === null ? null : (int)$row['BASE_ID'],
 			];
 		}
 

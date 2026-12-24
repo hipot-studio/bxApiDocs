@@ -752,10 +752,6 @@ class CVoxImplantConfig
 			$result["FORWARD_NUMBER"] = NormalizePhone($result['FORWARD_NUMBER'], 1);
 		}
 
-		if ($result['WORKTIME_DAYOFF_NUMBER'] <> '')
-		{
-			$result["WORKTIME_DAYOFF_NUMBER"] = NormalizePhone($result['WORKTIME_DAYOFF_NUMBER'], 1);
-		}
 		// check work time
 		$result['WORKTIME_SKIP_CALL'] = 'N';
 		if ($config['WORKTIME_ENABLE'] == 'Y')

@@ -596,37 +596,6 @@ class Helper
 		return \CMailbox::delete($id) ? '' : sprintf('Bitrix\Mail\Helper::deleteMailboxAgent(%u);', $id);
 	}
 
-	public static function resyncDomainUsersAgent()
-	{
-		$res = MailServicesTable::getList(array(
-			'filter' => array(
-				'=ACTIVE'       => 'Y',
-				'@SERVICE_TYPE' => array('domain', 'crdomain'),
-			)
-		));
-		while ($item = $res->fetch())
-		{
-			if ($item['SERVICE_TYPE'] == 'domain')
-			{
-				$lockName = sprintf('domain_users_sync_lock_%u', $item['ID']);
-				$syncLock = \Bitrix\Main\Config\Option::get('mail', $lockName, 0);
-
-				if ($syncLock < time()-3600)
-				{
-					\Bitrix\Main\Config\Option::set('mail', $lockName, time());
-					\CMailDomain2::getDomainUsers($item['TOKEN'], $item['SERVER'], $error, true);
-					\Bitrix\Main\Config\Option::set('mail', $lockName, 0);
-				}
-			}
-			else if ($item['SERVICE_TYPE'] == 'crdomain')
-			{
-				\CControllerClient::executeEvent('OnMailControllerResyncMemberUsers', array('DOMAIN' => $item['SERVER']));
-			}
-		}
-
-		return 'Bitrix\Mail\Helper::resyncDomainUsersAgent();';
-	}
-
 	public static function syncMailbox($id, &$error)
 	{
 		$mailboxHelper = Helper\Mailbox::createInstance($id, false);

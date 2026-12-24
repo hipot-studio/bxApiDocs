@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Internal\Service\Admission\Strategy;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\EventResult;
 use Bitrix\Rest\Internal\Exception\Admission\RestAccessDenialExceptionInterface;
 use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanException;
 use Bitrix\Rest\Internal\Exception\Payment\MarketSubscriptionRequiredException;
 use Bitrix\Rest\Internal\Exception\Payment\RestUnavailableException;
+use Bitrix\Rest\Internal\Service\Admission\AdmissionCheck;
 use Bitrix\Rest\Internal\Service\Admission\GrantingStrategyInterface;
+use Bitrix\Rest\Internal\Service\Admission\LiftedDenialDto;
 use Bitrix\Rest\Public\Event\RestAccessGrantEvent;
 
 final class EventGrantingStrategy implements GrantingStrategyInterface
@@ -32,19 +35,19 @@ final class EventGrantingStrategy implements GrantingStrategyInterface
 		$this->clientId = $clientId === '' ? null : $clientId;
 	}
 
-	public function grants(RestAccessDenialExceptionInterface $denial): bool
+	public function lift(RestAccessDenialExceptionInterface $denial, AdmissionCheck $deniedBy): array
 	{
 		try
 		{
 			$reason = self::DENIAL_REASONS[$denial::class] ?? null;
 			if ($reason === null)
 			{
-				return false;
+				return [];
 			}
 
 			if ($this->restServer === null)
 			{
-				return false;
+				return [];
 			}
 
 			$event = new RestAccessGrantEvent(
@@ -56,13 +59,39 @@ final class EventGrantingStrategy implements GrantingStrategyInterface
 			);
 			$event->send();
 
-			return $event->isGranted();
+			if (!$event->isGranted())
+			{
+				return [];
+			}
+
+			return $this->collectLiftedDenials($event->getResults(), $deniedBy, $reason);
 		}
 		catch (\Throwable $exception)
 		{
 			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 
-			return false;
+			return [];
 		}
+	}
+
+	private function collectLiftedDenials(array $results, AdmissionCheck $deniedBy, string $reason): array
+	{
+		$liftedDenials = [];
+		foreach ($results as $eventResult)
+		{
+			if ($eventResult->getType() === EventResult::SUCCESS)
+			{
+				$liftedDenials[] = new LiftedDenialDto($deniedBy, $reason, $this->resolveModuleId($eventResult));
+			}
+		}
+
+		return $liftedDenials;
+	}
+
+	private function resolveModuleId(EventResult $eventResult): ?string
+	{
+		$moduleId = $eventResult->getModuleId();
+
+		return is_string($moduleId) && $moduleId !== '' ? $moduleId : null;
 	}
 }

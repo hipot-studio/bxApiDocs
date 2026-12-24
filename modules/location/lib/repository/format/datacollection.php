@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Location\Repository\Format;
 
+use Bitrix\Location\Common\LanguageId;
 use Bitrix\Location\Entity\Address\FieldType;
 use Bitrix\Location\Entity\Format\TemplateType;
 use \Bitrix\Main\Localization\Loc;
@@ -15,10 +16,16 @@ class DataCollection
 	 */
 	public static function getAll(string $languageId): array
 	{
+		// Loc builds the lang file path from the language id, so an invalid id must not reach it
+		if (!LanguageId::isValid($languageId))
+		{
+			$languageId = '';
+		}
+
 		return [
 			'RU' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_RUS_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_RUS_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_RUS_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_RUS_DESCR', $languageId),
 				'delimiter' => ', ',
 				'sort' => 100,
 				'templateCollection' => [
@@ -33,50 +40,50 @@ class DataCollection
 					[
 						'sort' => 600,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 350,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_REGION', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_REGION', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
 			],
 			'EU' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_EU_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_EU_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_EU_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_EU_DESCR', $languageId),
 				'delimiter' => ' ',
 				'sort' => 200,
 				'templateCollection' => [
@@ -92,51 +99,51 @@ class DataCollection
 					[
 						'sort' => 600,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 350,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_REGION', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_REGION', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
 			],
 			//todo: state
 			'US' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_US_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_US_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_US_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_US_DESCR', $languageId),
 				'delimiter' => ' ',
 				'sort' => 300,
 				'templateCollection' => [
@@ -152,50 +159,50 @@ class DataCollection
 					[
 						'sort' => 700,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 600,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_REGION', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_REGION', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
 			],
 			'UK' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_UK_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_UK_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_UK_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_UK_DESCR', $languageId),
 				'delimiter' => ' ',
 				'sort' => 400,
 				'templateCollection' => [
@@ -211,38 +218,38 @@ class DataCollection
 					[
 						'sort' => 400,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
 			],
 			'RU_2' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_RUS_2_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_RUS_2_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_RUS_2_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_RUS_2_DESCR', $languageId),
 				'delimiter' => ', ',
 				'sort' => 500,
 				'templateCollection' => [
@@ -258,50 +265,50 @@ class DataCollection
 					[
 						'sort' => 600,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 350,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_REGION', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_REGION', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
 			],
 			'BR' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_BR_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_BR_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_BR_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_BR_DESCR', $languageId),
 				'delimiter' => ', ',
 				'sort' => 600,
 				'templateCollection' => [
@@ -317,56 +324,56 @@ class DataCollection
 					[
 						'sort' => 800,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 700,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 600,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::SUB_LOCALITY_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_SUB_LOCALITY_LEVEL_1_NEIGHBORHOOD', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_SUB_LOCALITY_LEVEL_1_NEIGHBORHOOD', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2_MUNICIPALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2_MUNICIPALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_STATE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_STATE', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 				]
 			],
 			'DE' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_DE_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_EU_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_DE_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_EU_DESCR', $languageId),
 				'delimiter' => ' ',
 				'sort' => 700,
 				'templateCollection' => [
@@ -381,38 +388,38 @@ class DataCollection
 					[
 						'sort' => 100,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 				]
 			],
 			'UZ' => [
-				'name' => Loc::getMessage('LOCATION_REPO_FRMT_UZ_NAME', null, $languageId),
-				'description' => Loc::getMessage('LOCATION_REPO_FRMT_UZ_DESCR', null, $languageId),
+				'name' => self::getMessage('LOCATION_REPO_FRMT_UZ_NAME', $languageId),
+				'description' => self::getMessage('LOCATION_REPO_FRMT_UZ_DESCR', $languageId),
 				'delimiter' => ', ',
 				'sort' => 800,
 				'templateCollection' => [
@@ -428,43 +435,43 @@ class DataCollection
 					[
 						'sort' => 600,
 						'type' => FieldType::ADDRESS_LINE_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_2', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 500,
 						'type' => FieldType::ADDRESS_LINE_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADDR_1', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADDR_1', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 400,
 						'type' => FieldType::LOCALITY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_LOCALITY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_LOCALITY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 350,
 						'type' => FieldType::ADM_LEVEL_2,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_ADM_LEVEL_2', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 300,
 						'type' => FieldType::ADM_LEVEL_1,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_REGION', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_REGION', $languageId),
 						'description' =>''
 					],
 					[
 						'sort' => 200,
 						'type' => FieldType::COUNTRY,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_COUNTRY', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_COUNTRY', $languageId),
 						'description' => ''
 					],
 					[
 						'sort' => 100,
 						'type' => FieldType::POSTAL_CODE,
-						'name' => Loc::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', null, $languageId),
+						'name' => self::getMessage('LOCATION_REPO_FRMT_POSTAL_CODE', $languageId),
 						'description' => ''
 					]
 				]
@@ -481,5 +488,20 @@ class DataCollection
 	{
 		$data = self::getAll($languageId);
 		return $data[$code] ?? null;
+	}
+
+	/**
+	 * @param string $code
+	 * @param string $languageId Language id checked by getAll(), empty for an invalid one.
+	 * @return string|null
+	 */
+	private static function getMessage(string $code, string $languageId): ?string
+	{
+		if ($languageId === '')
+		{
+			return '';
+		}
+
+		return Loc::getMessage($code, null, $languageId);
 	}
 }

@@ -107,7 +107,7 @@ class Category extends Base
 		}
 
 		$entity = Entity::getInstance(\CCrmOwnerType::ResolveName($entityTypeId));
-		$userId = (int)$this->getCurrentUser()->getId();
+		$userId = (int)$this->getCurrentUser()?->getId();
 
 		$searchRestriction = \Bitrix\Crm\Restriction\RestrictionManager::getSearchLimitRestriction();
 		$infoHelperId = $searchRestriction->getMobileInfoHelperId();
@@ -400,6 +400,16 @@ class Category extends Base
 	private function updateStageSorts(Factory $factory, int $categoryId, array $stages): bool
 	{
 		$entityId = $factory->getStagesEntityId($categoryId);
+		if (empty($stages))
+		{
+			return true;
+		}
+
+		if ($entityId === null)
+		{
+			$this->addError(ErrorCode::getEntityTypeNotSupportedError($factory->getEntityTypeId()));
+			return false;
+		}
 
 		foreach ($stages as $stage)
 		{
@@ -529,7 +539,7 @@ class Category extends Base
 	 * @param Factory $factory
 	 * @param int $categoryId
 	 * @param array $params
-	 * @return Dto\StageCounter[]|null
+	 * @return array{stages: Dto\StageCounter[]}|null
 	 */
 	public function getCountersAction(Factory $factory, int $categoryId, array $params = []): ?array
 	{
@@ -568,7 +578,7 @@ class Category extends Base
 		];
 	}
 
-	private function getPreparedFilterParams(array $params, Kanban $kanban, Factory $factory): array
+	private function getPreparedFilterParams(array $params, Crm\Kanban $kanban, Factory $factory): array
 	{
 		$filterParams = [];
 		$filter = $params['filter'];
@@ -609,7 +619,7 @@ class Category extends Base
 		return $filterParams;
 	}
 
-	private function getAccess($permissions): string
+	private function getAccess(array $permissions): string
 	{
 		$access = null;
 		array_walk_recursive($permissions, static function ($item) use (&$access) {
@@ -653,7 +663,7 @@ class Category extends Base
 		return \Bitrix\Crm\StatusTable::update($stageId, $fields);
 	}
 
-	private function getCategoryList(Factory $factory): ?Dto\CategoryList
+	private function getCategoryList(Factory $factory): Dto\CategoryList
 	{
 		$categories = [];
 		$restrictions = [];
@@ -695,7 +705,7 @@ class Category extends Base
 				$categoryData['counter'] = Counter\EntityCounterFactory::create(
 					$factory->getEntityTypeId(),
 					Counter\EntityCounterType::ALL,
-					$this->getCurrentUser()->getId(),
+					$this->getCurrentUser()?->getId(),
 					['DEAL_CATEGORY_ID' => $categoryId]
 				)->getValue();
 			}
@@ -706,7 +716,7 @@ class Category extends Base
 		if ($factory->getEntityName() === \CCrmOwnerType::DealName)
 		{
 			$dealCategoryLimitRestriction = RestrictionManager::getDealCategoryLimitRestriction();
-			if ($dealCategoryLimitRestriction)
+			if ($dealCategoryLimitRestriction instanceof Crm\Restriction\DealCategoryLimitRestriction)
 			{
 				$restrictions[] = [
 					'id' => $dealCategoryLimitRestriction->getMobileInfoHelperId(),

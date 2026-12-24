@@ -7,8 +7,6 @@ namespace Bitrix\Disk\Controller;
 use Bitrix\Disk\Internal\Dto\Audit\AuditFilter;
 use Bitrix\Disk\Internal\Service\Audit\AuditAccessService;
 use Bitrix\Disk\Internal\Service\Audit\AuditAvailabilityService;
-use Bitrix\Disk\Internal\Service\Audit\AuditPageInstanceTokenCodec;
-use Bitrix\Disk\Internal\Service\Audit\AuditPageOpenedRecorder;
 use Bitrix\Disk\Internal\Service\Audit\AuditQueryService;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\Authentication;
@@ -30,7 +28,6 @@ final class Audit extends Controller
 	public const ERROR_AUDIT_LICENSE_UNAVAILABLE = 'AUDIT_LICENSE_UNAVAILABLE';
 	public const ERROR_INVALID_FILTER = 'INVALID_AUDIT_FILTER';
 	public const ERROR_NOT_FOUND = 'AUDIT_EVENT_NOT_FOUND';
-	public const ERROR_INVALID_PAGE_INSTANCE = 'INVALID_AUDIT_PAGE_INSTANCE';
 	public const ERROR_TEMPORARY = 'AUDIT_TEMPORARY_ERROR';
 
 	public function __construct(
@@ -38,8 +35,6 @@ final class Audit extends Controller
 		private readonly ?AuditQueryService $queryService = null,
 		private readonly ?AuditAvailabilityService $availabilityService = null,
 		private readonly ?AuditAccessService $accessService = null,
-		private readonly ?AuditPageInstanceTokenCodec $pageInstanceTokenCodec = null,
-		private readonly ?AuditPageOpenedRecorder $pageOpenedRecorder = null,
 	)
 	{
 		parent::__construct($request);
@@ -51,7 +46,6 @@ final class Audit extends Controller
 			'list' => ['prefilters' => $this->createPostPrefilters()],
 			'get' => ['prefilters' => $this->createPostPrefilters()],
 			'getFilterOptions' => ['prefilters' => $this->createPostPrefilters()],
-			'recordPageOpened' => ['prefilters' => $this->createPostPrefilters()],
 		];
 	}
 
@@ -128,60 +122,6 @@ final class Audit extends Controller
 		return $result->getData();
 	}
 
-	public function recordPageOpenedAction(string $pageInstanceId, CurrentUser $currentUser): ?array
-	{
-		if (!$this->checkReadAccess($currentUser))
-		{
-			return null;
-		}
-
-		try
-		{
-			$pageInstance = $this->getPageInstanceTokenCodec()->verify(
-				$pageInstanceId,
-				(int)$currentUser->getId(),
-			);
-			$result = $this->getPageOpenedRecorder()->record(
-				$pageInstance['instanceId'],
-				$pageInstance['issuedAt'],
-				$currentUser,
-			);
-		}
-		catch (InvalidArgumentException)
-		{
-			$this->addError($this->createError(
-				'Invalid disk audit page instance.',
-				self::ERROR_INVALID_PAGE_INSTANCE,
-				422,
-			));
-
-			return null;
-		}
-		catch (Throwable)
-		{
-			$this->addError($this->createError(
-				'Disk audit page opening could not be recorded.',
-				self::ERROR_TEMPORARY,
-				503,
-			));
-
-			return null;
-		}
-
-		if (!$result->isSuccess())
-		{
-			$this->addError($this->createError(
-				'Disk audit page opening could not be recorded.',
-				self::ERROR_TEMPORARY,
-				503,
-			));
-
-			return null;
-		}
-
-		return ['recorded' => true];
-	}
-
 	private function checkReadAccess(CurrentUser $currentUser): bool
 	{
 		if (!$this->getAccessService()->isAdmin($currentUser))
@@ -238,16 +178,6 @@ final class Audit extends Controller
 	private function getAccessService(): AuditAccessService
 	{
 		return $this->accessService ?? ServiceLocator::getInstance()->get(AuditAccessService::class);
-	}
-
-	private function getPageInstanceTokenCodec(): AuditPageInstanceTokenCodec
-	{
-		return $this->pageInstanceTokenCodec ?? new AuditPageInstanceTokenCodec();
-	}
-
-	private function getPageOpenedRecorder(): AuditPageOpenedRecorder
-	{
-		return $this->pageOpenedRecorder ?? new AuditPageOpenedRecorder();
 	}
 
 	/**

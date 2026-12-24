@@ -11,7 +11,7 @@ use Bitrix\Sale\PayableShipmentItem;
 
 class Payment extends Base
 {
-	public function setPaidAction(int $documentId, string $value)
+	public function setPaidAction(int $documentId, string $value): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\Order\Payment::class,
@@ -23,7 +23,7 @@ class Payment extends Base
 		);
 	}
 
-	public function deleteAction(int $documentId)
+	public function deleteAction(int $documentId): mixed
 	{
 		return $this->forward(
 			\Bitrix\Crm\Controller\Order\Payment::class,

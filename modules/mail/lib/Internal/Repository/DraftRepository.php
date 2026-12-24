@@ -16,6 +16,8 @@ use Bitrix\Mail\Internals\DraftAttachmentTable;
 use Bitrix\Mail\Internals\DraftTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Diag\LoggerFactory;
+use Bitrix\Main\Error;
+use Bitrix\Main\Result;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Join;
@@ -31,6 +33,47 @@ class DraftRepository
 
 	private bool $lastSaveWasIdempotent = false;
 	private ?string $lastSaveFailure = null;
+
+	/** The consumer reads bindings and accepts the operation while the draft revision stays locked. */
+	public function withLockedActiveDraft(
+		int $userId,
+		int $draftId,
+		int $revision,
+		string $clientId,
+		callable $consumer,
+		string $contextType = DraftTable::CONTEXT_MAIL,
+	): Result
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$locked = $this->lockOwnedActiveDraftIds($userId, [$draftId], $contextType, $revision, $clientId);
+			if ($locked === [])
+			{
+				$connection->rollbackTransaction();
+
+				return (new Result())->addError(new Error('The draft revision is not available.', 'DRAFT_REVISION_CONFLICT'));
+			}
+			$result = $consumer($this->findActiveById($userId, $draftId, $contextType));
+			if ($result->isSuccess())
+			{
+				$connection->commitTransaction();
+			}
+			else
+			{
+				$connection->rollbackTransaction();
+			}
+
+			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+	}
 
 	public function findActiveById(int $userId, int $draftId, ?string $contextType = null): ?DraftView
 	{
@@ -1359,6 +1402,10 @@ class DraftRepository
 				'sourceFileIds' => array_values(array_unique(array_map(
 					'intval',
 					(array)($largeAttachment['sourceFileIds'] ?? $fileIds),
+				))),
+				'tokenFileIds' => array_values(array_unique(array_map(
+					'intval',
+					(array)($largeAttachment['tokenFileIds'] ?? $largeAttachment['sourceFileIds'] ?? $fileIds),
 				))),
 			];
 		}

@@ -5,6 +5,7 @@ namespace Bitrix\StaffTrack\Item;
 use Bitrix\Main\Type\Contract\Arrayable;
 use Bitrix\StaffTrack\Dictionary\EmployeeOfficeCardStatus;
 use Bitrix\StaffTrack\Dictionary\OfficePresence;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficesTariffRule;
 
 final class EmployeeOfficeCard implements Arrayable
 {
@@ -16,6 +17,8 @@ final class EmployeeOfficeCard implements Arrayable
 		public ?string $address = null,
 		public ?OfficePresence $presence = null,
 		public ?OfficeWorkingHours $workingHours = null,
+		public bool $canAssign = false,
+		public bool $canUnassign = false,
 	) {}
 
 	public static function available(
@@ -48,6 +51,27 @@ final class EmployeeOfficeCard implements Arrayable
 		return new self(EmployeeOfficeCardStatus::UNAVAILABLE);
 	}
 
+	public static function tariffLocked(): self
+	{
+		return new self(EmployeeOfficeCardStatus::TARIFF_LOCKED);
+	}
+
+	public function withCanAssign(bool $canAssign): self
+	{
+		$card = clone $this;
+		$card->canAssign = $canAssign;
+
+		return $card;
+	}
+
+	public function withCanUnassign(bool $canUnassign): self
+	{
+		$card = clone $this;
+		$card->canUnassign = $canUnassign;
+
+		return $card;
+	}
+
 	public function toArray(): array
 	{
 		return [
@@ -58,6 +82,12 @@ final class EmployeeOfficeCard implements Arrayable
 			'address' => $this->address,
 			'presence' => $this->presence?->value,
 			'workingHours' => $this->workingHours?->toArray(),
+			'featureId' => $this->status === EmployeeOfficeCardStatus::TARIFF_LOCKED
+				? OfficesTariffRule::CLOUD_FEATURE_ID
+				: null
+			,
+			'canAssign' => $this->canAssign,
+			'canUnassign' => $this->canUnassign,
 		];
 	}
 }

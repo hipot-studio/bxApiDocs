@@ -35,7 +35,7 @@ final readonly class TimeWindow
 	 */
 	public static function tryFrom(string $start, int $lengthHours): ?self
 	{
-		if ($lengthHours <= 0 || !preg_match('/^([01]?\d|2[0-3]):([0-5]\d)$/', $start, $matches))
+		if ($lengthHours <= 0 || !preg_match('/^([01]?\d|2[0-3]):([0-5]\d)$/D', $start, $matches))
 		{
 			return null;
 		}

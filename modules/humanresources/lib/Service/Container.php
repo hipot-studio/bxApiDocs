@@ -298,6 +298,11 @@ class Container
 		return self::getService('humanresources.service.hcmlink.salaryVacationApi');
 	}
 
+	public static function getHcmLinkSalaryVacationPinNotificationService(): Service\HcmLink\SalaryVacationPinNotificationService
+	{
+		return self::getService('humanresources.service.hcmlink.salaryVacationPinNotification');
+	}
+
 	public static function getHcmLinkPinService(): Service\HcmLink\PinService
 	{
 		return self::getService('humanresources.service.hcmlink.pin');

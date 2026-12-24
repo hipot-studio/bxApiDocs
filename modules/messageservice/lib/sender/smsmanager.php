@@ -95,6 +95,12 @@ class SmsManager
 				{
 					self::$senders[] = $sender;
 				}
+
+				$sender = new Sms\MaxBusiness();
+				if (Sms\MaxBusiness::isFeatureEnabled() && (Sms\MaxBusiness::isSupported() || $sender->isRegistered()))
+				{
+					self::$senders[] = $sender;
+				}
 			}
 
 			self::fireSendersEvent();
@@ -234,6 +240,22 @@ class SmsManager
 	}
 
 	/**
+	 * MAX writes only into the dialogs of the open line bound to CRM, so it cannot carry system SMS.
+	 */
+	private static function getUsableSystemSender(): ?Base
+	{
+		foreach (static::getSenders() as $sender)
+		{
+			if (!$sender instanceof Sms\MaxBusiness && $sender->canUse())
+			{
+				return $sender;
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * @return BaseConfigurable[]
 	 */
 	public static function getRegisteredSenderList(): array
@@ -263,7 +285,7 @@ class SmsManager
 	{
 		if (!$sender && !isset($messageFields['SENDER_ID']))
 		{
-			$sender = static::getUsableSender();
+			$sender = static::getUsableSystemSender();
 		}
 
 		if ($sender === null)
@@ -309,7 +331,11 @@ class SmsManager
 		}
 
 		$templateMessages = $templateMessageListResult->getData();
-		$sender = isset($fields['SENDER_ID']) ? static::getSenderById($fields['SENDER_ID']) : static::getUsableSender();
+		$sender = isset($fields['SENDER_ID']) ? static::getSenderById($fields['SENDER_ID']) : static::getUsableSystemSender();
+		if ($sender === null)
+		{
+			return $messageList;
+		}
 
 		/** @var \Bitrix\Main\SMS\Message $templateMessage */
 		foreach($templateMessages as $templateMessage)

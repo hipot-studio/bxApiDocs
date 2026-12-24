@@ -9,9 +9,11 @@ use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Dto\Audit\AuditSettingsState;
 use Bitrix\Disk\Internal\Enum\AuditRetentionPeriod;
+use Bitrix\Disk\Internal\Service\Environment;
 use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -52,6 +54,7 @@ final class AuditSettingsService
 	{
 		return AuditRetentionPeriod::fromStored(
 			$this->getStoredOption(Configuration::OPTION_AUDIT_RETENTION_PERIOD),
+			$this->isCloudPortal(),
 		);
 	}
 
@@ -65,6 +68,7 @@ final class AuditSettingsService
 		return new AuditSettingsState(
 			enabled: $availabilityService->isAuditEnabled(),
 			retentionPeriod: $this->getRetentionPeriod()->value,
+			availableRetentionPeriods: AuditRetentionPeriod::getAvailableValues($this->isCloudPortal()),
 			wasEverEnabled: $this->wasEverEnabled(),
 			canCollect: $availabilityService->canCollect(),
 			canView: $availabilityService->canView(),
@@ -126,7 +130,7 @@ final class AuditSettingsService
 
 	public function updateSettings(
 		?bool $enabled,
-		?string $retentionPeriod = AuditRetentionPeriod::DEFAULT_VALUE,
+		?string $retentionPeriod = null,
 		bool $confirmRetentionDecrease = false,
 		?CurrentUser $currentUser = null,
 		?AuditAvailabilityService $availabilityService = null,
@@ -137,9 +141,9 @@ final class AuditSettingsService
 		$result = new Result();
 		$availabilityService ??= new AuditAvailabilityService(settingsService: $this);
 		$newRetentionPeriod = $retentionPeriod === null ? null : AuditRetentionPeriod::tryFrom($retentionPeriod);
-		if ($retentionPeriod !== null && $newRetentionPeriod === null)
+		if ($retentionPeriod !== null && !$newRetentionPeriod?->isAvailable($this->isCloudPortal()))
 		{
-			return $result->addError(new Error('Unknown audit retention period.', self::ERROR_INVALID_RETENTION_PERIOD));
+			return $result->addError(new Error('Invalid audit retention period.', self::ERROR_INVALID_RETENTION_PERIOD));
 		}
 		if (!$availabilityService->isFeatureEnabled())
 		{
@@ -160,9 +164,7 @@ final class AuditSettingsService
 		try
 		{
 			$oldEnabled = $this->getStoredOption(Configuration::OPTION_AUDIT_ENABLED) === 'Y';
-			$oldRetentionPeriod = AuditRetentionPeriod::fromStored(
-				$this->getStoredOption(Configuration::OPTION_AUDIT_RETENTION_PERIOD),
-			);
+			$oldRetentionPeriod = $this->getStoredRetentionPeriod();
 			$enabled ??= $oldEnabled;
 			$newRetentionPeriod ??= $oldRetentionPeriod;
 			$retentionPeriod = $newRetentionPeriod->value;
@@ -306,6 +308,7 @@ final class AuditSettingsService
 			'state' => new AuditSettingsState(
 				enabled: $enabled,
 				retentionPeriod: $retentionPeriod,
+				availableRetentionPeriods: AuditRetentionPeriod::getAvailableValues($this->isCloudPortal()),
 				wasEverEnabled: $enabled
 					|| $this->getStoredOption(Configuration::OPTION_AUDIT_WAS_EVER_ENABLED) === 'Y',
 				canCollect: $availabilityService->isFeatureEnabled() && $enabled,
@@ -319,6 +322,11 @@ final class AuditSettingsService
 			'auditEventCreated' => $eventCodes !== [],
 			'auditEventCodes' => $eventCodes,
 		]);
+	}
+
+	private function isCloudPortal(): bool
+	{
+		return ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal();
 	}
 
 	private function compensateStoredOption(string $name, ?string $oldValue, string $writtenValue): void

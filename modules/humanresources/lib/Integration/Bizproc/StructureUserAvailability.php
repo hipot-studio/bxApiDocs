@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\HumanResources\Integration\Bizproc;
 
+use Bitrix\HumanResources\Internals\Repository\Query\RealUserFilter;
 use Bitrix\Main\UserTable;
 
 /**
@@ -23,10 +24,12 @@ class StructureUserAvailability
 			return [];
 		}
 
-		$rows = UserTable::getList([
-			'select' => ['ID'],
-			'filter' => ['=ACTIVE' => 'Y', '=IS_REAL_USER' => 'Y', '=ID' => $userIds],
-		]);
+		$query = UserTable::query()
+			->setSelect(['ID'])
+			->where('ACTIVE', true)
+			->whereIn('ID', $userIds)
+		;
+		$rows = RealUserFilter::applyToUserQuery($query)->exec();
 
 		$active = [];
 		while ($row = $rows->fetch())

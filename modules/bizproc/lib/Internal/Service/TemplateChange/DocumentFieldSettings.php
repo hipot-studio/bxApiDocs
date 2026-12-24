@@ -54,7 +54,7 @@ final class DocumentFieldSettings
 				continue;
 			}
 
-			$fields = $this->readDocumentFields($fieldsDocumentType->toArray());
+			$fields = $this->documentFields($fieldsDocumentType->toArray());
 			foreach ($values as $code => $value)
 			{
 				$settings[$prefix . $property . '.' . $code] = [
@@ -99,7 +99,7 @@ final class DocumentFieldSettings
 		}
 	}
 
-	private function readDocumentFields(array $documentType): array
+	public function documentFields(array $documentType): array
 	{
 		return $this->documentFields[implode('@', $documentType)] ??= self::readDocumentFieldsOnce($documentType);
 	}

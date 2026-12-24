@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Placement;
 
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Service\DashboardGroupService;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupBindingTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupScopeTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
@@ -21,10 +22,14 @@ final class PlacementOptions
 		$this->guard = $guard ?? new PlacementGuard();
 	}
 
-	public function options(int $dashboardId, Actor $actor, ?int $contextGroupId = null): Result
+	public function options(?int $dashboardId, Actor $actor, ?int $contextGroupId = null): Result
 	{
 		$isMember = false;
-		if ($contextGroupId !== null)
+		if ($dashboardId === null)
+		{
+			$result = $this->guard->forCreation($actor);
+		}
+		elseif ($contextGroupId !== null)
 		{
 			$isMember = SupersetDashboardGroupBindingTable::getCount([
 				'=DASHBOARD_ID' => $dashboardId, '=GROUP_ID' => $contextGroupId,
@@ -44,13 +49,19 @@ final class PlacementOptions
 			return (new Result())->setData(['dashboardId' => $dashboardId]);
 		}
 
-		$dashboard = $result->getData()['dashboard'];
+		$dashboard = $result->getData()['dashboard'] ?? null;
 		$controller = new AccessController($actor->userId);
 		$editableIds = array_map('intval', $controller->getAllowedGroupValue(
 			ActionDictionary::ACTION_BIC_DASHBOARD_EDIT,
 		) ?? []);
 		$canClearGroups = $controller->check(ActionDictionary::ACTION_BIC_SECTION_EDIT_DASHBOARD_RIGHTS);
-		if ($contextGroupId !== null)
+		if ($dashboardId === null)
+		{
+			$selected = DashboardGroupService::getDashboardCreateGroupIds(null, $editableIds);
+			$catalogIds = $editableIds;
+			$canClearGroups = false;
+		}
+		elseif ($contextGroupId !== null)
 		{
 			$selected = $isMember ? [$contextGroupId] : [];
 			$catalogIds = [$contextGroupId];
@@ -105,14 +116,14 @@ final class PlacementOptions
 		$canModifyScopes = $contextGroupId !== null && $isMember;
 
 		return (new Result())->setData([
-			'dashboardId' => $dashboardId,
+			...($dashboardId === null ? [] : ['dashboardId' => $dashboardId]),
 			'groups' => $groups,
 			'scopes' => $canModifyScopes ? $this->scopeNames($allowedScopes, $allowedScopes) : [],
 			'selectedGroupIds' => $selected,
 			'canClearGroups' => $canClearGroups,
 			'canModify' => true,
 			'canModifyScopes' => $canModifyScopes,
-			'published' => $dashboard->getStatus() === SupersetDashboardTable::DASHBOARD_STATUS_READY,
+			'published' => $dashboard !== null && $dashboard->getStatus() === SupersetDashboardTable::DASHBOARD_STATUS_READY,
 		]);
 	}
 

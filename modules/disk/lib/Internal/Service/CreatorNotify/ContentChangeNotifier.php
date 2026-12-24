@@ -36,6 +36,12 @@ final class ContentChangeNotifier
 			return;
 		}
 
+		// the overwritten author gets the conflict notification instead
+		if ($file->getLastVersion()?->getSyncConflictMark()?->overwrittenById === $recipientId)
+		{
+			return;
+		}
+
 		if (
 			$this->policy->filterOutsideAttachmentFolders([(int)$file->getId()]) === []
 			|| !$this->policy->canRead($file, $recipientId)

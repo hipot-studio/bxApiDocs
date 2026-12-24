@@ -103,6 +103,33 @@ final class AuditObjectEventProducer
 		));
 	}
 
+	public function publishGroupCopyStarted(
+		Folder $targetRoot,
+		int $sourceGroupId,
+		int $targetGroupId,
+		int $userId,
+	): Result
+	{
+		return AuditCaptureService::runFailOpen(function () use (
+			$targetRoot, $sourceGroupId, $targetGroupId, $userId,
+		): Result {
+			$names = (new AuditGroupNameResolver())->resolve([$sourceGroupId, $targetGroupId]);
+			$details = [
+				'sourceGroupId' => $sourceGroupId,
+				'targetGroupId' => $targetGroupId,
+				'sourceGroupName' => $names[$sourceGroupId] ?? null,
+				'targetGroupName' => $names[$targetGroupId] ?? null,
+			];
+
+			return $this->sendObjectEvent(
+				eventCode: AuditEventCode::GroupCopyStarted,
+				object: $targetRoot,
+				userId: $userId,
+				details: $details,
+			);
+		});
+	}
+
 	public function publishMarkedDeleted(BaseObject $object, ?int $deletedBy, int $deletedType): Result
 	{
 		return AuditCaptureService::runFailOpen(fn(): Result => $this->sendObjectEvent(

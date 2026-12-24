@@ -95,7 +95,7 @@ class CounterTable extends Entity\DataManager
 		$date = new DateTime();
 		$insert = ['CODE' => $code, 'VALUE' => $increment, 'DATE_UPDATE' => $date];
 		$update = [
-			'VALUE' => new DB\SqlExpression("?# + ?i", 'VALUE', $increment),
+			'VALUE' => new DB\SqlExpression("?#.?# + ?i", static::getTableName(), 'VALUE', $increment),
 			'DATE_UPDATE' => $date
 		];
 

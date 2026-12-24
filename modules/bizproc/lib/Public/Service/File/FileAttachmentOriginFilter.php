@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Public\Service\File;
 
 use Bitrix\Bizproc\Internal\Service\Activity\FileAttachmentOrigin;
+use Bitrix\Bizproc\Internal\Service\Activity\WorkflowFileSources;
 
 /**
  * The public point of the policy on the origin of `b_file` ids for other modules: an activity hands out a file
@@ -16,6 +17,12 @@ use Bitrix\Bizproc\Internal\Service\Activity\FileAttachmentOrigin;
  */
 final class FileAttachmentOriginFilter
 {
+	/**
+	 * The service property of an activity: ids of `b_file` the activity has read by itself from the file fields
+	 * of an element during this execution. It is trusted only for the activity classes on the map of bizproc.
+	 */
+	public const TRUSTED_FILE_IDS_PROPERTY = WorkflowFileSources::TRUSTED_FILE_IDS_PROPERTY;
+
 	/**
 	 * @param bool $documentFieldsOnly Only the file fields of the document are sources.
 	 * @return list<int> the admitted ids in the order of their first occurrence in $fileIds, without repeats

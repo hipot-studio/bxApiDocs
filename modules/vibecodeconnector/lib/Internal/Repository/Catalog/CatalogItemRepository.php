@@ -16,6 +16,7 @@ use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UserTable;
 use Bitrix\Main\Web\Json;
+use Bitrix\Main\Web\Uri;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemCollection;
@@ -335,29 +336,36 @@ class CatalogItemRepository
 		return $row === false ? null : $this->mapper->fromRow($row);
 	}
 
-	public function findIdByViewAddress(string $viewHost, string $viewPath): ?int
+	/** @return array<string, int> */
+	public function findIdsByViewHost(string $viewHost): array
 	{
-		if ($viewHost === '')
-		{
-			return null;
-		}
-
-		$urls = [];
+		$hostCondition = Query::filter()->logic('or');
+		$escapedHost = addcslashes($viewHost, '\\%_');
 		foreach (['https://', 'http://'] as $scheme)
 		{
-			$urls[] = $scheme . $viewHost . $viewPath;
-			$urls[] = $scheme . $viewHost . $viewPath . '/';
+			$hostCondition
+				->where('VIEW_URL', $scheme . $viewHost)
+				->whereLike('VIEW_URL', $scheme . $escapedHost . '/%')
+				->whereLike('VIEW_URL', $scheme . $escapedHost . '?%')
+				->whereLike('VIEW_URL', $scheme . $escapedHost . '#%')
+			;
 		}
 
-		$row = $this->buildFilterQuery((new CatalogItemFilter())->type(CatalogItemType::Application))
-			->setSelect(['ID'])
-			->whereIn('VIEW_URL', $urls)
+		$rows = $this->buildFilterQuery((new CatalogItemFilter())->type(CatalogItemType::Application))
+			->setSelect(['ID', 'VIEW_URL'])
+			->where($hostCondition)
 			->setOrder(['ID' => 'ASC'])
-			->setLimit(1)
-			->fetch()
+			->exec()
 		;
 
-		return $row === false ? null : (int)$row['ID'];
+		$ids = [];
+		while ($row = $rows->fetch())
+		{
+			$path = rtrim((new Uri($row['VIEW_URL']))->getPath(), '/');
+			$ids[$path] ??= (int)$row['ID'];
+		}
+
+		return $ids;
 	}
 
 	public function getReleaseTarget(

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Entity\Audit;
 
+use Bitrix\Disk\Internal\Service\Audit\AuditBulkDetails;
 use Bitrix\Disk\Internal\Service\Audit\AuditRightsDetails;
 use Bitrix\Main\Messenger\Entity\AbstractMessage;
 use Bitrix\Main\Messenger\Entity\MessageInterface;
@@ -56,7 +57,14 @@ final class AuditMessage extends AbstractMessage
 		$this->context = $context;
 		$this->target = $target;
 		$this->subject = $subject;
-		AuditRightsDetails::validate($event->eventCode, $details);
+		if (AuditBulkDetails::isBulkEvent($event->eventCode))
+		{
+			AuditBulkDetails::validate($details);
+		}
+		else
+		{
+			AuditRightsDetails::validate($event->eventCode, $details);
+		}
 		$this->details = $details;
 	}
 

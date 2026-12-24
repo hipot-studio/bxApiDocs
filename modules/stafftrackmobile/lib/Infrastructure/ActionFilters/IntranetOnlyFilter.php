@@ -12,7 +12,7 @@ use Bitrix\StaffTrack\Internal\Integration\Extranet\UserService as ExtranetUserS
 
 final class IntranetOnlyFilter extends Base
 {
-	public function onBeforeAction(Event $event)
+	public function onBeforeAction(Event $event): ?EventResult
 	{
 		if (\Bitrix\Main\Loader::includeModule('intranet') && !\Bitrix\Intranet\Util::isIntranetUser())
 		{
@@ -29,6 +29,8 @@ final class IntranetOnlyFilter extends Base
 
 			return new EventResult(EventResult::ERROR, null, null, $this);
 		}
+
+		return null;
 	}
 
 	private function isExternalUser(int $userId): bool

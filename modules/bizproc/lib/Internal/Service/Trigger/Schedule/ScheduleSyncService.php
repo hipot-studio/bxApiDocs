@@ -29,6 +29,8 @@ class ScheduleSyncService
 	public const TRIGGER_TYPE = 'ScheduledTrigger';
 	private const TRIGGER_NAME_COLUMN = 'triggerName';
 	private const PROPERTIES_COLUMN = 'properties';
+	// not the constant of the activity: an old activity file left in place must not break every schedule sync
+	private const PROPERTY_SPREAD_START = 'SpreadStart';
 
 	/**
 	 * Phrase of the refusal a person is shown when the schedule of a managed AI agent cannot be saved right now.
@@ -350,6 +352,7 @@ class ScheduleSyncService
 			byMonth: $byMonth,
 			byMonthDay: $byMonthDay,
 			byWeekDay: $byWeekDay,
+			spreadStart: \CBPHelper::getBool($properties[self::PROPERTY_SPREAD_START] ?? 'N'),
 		);
 	}
 

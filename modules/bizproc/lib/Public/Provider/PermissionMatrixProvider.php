@@ -161,7 +161,7 @@ final class PermissionMatrixProvider
 		$decodeBuilder = $this->builder(false);
 
 		$mappedUserGroups = [];
-		foreach (UserGroupDto::fromArrayList($userGroups) as $index => $userGroup)
+		foreach (UserGroupDto::fromArrayList($userGroups) as $userGroup)
 		{
 			$accessRights = [];
 			foreach ($userGroup->accessRights as $accessRight)
@@ -175,22 +175,18 @@ final class PermissionMatrixProvider
 				$accessRights[] = ['id' => (int)$model->actionId, 'value' => (int)$model->getValue()];
 			}
 
-			$mappedUserGroup = [
+			$members = [];
+			foreach ($userGroup->accessCodes as $accessCode)
+			{
+				$members[(string)$accessCode->accessCode] = (string)$accessCode->type;
+			}
+
+			$mappedUserGroups[] = [
 				'id' => (int)$userGroup->id,
 				'title' => (string)$userGroup->title,
 				'accessRights' => $accessRights,
+				'members' => $members,
 			];
-			if (array_key_exists('accessCodes', $userGroups[$index] ?? []))
-			{
-				$members = [];
-				foreach ($userGroup->accessCodes as $accessCode)
-				{
-					$members[(string)$accessCode->accessCode] = (string)$accessCode->type;
-				}
-				$mappedUserGroup['members'] = $members;
-			}
-
-			$mappedUserGroups[] = $mappedUserGroup;
 		}
 
 		return $mappedUserGroups;

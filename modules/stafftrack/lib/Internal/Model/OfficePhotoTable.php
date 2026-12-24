@@ -46,7 +46,7 @@ class OfficePhotoTable extends DataManager
 		return OfficePhotoCollection::class;
 	}
 
-	public static function getMap()
+	public static function getMap(): array
 	{
 		return [
 			(new IntegerField('ID'))

@@ -37,11 +37,13 @@ use Bitrix\Bizproc\Internal\Service\DocumentField\AccessValidationService;
 use Bitrix\Bizproc\Internal\Service\Pilot\SettingsFreezeGate;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\DescriptionMarkup;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateConstantsService;
+use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateInputRule;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\TrustedSetupTemplateConstantsAccessPolicy;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplatePersistAccessService;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupBlocksParseResult;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupConstantDeclaration;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupParseError;
+use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Entity\EO_WorkflowTemplate;
 use Bitrix\Bizproc\WorkflowTemplateTable;
 use Bitrix\Main\DI\ServiceLocator;
@@ -316,6 +318,13 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPConfigurableAct
 			return CBPActivityExecutionStatus::Closed;
 		}
 
+		if (!$this->isStartedByAiAgentTrigger())
+		{
+			$this->trackError(SetupTemplateInputRule::getErrorMessage());
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+
 		if (empty($this->{self::PARAM_BLOCKS}))
 		{
 			$this->trackError(Loc::getMessage('BIZPROC_SETUP_TEMPLATE_ACTIVITY_PROPERTY_BLOCKS_EMPTY'));
@@ -553,6 +562,21 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPConfigurableAct
 	private function getUserIdOnExecute(): int
 	{
 		return (int)$this->workflow->getStartedBy();
+	}
+
+	/**
+	 * The form opens for the run of an AI agent alone, so a step of a run started otherwise - by hand from a deal -
+	 * would wait for nobody ({@see SetupTemplateInputRule}). A scheme of the classic designer is not checked.
+	 */
+	private function isStartedByAiAgentTrigger(): bool
+	{
+		$root = $this->getRootActivity();
+		if ($root->getType() !== NodesToTemplate::ROOT_NODE_TYPE)
+		{
+			return true;
+		}
+
+		return (new SetupTemplateInputRule())->isRunStartedByAiAgentTrigger($root);
 	}
 
 	/**
@@ -2222,7 +2246,7 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPConfigurableAct
 
 	/**
 	 * Counts the tags open at once the way the stack machine of the form does — the `normalizeTokens`
-	 * of ui/install/js/ui/bbcode/parser/src/parser.js — because only a count that follows the same
+	 * of ui/install/js/ui/bbcode/parser/src/parser.ts — because only a count that follows the same
 	 * rules says how deep the form will actually go.
 	 *
 	 * A closing tag looks down the stack for the nearest open tag of the same name and takes it out

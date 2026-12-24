@@ -155,7 +155,7 @@ class AuthAdapter
 	public function getToken()
 	{
 		$data = $this->getAuthData();
-		return $data ? $data['access_token'] : null;
+		return $data ? ($data['access_token'] ?? null) : null;
 	}
 
 	/**
@@ -163,6 +163,23 @@ class AuthAdapter
 	 */
 	public function hasAuth()
 	{
+		if ($this->type === Service::TYPE_SBER_B2B)
+		{
+			return $this->hasProxyClient();
+		}
+
 		return $this->getToken() <> '';
+	}
+
+	/**
+	 * Sber B2B tokens stay in seoproxy, so the authorization is defined by the presence of the proxy client.
+	 * The compatible client info is keyed by engine and strips proxy_client_id and engine_code,
+	 * hence a non-empty engine entry is the marker.
+	 */
+	private function hasProxyClient(): bool
+	{
+		$data = $this->getAuthData();
+
+		return is_array($data) && $data !== [];
 	}
 }

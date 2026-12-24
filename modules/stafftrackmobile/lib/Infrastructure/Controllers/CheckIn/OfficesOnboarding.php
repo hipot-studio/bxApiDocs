@@ -86,7 +86,19 @@ final class OfficesOnboarding extends Base
 
 	private function isOfficesAvailable(): bool
 	{
-		return (new OfficesAvailabilityProvider())->isAvailable() && (new OfficesTabProvider())->isAvailable();
+		return $this->isOfficesAccessible() && (new OfficesTabProvider())->isAvailable();
+	}
+
+	private function isOfficesAccessible(): bool
+	{
+		$provider = new OfficesAvailabilityProvider();
+		// @phpstan-ignore function.alreadyNarrowedType (an older stafftrack has no such method)
+		if (!method_exists($provider, 'isAccessible'))
+		{
+			return $provider->isAvailable();
+		}
+
+		return $provider->isAccessible();
 	}
 
 	private function getUserId(): int

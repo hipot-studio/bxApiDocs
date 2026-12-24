@@ -5,6 +5,7 @@ namespace Bitrix\Bizproc\Workflow\Entity;
 use Bitrix\Bizproc\Integration\Im\Chat;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
 use Bitrix\Bizproc\Internal\Repository\Approval\AutoDecisionRepository;
+use Bitrix\Bizproc\Internal\Repository\Approval\RunRepository;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
 use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Bizproc\Workflow\WorkflowState;
@@ -230,5 +231,6 @@ class WorkflowStateTable extends ORM\Data\DataManager
 		Chat::onWorkflowDeleted($id);
 		WorkflowFilterTable::delete($id);
 		(new AutoDecisionRepository())->deleteByWorkflowId((string)$id);
+		(new RunRepository())->deleteByWorkflowId((string)$id);
 	}
 }

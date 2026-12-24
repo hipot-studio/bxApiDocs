@@ -14,6 +14,7 @@ use Bitrix\StaffTrack\Internal\Integration\HumanResources\UserDepartmentGateway;
 use Bitrix\StaffTrack\Internal\Repository\OfficeAccessListRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
+use Bitrix\StaffTrack\Internal\Service\Office\AccessRequest\AccessBulkActions;
 use Bitrix\StaffTrack\Internal\Service\Office\AccessRequest\OfficeSightResolver;
 use Bitrix\StaffTrack\Item\OfficeAccessState;
 use Bitrix\StaffTrack\Item\User;
@@ -31,6 +32,14 @@ use Bitrix\StaffTrack\Provider\UserProvider;
  */
 class OfficeAccessProvider
 {
+	public const SELECTION_STATUS_REQUEST = 'request';
+	public const SELECTION_STATUS_GRANTED = 'granted';
+	public const SELECTION_LIMIT = 5000;
+	public const GRANTS_PAGE_LIMIT = OfficeAccessListRepository::GRANTS_PAGE_LIMIT;
+	public const BULK_APPROVE = AccessBulkActions::APPROVE;
+	public const BULK_REJECT = AccessBulkActions::REJECT;
+	public const BULK_REVOKE = AccessBulkActions::REVOKE;
+
 	private OfficeRepository $officeRepository;
 	private OfficeEmployeeRepository $employeeRepository;
 	private OfficeAccessListRepository $accessListRepository;
@@ -107,7 +116,9 @@ class OfficeAccessProvider
 			staffVisibility: $staffVisibility,
 			assignedCount: $this->employeeRepository->countByOfficeId($officeId),
 			requests: $this->buildRequests($pending, $users, $viewerId),
-			requestsCount: count($pending),
+			requestsCount: $staffVisibility === OfficeStaffVisibility::REQUEST
+				? ($this->accessListRepository->countPendingByOfficeIds([$officeId])[$officeId] ?? 0)
+				: 0,
 			grants: $this->buildGrants($officeId, $page['items'], $users),
 			grantsCursor: $page['cursor'],
 			grantsCount: $this->accessListRepository->countGrants($officeId),
@@ -146,9 +157,227 @@ class OfficeAccessProvider
 		$users = $this->loadUsers(array_column($page['items'], 'userId'));
 
 		return $result->setData([
-			'items' => $this->buildGrants($officeId, $page['items'], $users),
+			'items' => $this->withBulkActions(
+				$this->buildGrants($officeId, $page['items'], $users),
+				static fn (): array => AccessBulkActions::forGrant(),
+			),
 			'cursor' => $page['cursor'],
 		]);
+	}
+
+	public function getSummary(int $officeId, int $viewerId): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManageAccess($viewerId, $officeId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		$office = $this->officeRepository->getById($officeId);
+		if ($office === null)
+		{
+			return $result->addError($this->getNotFoundError());
+		}
+
+		$staffVisibility = OfficeStaffVisibility::tryFrom((string)$office->getStaffVisibility())
+			?? OfficeStaffVisibility::REQUEST;
+		$isRequestMode = $staffVisibility === OfficeStaffVisibility::REQUEST;
+
+		return $result->setData([
+			'officeTitle' => (string)$office->getTitle(),
+			'staffVisibility' => $staffVisibility->value,
+			'assignedCount' => $this->employeeRepository->countByOfficeId($officeId),
+			'requestsCount' => $isRequestMode
+				? ($this->accessListRepository->countPendingByOfficeIds([$officeId])[$officeId] ?? 0)
+				: 0,
+			'grantsCount' => $this->accessListRepository->countGrants($officeId),
+		]);
+	}
+
+	public function getRequestsPreview(int $officeId, int $viewerId, int $limit): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManageAccess($viewerId, $officeId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		$staffVisibility = $this->officeRepository->getStaffVisibilityByIds([$officeId])[$officeId] ?? null;
+		if ($staffVisibility === null)
+		{
+			return $result->addError($this->getNotFoundError());
+		}
+
+		if ($staffVisibility === OfficeStaffVisibility::ALL)
+		{
+			return $result->setData(['requests' => [], 'count' => 0]);
+		}
+
+		$pending = $this->accessListRepository->findPending($officeId, '', $limit);
+		$users = $this->loadUsers(array_column($pending, 'userId'));
+
+		$requests = [];
+		foreach ($pending as $request)
+		{
+			$requests[] = [
+				'id' => $request['id'],
+				'revision' => $request['revision'],
+				'userId' => $request['userId'],
+				'name' => $users[$request['userId']]->name ?? '',
+				'isOwn' => $request['userId'] === $viewerId,
+			];
+		}
+
+		return $result->setData([
+			'requests' => $requests,
+			'count' => $this->accessListRepository->countPendingByOfficeIds([$officeId])[$officeId] ?? 0,
+		]);
+	}
+
+	public function getRequests(int $officeId, int $viewerId, string $query): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManageAccess($viewerId, $officeId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		$staffVisibility = $this->officeRepository->getStaffVisibilityByIds([$officeId])[$officeId] ?? null;
+		if ($staffVisibility === null)
+		{
+			return $result->addError($this->getNotFoundError());
+		}
+
+		if ($staffVisibility === OfficeStaffVisibility::ALL)
+		{
+			return $result->setData(['items' => []]);
+		}
+
+		$pending = $this->accessListRepository->findPending($officeId, $query);
+		$users = $this->loadUsers(array_column($pending, 'userId'));
+
+		return $result->setData([
+			'items' => $this->withBulkActions(
+				$this->buildRequests($pending, $users, $viewerId),
+				static fn (array $request): array => AccessBulkActions::forRequest($request['isOwn']),
+			),
+		]);
+	}
+
+	public function getGrantsPageByNumber(int $officeId, int $viewerId, string $query, int $page): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManageAccess($viewerId, $officeId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		$cursor = null;
+		for ($passed = 1; $passed < $page; $passed++)
+		{
+			$cursor = $this->accessListRepository->findGrantsPage($officeId, $cursor, $query)['cursor'];
+			if ($cursor === null)
+			{
+				return $result->setData(['items' => [], 'cursor' => null]);
+			}
+		}
+
+		return $this->getGrantsPage($officeId, $viewerId, $query, $cursor);
+	}
+
+	public function getSelection(
+		int $officeId,
+		int $viewerId,
+		string $status,
+		string $query,
+		int $limit = self::SELECTION_LIMIT,
+	): Result
+	{
+		$result = new Result();
+
+		if (!$this->canManageAccess($viewerId, $officeId))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		$staffVisibility = $this->officeRepository->getStaffVisibilityByIds([$officeId])[$officeId] ?? null;
+		if ($staffVisibility === null)
+		{
+			return $result->addError($this->getNotFoundError());
+		}
+
+		if ($staffVisibility === OfficeStaffVisibility::ALL)
+		{
+			return $result->setData(['total' => 0, 'truncated' => false, 'members' => []]);
+		}
+
+		$limit = max(1, $limit);
+		$members = [];
+		$isTruncated = false;
+
+		if ($status !== self::SELECTION_STATUS_GRANTED)
+		{
+			$pending = $this->accessListRepository->findPending($officeId, $query, $limit + 1);
+			if (count($pending) > $limit)
+			{
+				$isTruncated = true;
+				$pending = array_slice($pending, 0, $limit);
+			}
+
+			foreach ($pending as $request)
+			{
+				$members[] = [
+					'id' => $request['id'],
+					'actions' => AccessBulkActions::forRequest($request['userId'] === $viewerId),
+					'revision' => $request['revision'],
+				];
+			}
+		}
+
+		if (!$isTruncated && $status !== self::SELECTION_STATUS_REQUEST)
+		{
+			[$grants, $isTruncated] = $this->findGrantsUpTo($officeId, $query, $limit - count($members));
+			foreach ($grants as $grant)
+			{
+				$members[] = [
+					'id' => $grant['id'],
+					'actions' => AccessBulkActions::forGrant(),
+					'revision' => $grant['revision'],
+				];
+			}
+		}
+
+		return $result->setData([
+			'total' => count($members),
+			'truncated' => $isTruncated,
+			'members' => $members,
+		]);
+	}
+
+	/**
+	 * @return array{offices: list<array{id: int, title: string}>, excludedIds: int[]}
+	 */
+	public function getManagedOffices(int $viewerId): array
+	{
+		$offices = [];
+		$excludedIds = [];
+		foreach ($this->officeRepository->getAllTitles() as $officeId => $title)
+		{
+			if (!$this->canManageAccess($viewerId, $officeId))
+			{
+				$excludedIds[] = $officeId;
+
+				continue;
+			}
+
+			$offices[] = ['id' => $officeId, 'title' => $title];
+		}
+
+		return ['offices' => $offices, 'excludedIds' => $excludedIds];
 	}
 
 	protected function canManageAccess(int $viewerId, int $officeId): bool
@@ -156,6 +385,46 @@ class OfficeAccessProvider
 		return OfficeAccessController::getInstance($viewerId)
 			->check(OfficeAction::MANAGE_ACCESS, OfficeModel::createFromId($officeId))
 		;
+	}
+
+	/**
+	 * @return array{0: list<array{id: int, revision: int}>, 1: bool}
+	 */
+	private function findGrantsUpTo(int $officeId, string $query, int $limit): array
+	{
+		if ($limit <= 0)
+		{
+			$probe = $this->accessListRepository->findGrantsPage($officeId, null, $query, 1);
+
+			return [[], $probe['items'] !== []];
+		}
+
+		$grants = [];
+		$cursor = null;
+		do
+		{
+			$page = $this->accessListRepository->findGrantsPage($officeId, $cursor, $query, $limit - count($grants));
+			array_push($grants, ...$page['items']);
+			$cursor = $page['cursor'];
+		}
+		while ($cursor !== null && count($grants) < $limit && $page['items'] !== []);
+
+		return [$grants, $cursor !== null];
+	}
+
+	/**
+	 * @param list<array> $rows
+	 * @param callable(array): string[] $actionsOf
+	 * @return list<array>
+	 */
+	private function withBulkActions(array $rows, callable $actionsOf): array
+	{
+		foreach ($rows as $index => $row)
+		{
+			$rows[$index]['bulkActions'] = $actionsOf($row);
+		}
+
+		return $rows;
 	}
 
 	/**

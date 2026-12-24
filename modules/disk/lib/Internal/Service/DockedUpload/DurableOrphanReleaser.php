@@ -101,13 +101,13 @@ class DurableOrphanReleaser
 			{
 				// Version branch: drop only the version created by this intent token; the
 				// pre-existing file (and its earlier versions) is never touched.
-				$this->reconciler->findVersionByIntentToken($intentToken)?->delete($userId);
+				$this->reconciler->findVersionByIntentToken($intentToken)?->delete($userId, isDockedUpload: true);
 
 				return;
 			}
 
 			// New-file branch: the whole object is the orphan.
-			$this->reconciler->findFileByIntentToken($intentToken)?->delete($userId);
+			$this->reconciler->findFileByIntentToken($intentToken)?->deleteUncommittedUpload($userId);
 		}
 		catch (Throwable)
 		{

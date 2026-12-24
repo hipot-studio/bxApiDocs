@@ -439,6 +439,36 @@ namespace Bitrix\StaffTrack\Internal\Model {
 	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn resetFileIds()
 	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn unsetFileIds()
 	 * @method null|\string fillFileIds()
+	 * @method \int getSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn setSource(\int|\Bitrix\Main\DB\SqlExpression $source)
+	 * @method bool hasSource()
+	 * @method bool isSourceFilled()
+	 * @method bool isSourceChanged()
+	 * @method \int remindActualSource()
+	 * @method \int requireSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn resetSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn unsetSource()
+	 * @method \int fillSource()
+	 * @method \boolean getDivergent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn setDivergent(\boolean|\Bitrix\Main\DB\SqlExpression $divergent)
+	 * @method bool hasDivergent()
+	 * @method bool isDivergentFilled()
+	 * @method bool isDivergentChanged()
+	 * @method \boolean remindActualDivergent()
+	 * @method \boolean requireDivergent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn resetDivergent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn unsetDivergent()
+	 * @method \boolean fillDivergent()
+	 * @method null|\string getOfficeId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn setOfficeId(null|\string|\Bitrix\Main\DB\SqlExpression $officeId)
+	 * @method bool hasOfficeId()
+	 * @method bool isOfficeIdFilled()
+	 * @method bool isOfficeIdChanged()
+	 * @method null|\string remindActualOfficeId()
+	 * @method null|\string requireOfficeId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn resetOfficeId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\CheckIn unsetOfficeId()
+	 * @method null|\string fillOfficeId()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -503,6 +533,12 @@ namespace Bitrix\StaffTrack\Internal\Model {
 	 * @method null|\int[] fillUserTimezone()
 	 * @method null|\string[] getFileIdsList()
 	 * @method null|\string[] fillFileIds()
+	 * @method \int[] getSourceList()
+	 * @method \int[] fillSource()
+	 * @method \boolean[] getDivergentList()
+	 * @method \boolean[] fillDivergent()
+	 * @method null|\string[] getOfficeIdList()
+	 * @method null|\string[] fillOfficeId()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -1066,6 +1102,16 @@ namespace Bitrix\StaffTrack\Internal\Model {
 	 * @method \Bitrix\StaffTrack\Internal\Model\Office resetWorkDays()
 	 * @method \Bitrix\StaffTrack\Internal\Model\Office unsetWorkDays()
 	 * @method null|\int fillWorkDays()
+	 * @method null|array getNetworks()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Office setNetworks(null|array|\Bitrix\Main\DB\SqlExpression $networks)
+	 * @method bool hasNetworks()
+	 * @method bool isNetworksFilled()
+	 * @method bool isNetworksChanged()
+	 * @method null|array remindActualNetworks()
+	 * @method null|array requireNetworks()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Office resetNetworks()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Office unsetNetworks()
+	 * @method null|array fillNetworks()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -1142,6 +1188,8 @@ namespace Bitrix\StaffTrack\Internal\Model {
 	 * @method \string[] fillStaffVisibility()
 	 * @method null|\int[] getWorkDaysList()
 	 * @method null|\int[] fillWorkDays()
+	 * @method null|array[] getNetworksList()
+	 * @method null|array[] fillNetworks()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -1566,6 +1614,1521 @@ namespace Bitrix\StaffTrack\Internal\Model {
 	 * @method \Bitrix\StaffTrack\Internal\Model\EO_CheckInByDay_Collection wakeUpCollection($rows)
 	 */
 	class EO_CheckInByDay_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable:stafftrack/lib/Internal/Model/Delivery/VisitTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Visit
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getDealId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setDealId(\int|\Bitrix\Main\DB\SqlExpression $dealId)
+	 * @method bool hasDealId()
+	 * @method bool isDealIdFilled()
+	 * @method bool isDealIdChanged()
+	 * @method \int remindActualDealId()
+	 * @method \int requireDealId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetDealId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetDealId()
+	 * @method \int fillDealId()
+	 * @method null|\int getActivityId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setActivityId(null|\int|\Bitrix\Main\DB\SqlExpression $activityId)
+	 * @method bool hasActivityId()
+	 * @method bool isActivityIdFilled()
+	 * @method bool isActivityIdChanged()
+	 * @method null|\int remindActualActivityId()
+	 * @method null|\int requireActivityId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetActivityId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetActivityId()
+	 * @method null|\int fillActivityId()
+	 * @method \string getState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setState(\string|\Bitrix\Main\DB\SqlExpression $state)
+	 * @method bool hasState()
+	 * @method bool isStateFilled()
+	 * @method bool isStateChanged()
+	 * @method \string remindActualState()
+	 * @method \string requireState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetState()
+	 * @method \string fillState()
+	 * @method \string getIsActivityDeleted()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setIsActivityDeleted(\string|\Bitrix\Main\DB\SqlExpression $isActivityDeleted)
+	 * @method bool hasIsActivityDeleted()
+	 * @method bool isIsActivityDeletedFilled()
+	 * @method bool isIsActivityDeletedChanged()
+	 * @method \string remindActualIsActivityDeleted()
+	 * @method \string requireIsActivityDeleted()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetIsActivityDeleted()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetIsActivityDeleted()
+	 * @method \string fillIsActivityDeleted()
+	 * @method \Bitrix\Main\Type\Date getVisitDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setVisitDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $visitDate)
+	 * @method bool hasVisitDate()
+	 * @method bool isVisitDateFilled()
+	 * @method bool isVisitDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualVisitDate()
+	 * @method \Bitrix\Main\Type\Date requireVisitDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetVisitDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetVisitDate()
+	 * @method \Bitrix\Main\Type\Date fillVisitDate()
+	 * @method null|\int getWindowFrom()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setWindowFrom(null|\int|\Bitrix\Main\DB\SqlExpression $windowFrom)
+	 * @method bool hasWindowFrom()
+	 * @method bool isWindowFromFilled()
+	 * @method bool isWindowFromChanged()
+	 * @method null|\int remindActualWindowFrom()
+	 * @method null|\int requireWindowFrom()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetWindowFrom()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetWindowFrom()
+	 * @method null|\int fillWindowFrom()
+	 * @method null|\int getWindowTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setWindowTo(null|\int|\Bitrix\Main\DB\SqlExpression $windowTo)
+	 * @method bool hasWindowTo()
+	 * @method bool isWindowToFilled()
+	 * @method bool isWindowToChanged()
+	 * @method null|\int remindActualWindowTo()
+	 * @method null|\int requireWindowTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetWindowTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetWindowTo()
+	 * @method null|\int fillWindowTo()
+	 * @method \string getAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setAddress(\string|\Bitrix\Main\DB\SqlExpression $address)
+	 * @method bool hasAddress()
+	 * @method bool isAddressFilled()
+	 * @method bool isAddressChanged()
+	 * @method \string remindActualAddress()
+	 * @method \string requireAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetAddress()
+	 * @method \string fillAddress()
+	 * @method null|\float getLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setLatitude(null|\float|\Bitrix\Main\DB\SqlExpression $latitude)
+	 * @method bool hasLatitude()
+	 * @method bool isLatitudeFilled()
+	 * @method bool isLatitudeChanged()
+	 * @method null|\float remindActualLatitude()
+	 * @method null|\float requireLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetLatitude()
+	 * @method null|\float fillLatitude()
+	 * @method null|\float getLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setLongitude(null|\float|\Bitrix\Main\DB\SqlExpression $longitude)
+	 * @method bool hasLongitude()
+	 * @method bool isLongitudeFilled()
+	 * @method bool isLongitudeChanged()
+	 * @method null|\float remindActualLongitude()
+	 * @method null|\float requireLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetLongitude()
+	 * @method null|\float fillLongitude()
+	 * @method \string getClientType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setClientType(\string|\Bitrix\Main\DB\SqlExpression $clientType)
+	 * @method bool hasClientType()
+	 * @method bool isClientTypeFilled()
+	 * @method bool isClientTypeChanged()
+	 * @method \string remindActualClientType()
+	 * @method \string requireClientType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetClientType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetClientType()
+	 * @method \string fillClientType()
+	 * @method \int getClientId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setClientId(\int|\Bitrix\Main\DB\SqlExpression $clientId)
+	 * @method bool hasClientId()
+	 * @method bool isClientIdFilled()
+	 * @method bool isClientIdChanged()
+	 * @method \int remindActualClientId()
+	 * @method \int requireClientId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetClientId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetClientId()
+	 * @method \int fillClientId()
+	 * @method null|\string getComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setComment(null|\string|\Bitrix\Main\DB\SqlExpression $comment)
+	 * @method bool hasComment()
+	 * @method bool isCommentFilled()
+	 * @method bool isCommentChanged()
+	 * @method null|\string remindActualComment()
+	 * @method null|\string requireComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetComment()
+	 * @method null|\string fillComment()
+	 * @method null|\string getDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setDeliveryStatus(null|\string|\Bitrix\Main\DB\SqlExpression $deliveryStatus)
+	 * @method bool hasDeliveryStatus()
+	 * @method bool isDeliveryStatusFilled()
+	 * @method bool isDeliveryStatusChanged()
+	 * @method null|\string remindActualDeliveryStatus()
+	 * @method null|\string requireDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetDeliveryStatus()
+	 * @method null|\string fillDeliveryStatus()
+	 * @method null|\string getDeliveryReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setDeliveryReason(null|\string|\Bitrix\Main\DB\SqlExpression $deliveryReason)
+	 * @method bool hasDeliveryReason()
+	 * @method bool isDeliveryReasonFilled()
+	 * @method bool isDeliveryReasonChanged()
+	 * @method null|\string remindActualDeliveryReason()
+	 * @method null|\string requireDeliveryReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetDeliveryReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetDeliveryReason()
+	 * @method null|\string fillDeliveryReason()
+	 * @method null|\string getResultSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setResultSource(null|\string|\Bitrix\Main\DB\SqlExpression $resultSource)
+	 * @method bool hasResultSource()
+	 * @method bool isResultSourceFilled()
+	 * @method bool isResultSourceChanged()
+	 * @method null|\string remindActualResultSource()
+	 * @method null|\string requireResultSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetResultSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetResultSource()
+	 * @method null|\string fillResultSource()
+	 * @method \int getRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setRevision(\int|\Bitrix\Main\DB\SqlExpression $revision)
+	 * @method bool hasRevision()
+	 * @method bool isRevisionFilled()
+	 * @method bool isRevisionChanged()
+	 * @method \int remindActualRevision()
+	 * @method \int requireRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetRevision()
+	 * @method \int fillRevision()
+	 * @method \int getCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setCreatedBy(\int|\Bitrix\Main\DB\SqlExpression $createdBy)
+	 * @method bool hasCreatedBy()
+	 * @method bool isCreatedByFilled()
+	 * @method bool isCreatedByChanged()
+	 * @method \int remindActualCreatedBy()
+	 * @method \int requireCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetCreatedBy()
+	 * @method \int fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 * @method null|\int getUpdatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setUpdatedBy(null|\int|\Bitrix\Main\DB\SqlExpression $updatedBy)
+	 * @method bool hasUpdatedBy()
+	 * @method bool isUpdatedByFilled()
+	 * @method bool isUpdatedByChanged()
+	 * @method null|\int remindActualUpdatedBy()
+	 * @method null|\int requireUpdatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetUpdatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetUpdatedBy()
+	 * @method null|\int fillUpdatedBy()
+	 * @method null|\Bitrix\Main\Type\DateTime getDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setDateUpdate(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateUpdate)
+	 * @method bool hasDateUpdate()
+	 * @method bool isDateUpdateFilled()
+	 * @method bool isDateUpdateChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualDateUpdate()
+	 * @method null|\Bitrix\Main\Type\DateTime requireDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetDateUpdate()
+	 * @method null|\Bitrix\Main\Type\DateTime fillDateUpdate()
+	 * @method null|\int getCancelledBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setCancelledBy(null|\int|\Bitrix\Main\DB\SqlExpression $cancelledBy)
+	 * @method bool hasCancelledBy()
+	 * @method bool isCancelledByFilled()
+	 * @method bool isCancelledByChanged()
+	 * @method null|\int remindActualCancelledBy()
+	 * @method null|\int requireCancelledBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetCancelledBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetCancelledBy()
+	 * @method null|\int fillCancelledBy()
+	 * @method null|\Bitrix\Main\Type\DateTime getCancelledAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setCancelledAt(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $cancelledAt)
+	 * @method bool hasCancelledAt()
+	 * @method bool isCancelledAtFilled()
+	 * @method bool isCancelledAtChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualCancelledAt()
+	 * @method null|\Bitrix\Main\Type\DateTime requireCancelledAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetCancelledAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetCancelledAt()
+	 * @method null|\Bitrix\Main\Type\DateTime fillCancelledAt()
+	 * @method null|\int getCancelNoticeTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit setCancelNoticeTo(null|\int|\Bitrix\Main\DB\SqlExpression $cancelNoticeTo)
+	 * @method bool hasCancelNoticeTo()
+	 * @method bool isCancelNoticeToFilled()
+	 * @method bool isCancelNoticeToChanged()
+	 * @method null|\int remindActualCancelNoticeTo()
+	 * @method null|\int requireCancelNoticeTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit resetCancelNoticeTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unsetCancelNoticeTo()
+	 * @method null|\int fillCancelNoticeTo()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit wakeUp($data)
+	 */
+	class EO_Visit extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Visit_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getDealIdList()
+	 * @method \int[] fillDealId()
+	 * @method null|\int[] getActivityIdList()
+	 * @method null|\int[] fillActivityId()
+	 * @method \string[] getStateList()
+	 * @method \string[] fillState()
+	 * @method \string[] getIsActivityDeletedList()
+	 * @method \string[] fillIsActivityDeleted()
+	 * @method \Bitrix\Main\Type\Date[] getVisitDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillVisitDate()
+	 * @method null|\int[] getWindowFromList()
+	 * @method null|\int[] fillWindowFrom()
+	 * @method null|\int[] getWindowToList()
+	 * @method null|\int[] fillWindowTo()
+	 * @method \string[] getAddressList()
+	 * @method \string[] fillAddress()
+	 * @method null|\float[] getLatitudeList()
+	 * @method null|\float[] fillLatitude()
+	 * @method null|\float[] getLongitudeList()
+	 * @method null|\float[] fillLongitude()
+	 * @method \string[] getClientTypeList()
+	 * @method \string[] fillClientType()
+	 * @method \int[] getClientIdList()
+	 * @method \int[] fillClientId()
+	 * @method null|\string[] getCommentList()
+	 * @method null|\string[] fillComment()
+	 * @method null|\string[] getDeliveryStatusList()
+	 * @method null|\string[] fillDeliveryStatus()
+	 * @method null|\string[] getDeliveryReasonList()
+	 * @method null|\string[] fillDeliveryReason()
+	 * @method null|\string[] getResultSourceList()
+	 * @method null|\string[] fillResultSource()
+	 * @method \int[] getRevisionList()
+	 * @method \int[] fillRevision()
+	 * @method \int[] getCreatedByList()
+	 * @method \int[] fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 * @method null|\int[] getUpdatedByList()
+	 * @method null|\int[] fillUpdatedBy()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getDateUpdateList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillDateUpdate()
+	 * @method null|\int[] getCancelledByList()
+	 * @method null|\int[] fillCancelledBy()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getCancelledAtList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillCancelledAt()
+	 * @method null|\int[] getCancelNoticeToList()
+	 * @method null|\int[] fillCancelNoticeTo()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection filter(callable $callback)
+	 */
+	class EO_Visit_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Visit_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection fetchCollection()
+	 */
+	class EO_Visit_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection fetchCollection()
+	 */
+	class EO_Visit_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Visit_Collection wakeUpCollection($rows)
+	 */
+	class EO_Visit_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable:stafftrack/lib/Internal/Model/Delivery/FilterUserOptionTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_FilterUserOption
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setUserId(\int|\Bitrix\Main\DB\SqlExpression $userId)
+	 * @method bool hasUserId()
+	 * @method bool isUserIdFilled()
+	 * @method bool isUserIdChanged()
+	 * @method \int remindActualUserId()
+	 * @method \int requireUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption resetUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unsetUserId()
+	 * @method \int fillUserId()
+	 * @method \string getCategory()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setCategory(\string|\Bitrix\Main\DB\SqlExpression $category)
+	 * @method bool hasCategory()
+	 * @method bool isCategoryFilled()
+	 * @method bool isCategoryChanged()
+	 * @method \string remindActualCategory()
+	 * @method \string requireCategory()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption resetCategory()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unsetCategory()
+	 * @method \string fillCategory()
+	 * @method \string getName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setName(\string|\Bitrix\Main\DB\SqlExpression $name)
+	 * @method bool hasName()
+	 * @method bool isNameFilled()
+	 * @method bool isNameChanged()
+	 * @method \string remindActualName()
+	 * @method \string requireName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption resetName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unsetName()
+	 * @method \string fillName()
+	 * @method \string getCommon()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setCommon(\string|\Bitrix\Main\DB\SqlExpression $common)
+	 * @method bool hasCommon()
+	 * @method bool isCommonFilled()
+	 * @method bool isCommonChanged()
+	 * @method \string remindActualCommon()
+	 * @method \string requireCommon()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption resetCommon()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unsetCommon()
+	 * @method \string fillCommon()
+	 * @method null|\string getValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption setValue(null|\string|\Bitrix\Main\DB\SqlExpression $value)
+	 * @method bool hasValue()
+	 * @method bool isValueFilled()
+	 * @method bool isValueChanged()
+	 * @method null|\string remindActualValue()
+	 * @method null|\string requireValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption resetValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unsetValue()
+	 * @method null|\string fillValue()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption wakeUp($data)
+	 */
+	class EO_FilterUserOption extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_FilterUserOption_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getUserIdList()
+	 * @method \int[] fillUserId()
+	 * @method \string[] getCategoryList()
+	 * @method \string[] fillCategory()
+	 * @method \string[] getNameList()
+	 * @method \string[] fillName()
+	 * @method \string[] getCommonList()
+	 * @method \string[] fillCommon()
+	 * @method null|\string[] getValueList()
+	 * @method null|\string[] fillValue()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection filter(callable $callback)
+	 */
+	class EO_FilterUserOption_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\FilterUserOptionTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_FilterUserOption_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection fetchCollection()
+	 */
+	class EO_FilterUserOption_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection fetchCollection()
+	 */
+	class EO_FilterUserOption_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_FilterUserOption_Collection wakeUpCollection($rows)
+	 */
+	class EO_FilterUserOption_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable:stafftrack/lib/Internal/Model/Delivery/SheetTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Sheet
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setRunId(\int|\Bitrix\Main\DB\SqlExpression $runId)
+	 * @method bool hasRunId()
+	 * @method bool isRunIdFilled()
+	 * @method bool isRunIdChanged()
+	 * @method \int remindActualRunId()
+	 * @method \int requireRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetRunId()
+	 * @method \int fillRunId()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method \int getIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setIssueId(\int|\Bitrix\Main\DB\SqlExpression $issueId)
+	 * @method bool hasIssueId()
+	 * @method bool isIssueIdFilled()
+	 * @method bool isIssueIdChanged()
+	 * @method \int remindActualIssueId()
+	 * @method \int requireIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetIssueId()
+	 * @method \int fillIssueId()
+	 * @method \int getPrintedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setPrintedBy(\int|\Bitrix\Main\DB\SqlExpression $printedBy)
+	 * @method bool hasPrintedBy()
+	 * @method bool isPrintedByFilled()
+	 * @method bool isPrintedByChanged()
+	 * @method \int remindActualPrintedBy()
+	 * @method \int requirePrintedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetPrintedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetPrintedBy()
+	 * @method \int fillPrintedBy()
+	 * @method \Bitrix\Main\Type\DateTime getPrintedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setPrintedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $printedAt)
+	 * @method bool hasPrintedAt()
+	 * @method bool isPrintedAtFilled()
+	 * @method bool isPrintedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualPrintedAt()
+	 * @method \Bitrix\Main\Type\DateTime requirePrintedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetPrintedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetPrintedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillPrintedAt()
+	 * @method \Bitrix\Main\Type\DateTime getLeftAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet setLeftAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $leftAt)
+	 * @method bool hasLeftAt()
+	 * @method bool isLeftAtFilled()
+	 * @method bool isLeftAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualLeftAt()
+	 * @method \Bitrix\Main\Type\DateTime requireLeftAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet resetLeftAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unsetLeftAt()
+	 * @method \Bitrix\Main\Type\DateTime fillLeftAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet wakeUp($data)
+	 */
+	class EO_Sheet extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Sheet_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getRunIdList()
+	 * @method \int[] fillRunId()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method \int[] getIssueIdList()
+	 * @method \int[] fillIssueId()
+	 * @method \int[] getPrintedByList()
+	 * @method \int[] fillPrintedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getPrintedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillPrintedAt()
+	 * @method \Bitrix\Main\Type\DateTime[] getLeftAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillLeftAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection filter(callable $callback)
+	 */
+	class EO_Sheet_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\SheetTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Sheet_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection fetchCollection()
+	 */
+	class EO_Sheet_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection fetchCollection()
+	 */
+	class EO_Sheet_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Sheet_Collection wakeUpCollection($rows)
+	 */
+	class EO_Sheet_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\LegTable:stafftrack/lib/Internal/Model/Delivery/LegTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Leg
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\LegTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \string getProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setProfile(\string|\Bitrix\Main\DB\SqlExpression $profile)
+	 * @method bool hasProfile()
+	 * @method bool isProfileFilled()
+	 * @method bool isProfileChanged()
+	 * @method \string remindActualProfile()
+	 * @method \string requireProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetProfile()
+	 * @method \string fillProfile()
+	 * @method \Bitrix\Main\Type\Date getRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setRunDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $runDate)
+	 * @method bool hasRunDate()
+	 * @method bool isRunDateFilled()
+	 * @method bool isRunDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualRunDate()
+	 * @method \Bitrix\Main\Type\Date requireRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetRunDate()
+	 * @method \Bitrix\Main\Type\Date fillRunDate()
+	 * @method \string getFromKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setFromKey(\string|\Bitrix\Main\DB\SqlExpression $fromKey)
+	 * @method bool hasFromKey()
+	 * @method bool isFromKeyFilled()
+	 * @method bool isFromKeyChanged()
+	 * @method \string remindActualFromKey()
+	 * @method \string requireFromKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetFromKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetFromKey()
+	 * @method \string fillFromKey()
+	 * @method \string getToKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setToKey(\string|\Bitrix\Main\DB\SqlExpression $toKey)
+	 * @method bool hasToKey()
+	 * @method bool isToKeyFilled()
+	 * @method bool isToKeyChanged()
+	 * @method \string remindActualToKey()
+	 * @method \string requireToKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetToKey()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetToKey()
+	 * @method \string fillToKey()
+	 * @method \string getPolyline()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setPolyline(\string|\Bitrix\Main\DB\SqlExpression $polyline)
+	 * @method bool hasPolyline()
+	 * @method bool isPolylineFilled()
+	 * @method bool isPolylineChanged()
+	 * @method \string remindActualPolyline()
+	 * @method \string requirePolyline()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetPolyline()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetPolyline()
+	 * @method \string fillPolyline()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg wakeUp($data)
+	 */
+	class EO_Leg extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\LegTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\LegTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Leg_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \string[] getProfileList()
+	 * @method \string[] fillProfile()
+	 * @method \Bitrix\Main\Type\Date[] getRunDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillRunDate()
+	 * @method \string[] getFromKeyList()
+	 * @method \string[] fillFromKey()
+	 * @method \string[] getToKeyList()
+	 * @method \string[] fillToKey()
+	 * @method \string[] getPolylineList()
+	 * @method \string[] fillPolyline()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection filter(callable $callback)
+	 */
+	class EO_Leg_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\LegTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\LegTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Leg_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection fetchCollection()
+	 */
+	class EO_Leg_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection fetchCollection()
+	 */
+	class EO_Leg_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Leg_Collection wakeUpCollection($rows)
+	 */
+	class EO_Leg_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable:stafftrack/lib/Internal/Model/Delivery/DriverTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Driver
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver setUserId(\int|\Bitrix\Main\DB\SqlExpression $userId)
+	 * @method bool hasUserId()
+	 * @method bool isUserIdFilled()
+	 * @method bool isUserIdChanged()
+	 * @method \int remindActualUserId()
+	 * @method \int requireUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver resetUserId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver unsetUserId()
+	 * @method \int fillUserId()
+	 * @method \string getColor()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver setColor(\string|\Bitrix\Main\DB\SqlExpression $color)
+	 * @method bool hasColor()
+	 * @method bool isColorFilled()
+	 * @method bool isColorChanged()
+	 * @method \string remindActualColor()
+	 * @method \string requireColor()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver resetColor()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver unsetColor()
+	 * @method \string fillColor()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver wakeUp($data)
+	 */
+	class EO_Driver extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Driver_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getUserIdList()
+	 * @method \int[] fillUserId()
+	 * @method \string[] getColorList()
+	 * @method \string[] fillColor()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection filter(callable $callback)
+	 */
+	class EO_Driver_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\DriverTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Driver_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection fetchCollection()
+	 */
+	class EO_Driver_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection fetchCollection()
+	 */
+	class EO_Driver_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Driver_Collection wakeUpCollection($rows)
+	 */
+	class EO_Driver_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable:stafftrack/lib/Internal/Model/Delivery/MatrixTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Matrix
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \string getProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setProfile(\string|\Bitrix\Main\DB\SqlExpression $profile)
+	 * @method bool hasProfile()
+	 * @method bool isProfileFilled()
+	 * @method bool isProfileChanged()
+	 * @method \string remindActualProfile()
+	 * @method \string requireProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetProfile()
+	 * @method \string fillProfile()
+	 * @method \Bitrix\Main\Type\Date getRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setRunDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $runDate)
+	 * @method bool hasRunDate()
+	 * @method bool isRunDateFilled()
+	 * @method bool isRunDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualRunDate()
+	 * @method \Bitrix\Main\Type\Date requireRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetRunDate()
+	 * @method \Bitrix\Main\Type\Date fillRunDate()
+	 * @method \string getPlaces()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setPlaces(\string|\Bitrix\Main\DB\SqlExpression $places)
+	 * @method bool hasPlaces()
+	 * @method bool isPlacesFilled()
+	 * @method bool isPlacesChanged()
+	 * @method \string remindActualPlaces()
+	 * @method \string requirePlaces()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetPlaces()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetPlaces()
+	 * @method \string fillPlaces()
+	 * @method \string getSeconds()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setSeconds(\string|\Bitrix\Main\DB\SqlExpression $seconds)
+	 * @method bool hasSeconds()
+	 * @method bool isSecondsFilled()
+	 * @method bool isSecondsChanged()
+	 * @method \string remindActualSeconds()
+	 * @method \string requireSeconds()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetSeconds()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetSeconds()
+	 * @method \string fillSeconds()
+	 * @method \string getMeters()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setMeters(\string|\Bitrix\Main\DB\SqlExpression $meters)
+	 * @method bool hasMeters()
+	 * @method bool isMetersFilled()
+	 * @method bool isMetersChanged()
+	 * @method \string remindActualMeters()
+	 * @method \string requireMeters()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetMeters()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetMeters()
+	 * @method \string fillMeters()
+	 * @method \string getStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setStatus(\string|\Bitrix\Main\DB\SqlExpression $status)
+	 * @method bool hasStatus()
+	 * @method bool isStatusFilled()
+	 * @method bool isStatusChanged()
+	 * @method \string remindActualStatus()
+	 * @method \string requireStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetStatus()
+	 * @method \string fillStatus()
+	 * @method null|\Bitrix\Main\Type\DateTime getRetryUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setRetryUntil(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $retryUntil)
+	 * @method bool hasRetryUntil()
+	 * @method bool isRetryUntilFilled()
+	 * @method bool isRetryUntilChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualRetryUntil()
+	 * @method null|\Bitrix\Main\Type\DateTime requireRetryUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetRetryUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetRetryUntil()
+	 * @method null|\Bitrix\Main\Type\DateTime fillRetryUntil()
+	 * @method \Bitrix\Main\Type\DateTime getDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix setDateUpdate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateUpdate)
+	 * @method bool hasDateUpdate()
+	 * @method bool isDateUpdateFilled()
+	 * @method bool isDateUpdateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateUpdate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix resetDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unsetDateUpdate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateUpdate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix wakeUp($data)
+	 */
+	class EO_Matrix extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Matrix_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \string[] getProfileList()
+	 * @method \string[] fillProfile()
+	 * @method \Bitrix\Main\Type\Date[] getRunDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillRunDate()
+	 * @method \string[] getPlacesList()
+	 * @method \string[] fillPlaces()
+	 * @method \string[] getSecondsList()
+	 * @method \string[] fillSeconds()
+	 * @method \string[] getMetersList()
+	 * @method \string[] fillMeters()
+	 * @method \string[] getStatusList()
+	 * @method \string[] fillStatus()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getRetryUntilList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillRetryUntil()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateUpdateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateUpdate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection filter(callable $callback)
+	 */
+	class EO_Matrix_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\MatrixTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Matrix_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection fetchCollection()
+	 */
+	class EO_Matrix_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection fetchCollection()
+	 */
+	class EO_Matrix_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Matrix_Collection wakeUpCollection($rows)
+	 */
+	class EO_Matrix_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable:stafftrack/lib/Internal/Model/Delivery/VisitEventTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_VisitEvent
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \string getType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setType(\string|\Bitrix\Main\DB\SqlExpression $type)
+	 * @method bool hasType()
+	 * @method bool isTypeFilled()
+	 * @method bool isTypeChanged()
+	 * @method \string remindActualType()
+	 * @method \string requireType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetType()
+	 * @method \string fillType()
+	 * @method \string getData()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setData(\string|\Bitrix\Main\DB\SqlExpression $data)
+	 * @method bool hasData()
+	 * @method bool isDataFilled()
+	 * @method bool isDataChanged()
+	 * @method \string remindActualData()
+	 * @method \string requireData()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetData()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetData()
+	 * @method \string fillData()
+	 * @method \int getAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setAuthorId(\int|\Bitrix\Main\DB\SqlExpression $authorId)
+	 * @method bool hasAuthorId()
+	 * @method bool isAuthorIdFilled()
+	 * @method bool isAuthorIdChanged()
+	 * @method \int remindActualAuthorId()
+	 * @method \int requireAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetAuthorId()
+	 * @method \int fillAuthorId()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 * @method \int getAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setAttempts(\int|\Bitrix\Main\DB\SqlExpression $attempts)
+	 * @method bool hasAttempts()
+	 * @method bool isAttemptsFilled()
+	 * @method bool isAttemptsChanged()
+	 * @method \int remindActualAttempts()
+	 * @method \int requireAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetAttempts()
+	 * @method \int fillAttempts()
+	 * @method \string getIsSent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent setIsSent(\string|\Bitrix\Main\DB\SqlExpression $isSent)
+	 * @method bool hasIsSent()
+	 * @method bool isIsSentFilled()
+	 * @method bool isIsSentChanged()
+	 * @method \string remindActualIsSent()
+	 * @method \string requireIsSent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent resetIsSent()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unsetIsSent()
+	 * @method \string fillIsSent()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent wakeUp($data)
+	 */
+	class EO_VisitEvent extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_VisitEvent_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \string[] getTypeList()
+	 * @method \string[] fillType()
+	 * @method \string[] getDataList()
+	 * @method \string[] fillData()
+	 * @method \int[] getAuthorIdList()
+	 * @method \int[] fillAuthorId()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 * @method \int[] getAttemptsList()
+	 * @method \int[] fillAttempts()
+	 * @method \string[] getIsSentList()
+	 * @method \string[] fillIsSent()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection filter(callable $callback)
+	 */
+	class EO_VisitEvent_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitEventTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_VisitEvent_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection fetchCollection()
+	 */
+	class EO_VisitEvent_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection fetchCollection()
+	 */
+	class EO_VisitEvent_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitEvent_Collection wakeUpCollection($rows)
+	 */
+	class EO_VisitEvent_Entity extends \Bitrix\Main\ORM\Entity {}
 }
 /* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ZoneDriverTable:stafftrack/lib/Internal/Model/Delivery/ZoneDriverTable.php */
 namespace Bitrix\StaffTrack\Internal\Model\Delivery {
@@ -2038,6 +3601,621 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 */
 	class EO_Run_Entity extends \Bitrix\Main\ORM\Entity {}
 }
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable:stafftrack/lib/Internal/Model/Delivery/BaseTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Base
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \string getTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setTitle(\string|\Bitrix\Main\DB\SqlExpression $title)
+	 * @method bool hasTitle()
+	 * @method bool isTitleFilled()
+	 * @method bool isTitleChanged()
+	 * @method \string remindActualTitle()
+	 * @method \string requireTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetTitle()
+	 * @method \string fillTitle()
+	 * @method null|\string getAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setAddress(null|\string|\Bitrix\Main\DB\SqlExpression $address)
+	 * @method bool hasAddress()
+	 * @method bool isAddressFilled()
+	 * @method bool isAddressChanged()
+	 * @method null|\string remindActualAddress()
+	 * @method null|\string requireAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetAddress()
+	 * @method null|\string fillAddress()
+	 * @method \float getLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setLatitude(\float|\Bitrix\Main\DB\SqlExpression $latitude)
+	 * @method bool hasLatitude()
+	 * @method bool isLatitudeFilled()
+	 * @method bool isLatitudeChanged()
+	 * @method \float remindActualLatitude()
+	 * @method \float requireLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetLatitude()
+	 * @method \float fillLatitude()
+	 * @method \float getLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setLongitude(\float|\Bitrix\Main\DB\SqlExpression $longitude)
+	 * @method bool hasLongitude()
+	 * @method bool isLongitudeFilled()
+	 * @method bool isLongitudeChanged()
+	 * @method \float remindActualLongitude()
+	 * @method \float requireLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetLongitude()
+	 * @method \float fillLongitude()
+	 * @method \string getMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setMode(\string|\Bitrix\Main\DB\SqlExpression $mode)
+	 * @method bool hasMode()
+	 * @method bool isModeFilled()
+	 * @method bool isModeChanged()
+	 * @method \string remindActualMode()
+	 * @method \string requireMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetMode()
+	 * @method \string fillMode()
+	 * @method \int getCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setCreatedBy(\int|\Bitrix\Main\DB\SqlExpression $createdBy)
+	 * @method bool hasCreatedBy()
+	 * @method bool isCreatedByFilled()
+	 * @method bool isCreatedByChanged()
+	 * @method \int remindActualCreatedBy()
+	 * @method \int requireCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetCreatedBy()
+	 * @method \int fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 * @method null|\Bitrix\Main\Type\DateTime getDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base setDateUpdate(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateUpdate)
+	 * @method bool hasDateUpdate()
+	 * @method bool isDateUpdateFilled()
+	 * @method bool isDateUpdateChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualDateUpdate()
+	 * @method null|\Bitrix\Main\Type\DateTime requireDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base resetDateUpdate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unsetDateUpdate()
+	 * @method null|\Bitrix\Main\Type\DateTime fillDateUpdate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base wakeUp($data)
+	 */
+	class EO_Base extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Base_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \string[] getTitleList()
+	 * @method \string[] fillTitle()
+	 * @method null|\string[] getAddressList()
+	 * @method null|\string[] fillAddress()
+	 * @method \float[] getLatitudeList()
+	 * @method \float[] fillLatitude()
+	 * @method \float[] getLongitudeList()
+	 * @method \float[] fillLongitude()
+	 * @method \string[] getModeList()
+	 * @method \string[] fillMode()
+	 * @method \int[] getCreatedByList()
+	 * @method \int[] fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getDateUpdateList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillDateUpdate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection filter(callable $callback)
+	 */
+	class EO_Base_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\BaseTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Base_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection fetchCollection()
+	 */
+	class EO_Base_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection fetchCollection()
+	 */
+	class EO_Base_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Base_Collection wakeUpCollection($rows)
+	 */
+	class EO_Base_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable:stafftrack/lib/Internal/Model/Delivery/OptimizationTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Optimization
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \Bitrix\Main\Type\Date getRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setRunDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $runDate)
+	 * @method bool hasRunDate()
+	 * @method bool isRunDateFilled()
+	 * @method bool isRunDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualRunDate()
+	 * @method \Bitrix\Main\Type\Date requireRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetRunDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetRunDate()
+	 * @method \Bitrix\Main\Type\Date fillRunDate()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method \int getAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setAuthorId(\int|\Bitrix\Main\DB\SqlExpression $authorId)
+	 * @method bool hasAuthorId()
+	 * @method bool isAuthorIdFilled()
+	 * @method bool isAuthorIdChanged()
+	 * @method \int remindActualAuthorId()
+	 * @method \int requireAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetAuthorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetAuthorId()
+	 * @method \int fillAuthorId()
+	 * @method \Bitrix\Main\Type\DateTime getStartedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setStartedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $startedAt)
+	 * @method bool hasStartedAt()
+	 * @method bool isStartedAtFilled()
+	 * @method bool isStartedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualStartedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireStartedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetStartedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetStartedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillStartedAt()
+	 * @method \string getStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setStatus(\string|\Bitrix\Main\DB\SqlExpression $status)
+	 * @method bool hasStatus()
+	 * @method bool isStatusFilled()
+	 * @method bool isStatusChanged()
+	 * @method \string remindActualStatus()
+	 * @method \string requireStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetStatus()
+	 * @method \string fillStatus()
+	 * @method \string getFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setFingerprint(\string|\Bitrix\Main\DB\SqlExpression $fingerprint)
+	 * @method bool hasFingerprint()
+	 * @method bool isFingerprintFilled()
+	 * @method bool isFingerprintChanged()
+	 * @method \string remindActualFingerprint()
+	 * @method \string requireFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetFingerprint()
+	 * @method \string fillFingerprint()
+	 * @method null|\string getPrevOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setPrevOrder(null|\string|\Bitrix\Main\DB\SqlExpression $prevOrder)
+	 * @method bool hasPrevOrder()
+	 * @method bool isPrevOrderFilled()
+	 * @method bool isPrevOrderChanged()
+	 * @method null|\string remindActualPrevOrder()
+	 * @method null|\string requirePrevOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetPrevOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetPrevOrder()
+	 * @method null|\string fillPrevOrder()
+	 * @method null|\string getNewOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setNewOrder(null|\string|\Bitrix\Main\DB\SqlExpression $newOrder)
+	 * @method bool hasNewOrder()
+	 * @method bool isNewOrderFilled()
+	 * @method bool isNewOrderChanged()
+	 * @method null|\string remindActualNewOrder()
+	 * @method null|\string requireNewOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetNewOrder()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetNewOrder()
+	 * @method null|\string fillNewOrder()
+	 * @method null|\string getAppliedFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setAppliedFingerprint(null|\string|\Bitrix\Main\DB\SqlExpression $appliedFingerprint)
+	 * @method bool hasAppliedFingerprint()
+	 * @method bool isAppliedFingerprintFilled()
+	 * @method bool isAppliedFingerprintChanged()
+	 * @method null|\string remindActualAppliedFingerprint()
+	 * @method null|\string requireAppliedFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetAppliedFingerprint()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetAppliedFingerprint()
+	 * @method null|\string fillAppliedFingerprint()
+	 * @method null|\string getSummary()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization setSummary(null|\string|\Bitrix\Main\DB\SqlExpression $summary)
+	 * @method bool hasSummary()
+	 * @method bool isSummaryFilled()
+	 * @method bool isSummaryChanged()
+	 * @method null|\string remindActualSummary()
+	 * @method null|\string requireSummary()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization resetSummary()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unsetSummary()
+	 * @method null|\string fillSummary()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization wakeUp($data)
+	 */
+	class EO_Optimization extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_Optimization_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \Bitrix\Main\Type\Date[] getRunDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillRunDate()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method \int[] getAuthorIdList()
+	 * @method \int[] fillAuthorId()
+	 * @method \Bitrix\Main\Type\DateTime[] getStartedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillStartedAt()
+	 * @method \string[] getStatusList()
+	 * @method \string[] fillStatus()
+	 * @method \string[] getFingerprintList()
+	 * @method \string[] fillFingerprint()
+	 * @method null|\string[] getPrevOrderList()
+	 * @method null|\string[] fillPrevOrder()
+	 * @method null|\string[] getNewOrderList()
+	 * @method null|\string[] fillNewOrder()
+	 * @method null|\string[] getAppliedFingerprintList()
+	 * @method null|\string[] fillAppliedFingerprint()
+	 * @method null|\string[] getSummaryList()
+	 * @method null|\string[] fillSummary()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection filter(callable $callback)
+	 */
+	class EO_Optimization_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\OptimizationTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_Optimization_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection fetchCollection()
+	 */
+	class EO_Optimization_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection fetchCollection()
+	 */
+	class EO_Optimization_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Optimization_Collection wakeUpCollection($rows)
+	 */
+	class EO_Optimization_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable:stafftrack/lib/Internal/Model/Delivery/DriverDayOffTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_DriverDayOff
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \Bitrix\Main\Type\Date getDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff setDeliveryDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $deliveryDate)
+	 * @method bool hasDeliveryDate()
+	 * @method bool isDeliveryDateFilled()
+	 * @method bool isDeliveryDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualDeliveryDate()
+	 * @method \Bitrix\Main\Type\Date requireDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff resetDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff unsetDeliveryDate()
+	 * @method \Bitrix\Main\Type\Date fillDeliveryDate()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method \int getCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff setCreatedBy(\int|\Bitrix\Main\DB\SqlExpression $createdBy)
+	 * @method bool hasCreatedBy()
+	 * @method bool isCreatedByFilled()
+	 * @method bool isCreatedByChanged()
+	 * @method \int remindActualCreatedBy()
+	 * @method \int requireCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff resetCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff unsetCreatedBy()
+	 * @method \int fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff wakeUp($data)
+	 */
+	class EO_DriverDayOff extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_DriverDayOff_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \Bitrix\Main\Type\Date[] getDeliveryDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillDeliveryDate()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method \int[] getCreatedByList()
+	 * @method \int[] fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection filter(callable $callback)
+	 */
+	class EO_DriverDayOff_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\DriverDayOffTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_DriverDayOff_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection fetchCollection()
+	 */
+	class EO_DriverDayOff_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection fetchCollection()
+	 */
+	class EO_DriverDayOff_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_DriverDayOff_Collection wakeUpCollection($rows)
+	 */
+	class EO_DriverDayOff_Entity extends \Bitrix\Main\ORM\Entity {}
+}
 /* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ZoneTable:stafftrack/lib/Internal/Model/Delivery/ZoneTable.php */
 namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	/**
@@ -2152,6 +4330,16 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone resetDateUpdate()
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone unsetDateUpdate()
 	 * @method null|\Bitrix\Main\Type\DateTime fillDateUpdate()
+	 * @method null|\int getBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone setBaseId(null|\int|\Bitrix\Main\DB\SqlExpression $baseId)
+	 * @method bool hasBaseId()
+	 * @method bool isBaseIdFilled()
+	 * @method bool isBaseIdChanged()
+	 * @method null|\int remindActualBaseId()
+	 * @method null|\int requireBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone resetBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone unsetBaseId()
+	 * @method null|\int fillBaseId()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -2216,6 +4404,8 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
 	 * @method null|\Bitrix\Main\Type\DateTime[] getDateUpdateList()
 	 * @method null|\Bitrix\Main\Type\DateTime[] fillDateUpdate()
+	 * @method null|\int[] getBaseIdList()
+	 * @method null|\int[] fillBaseId()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -2274,6 +4464,444 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Zone_Collection wakeUpCollection($rows)
 	 */
 	class EO_Zone_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable:stafftrack/lib/Internal/Model/Delivery/RouteBaseTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_RouteBase
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setRunId(\int|\Bitrix\Main\DB\SqlExpression $runId)
+	 * @method bool hasRunId()
+	 * @method bool isRunIdFilled()
+	 * @method bool isRunIdChanged()
+	 * @method \int remindActualRunId()
+	 * @method \int requireRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetRunId()
+	 * @method \int fillRunId()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method \int getIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setIssueId(\int|\Bitrix\Main\DB\SqlExpression $issueId)
+	 * @method bool hasIssueId()
+	 * @method bool isIssueIdFilled()
+	 * @method bool isIssueIdChanged()
+	 * @method \int remindActualIssueId()
+	 * @method \int requireIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetIssueId()
+	 * @method \int fillIssueId()
+	 * @method \string getKind()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setKind(\string|\Bitrix\Main\DB\SqlExpression $kind)
+	 * @method bool hasKind()
+	 * @method bool isKindFilled()
+	 * @method bool isKindChanged()
+	 * @method \string remindActualKind()
+	 * @method \string requireKind()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetKind()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetKind()
+	 * @method \string fillKind()
+	 * @method \int getSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setSort(\int|\Bitrix\Main\DB\SqlExpression $sort)
+	 * @method bool hasSort()
+	 * @method bool isSortFilled()
+	 * @method bool isSortChanged()
+	 * @method \int remindActualSort()
+	 * @method \int requireSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetSort()
+	 * @method \int fillSort()
+	 * @method null|\int getBeforeStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setBeforeStopId(null|\int|\Bitrix\Main\DB\SqlExpression $beforeStopId)
+	 * @method bool hasBeforeStopId()
+	 * @method bool isBeforeStopIdFilled()
+	 * @method bool isBeforeStopIdChanged()
+	 * @method null|\int remindActualBeforeStopId()
+	 * @method null|\int requireBeforeStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetBeforeStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetBeforeStopId()
+	 * @method null|\int fillBeforeStopId()
+	 * @method \int getBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setBaseId(\int|\Bitrix\Main\DB\SqlExpression $baseId)
+	 * @method bool hasBaseId()
+	 * @method bool isBaseIdFilled()
+	 * @method bool isBaseIdChanged()
+	 * @method \int remindActualBaseId()
+	 * @method \int requireBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetBaseId()
+	 * @method \int fillBaseId()
+	 * @method \string getMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setMode(\string|\Bitrix\Main\DB\SqlExpression $mode)
+	 * @method bool hasMode()
+	 * @method bool isModeFilled()
+	 * @method bool isModeChanged()
+	 * @method \string remindActualMode()
+	 * @method \string requireMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetMode()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetMode()
+	 * @method \string fillMode()
+	 * @method \string getTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setTitle(\string|\Bitrix\Main\DB\SqlExpression $title)
+	 * @method bool hasTitle()
+	 * @method bool isTitleFilled()
+	 * @method bool isTitleChanged()
+	 * @method \string remindActualTitle()
+	 * @method \string requireTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetTitle()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetTitle()
+	 * @method \string fillTitle()
+	 * @method null|\string getAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setAddress(null|\string|\Bitrix\Main\DB\SqlExpression $address)
+	 * @method bool hasAddress()
+	 * @method bool isAddressFilled()
+	 * @method bool isAddressChanged()
+	 * @method null|\string remindActualAddress()
+	 * @method null|\string requireAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetAddress()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetAddress()
+	 * @method null|\string fillAddress()
+	 * @method \float getLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setLatitude(\float|\Bitrix\Main\DB\SqlExpression $latitude)
+	 * @method bool hasLatitude()
+	 * @method bool isLatitudeFilled()
+	 * @method bool isLatitudeChanged()
+	 * @method \float remindActualLatitude()
+	 * @method \float requireLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetLatitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetLatitude()
+	 * @method \float fillLatitude()
+	 * @method \float getLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setLongitude(\float|\Bitrix\Main\DB\SqlExpression $longitude)
+	 * @method bool hasLongitude()
+	 * @method bool isLongitudeFilled()
+	 * @method bool isLongitudeChanged()
+	 * @method \float remindActualLongitude()
+	 * @method \float requireLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetLongitude()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetLongitude()
+	 * @method \float fillLongitude()
+	 * @method null|\int getPlanAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase setPlanAt(null|\int|\Bitrix\Main\DB\SqlExpression $planAt)
+	 * @method bool hasPlanAt()
+	 * @method bool isPlanAtFilled()
+	 * @method bool isPlanAtChanged()
+	 * @method null|\int remindActualPlanAt()
+	 * @method null|\int requirePlanAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase resetPlanAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unsetPlanAt()
+	 * @method null|\int fillPlanAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase wakeUp($data)
+	 */
+	class EO_RouteBase extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_RouteBase_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getRunIdList()
+	 * @method \int[] fillRunId()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method \int[] getIssueIdList()
+	 * @method \int[] fillIssueId()
+	 * @method \string[] getKindList()
+	 * @method \string[] fillKind()
+	 * @method \int[] getSortList()
+	 * @method \int[] fillSort()
+	 * @method null|\int[] getBeforeStopIdList()
+	 * @method null|\int[] fillBeforeStopId()
+	 * @method \int[] getBaseIdList()
+	 * @method \int[] fillBaseId()
+	 * @method \string[] getModeList()
+	 * @method \string[] fillMode()
+	 * @method \string[] getTitleList()
+	 * @method \string[] fillTitle()
+	 * @method null|\string[] getAddressList()
+	 * @method null|\string[] fillAddress()
+	 * @method \float[] getLatitudeList()
+	 * @method \float[] fillLatitude()
+	 * @method \float[] getLongitudeList()
+	 * @method \float[] fillLongitude()
+	 * @method null|\int[] getPlanAtList()
+	 * @method null|\int[] fillPlanAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection filter(callable $callback)
+	 */
+	class EO_RouteBase_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\RouteBaseTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_RouteBase_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection fetchCollection()
+	 */
+	class EO_RouteBase_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection fetchCollection()
+	 */
+	class EO_RouteBase_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteBase_Collection wakeUpCollection($rows)
+	 */
+	class EO_RouteBase_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable:stafftrack/lib/Internal/Model/Delivery/StopExclusionTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_StopExclusion
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \Bitrix\Main\Type\Date getDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion setDeliveryDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $deliveryDate)
+	 * @method bool hasDeliveryDate()
+	 * @method bool isDeliveryDateFilled()
+	 * @method bool isDeliveryDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualDeliveryDate()
+	 * @method \Bitrix\Main\Type\Date requireDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion resetDeliveryDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion unsetDeliveryDate()
+	 * @method \Bitrix\Main\Type\Date fillDeliveryDate()
+	 * @method \int getCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion setCreatedBy(\int|\Bitrix\Main\DB\SqlExpression $createdBy)
+	 * @method bool hasCreatedBy()
+	 * @method bool isCreatedByFilled()
+	 * @method bool isCreatedByChanged()
+	 * @method \int remindActualCreatedBy()
+	 * @method \int requireCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion resetCreatedBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion unsetCreatedBy()
+	 * @method \int fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime getDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion setDateCreate(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dateCreate)
+	 * @method bool hasDateCreate()
+	 * @method bool isDateCreateFilled()
+	 * @method bool isDateCreateChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime requireDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion resetDateCreate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion unsetDateCreate()
+	 * @method \Bitrix\Main\Type\DateTime fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion wakeUp($data)
+	 */
+	class EO_StopExclusion extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_StopExclusion_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \Bitrix\Main\Type\Date[] getDeliveryDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillDeliveryDate()
+	 * @method \int[] getCreatedByList()
+	 * @method \int[] fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getDateCreateList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDateCreate()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection filter(callable $callback)
+	 */
+	class EO_StopExclusion_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\StopExclusionTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_StopExclusion_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection fetchCollection()
+	 */
+	class EO_StopExclusion_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection fetchCollection()
+	 */
+	class EO_StopExclusion_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_StopExclusion_Collection wakeUpCollection($rows)
+	 */
+	class EO_StopExclusion_Entity extends \Bitrix\Main\ORM\Entity {}
 }
 /* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\StopTable:stafftrack/lib/Internal/Model/Delivery/StopTable.php */
 namespace Bitrix\StaffTrack\Internal\Model\Delivery {
@@ -2459,6 +5087,136 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetCrmMark()
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetCrmMark()
 	 * @method \string fillCrmMark()
+	 * @method null|\int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setVisitId(null|\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method null|\int remindActualVisitId()
+	 * @method null|\int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetVisitId()
+	 * @method null|\int fillVisitId()
+	 * @method null|\string getComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setComment(null|\string|\Bitrix\Main\DB\SqlExpression $comment)
+	 * @method bool hasComment()
+	 * @method bool isCommentFilled()
+	 * @method bool isCommentChanged()
+	 * @method null|\string remindActualComment()
+	 * @method null|\string requireComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetComment()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetComment()
+	 * @method null|\string fillComment()
+	 * @method null|\int getSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setSort(null|\int|\Bitrix\Main\DB\SqlExpression $sort)
+	 * @method bool hasSort()
+	 * @method bool isSortFilled()
+	 * @method bool isSortChanged()
+	 * @method null|\int remindActualSort()
+	 * @method null|\int requireSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetSort()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetSort()
+	 * @method null|\int fillSort()
+	 * @method null|\string getDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setDeliveryStatus(null|\string|\Bitrix\Main\DB\SqlExpression $deliveryStatus)
+	 * @method bool hasDeliveryStatus()
+	 * @method bool isDeliveryStatusFilled()
+	 * @method bool isDeliveryStatusChanged()
+	 * @method null|\string remindActualDeliveryStatus()
+	 * @method null|\string requireDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetDeliveryStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetDeliveryStatus()
+	 * @method null|\string fillDeliveryStatus()
+	 * @method null|\int getIssuedNumber()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setIssuedNumber(null|\int|\Bitrix\Main\DB\SqlExpression $issuedNumber)
+	 * @method bool hasIssuedNumber()
+	 * @method bool isIssuedNumberFilled()
+	 * @method bool isIssuedNumberChanged()
+	 * @method null|\int remindActualIssuedNumber()
+	 * @method null|\int requireIssuedNumber()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetIssuedNumber()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetIssuedNumber()
+	 * @method null|\int fillIssuedNumber()
+	 * @method null|\string getSheetMark()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setSheetMark(null|\string|\Bitrix\Main\DB\SqlExpression $sheetMark)
+	 * @method bool hasSheetMark()
+	 * @method bool isSheetMarkFilled()
+	 * @method bool isSheetMarkChanged()
+	 * @method null|\string remindActualSheetMark()
+	 * @method null|\string requireSheetMark()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetSheetMark()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetSheetMark()
+	 * @method null|\string fillSheetMark()
+	 * @method null|\string getSortSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setSortSource(null|\string|\Bitrix\Main\DB\SqlExpression $sortSource)
+	 * @method bool hasSortSource()
+	 * @method bool isSortSourceFilled()
+	 * @method bool isSortSourceChanged()
+	 * @method null|\string remindActualSortSource()
+	 * @method null|\string requireSortSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetSortSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetSortSource()
+	 * @method null|\string fillSortSource()
+	 * @method null|\int getReasonValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setReasonValue(null|\int|\Bitrix\Main\DB\SqlExpression $reasonValue)
+	 * @method bool hasReasonValue()
+	 * @method bool isReasonValueFilled()
+	 * @method bool isReasonValueChanged()
+	 * @method null|\int remindActualReasonValue()
+	 * @method null|\int requireReasonValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetReasonValue()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetReasonValue()
+	 * @method null|\int fillReasonValue()
+	 * @method null|\int getDriverSetBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setDriverSetBy(null|\int|\Bitrix\Main\DB\SqlExpression $driverSetBy)
+	 * @method bool hasDriverSetBy()
+	 * @method bool isDriverSetByFilled()
+	 * @method bool isDriverSetByChanged()
+	 * @method null|\int remindActualDriverSetBy()
+	 * @method null|\int requireDriverSetBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetDriverSetBy()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetDriverSetBy()
+	 * @method null|\int fillDriverSetBy()
+	 * @method null|\int getServiceMinutes()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setServiceMinutes(null|\int|\Bitrix\Main\DB\SqlExpression $serviceMinutes)
+	 * @method bool hasServiceMinutes()
+	 * @method bool isServiceMinutesFilled()
+	 * @method bool isServiceMinutesChanged()
+	 * @method null|\int remindActualServiceMinutes()
+	 * @method null|\int requireServiceMinutes()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetServiceMinutes()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetServiceMinutes()
+	 * @method null|\int fillServiceMinutes()
+	 * @method null|\int getPlanArrival()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setPlanArrival(null|\int|\Bitrix\Main\DB\SqlExpression $planArrival)
+	 * @method bool hasPlanArrival()
+	 * @method bool isPlanArrivalFilled()
+	 * @method bool isPlanArrivalChanged()
+	 * @method null|\int remindActualPlanArrival()
+	 * @method null|\int requirePlanArrival()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetPlanArrival()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetPlanArrival()
+	 * @method null|\int fillPlanArrival()
+	 * @method null|\int getPlanDeparture()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setPlanDeparture(null|\int|\Bitrix\Main\DB\SqlExpression $planDeparture)
+	 * @method bool hasPlanDeparture()
+	 * @method bool isPlanDepartureFilled()
+	 * @method bool isPlanDepartureChanged()
+	 * @method null|\int remindActualPlanDeparture()
+	 * @method null|\int requirePlanDeparture()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetPlanDeparture()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetPlanDeparture()
+	 * @method null|\int fillPlanDeparture()
+	 * @method null|\string getPlanSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop setPlanSource(null|\string|\Bitrix\Main\DB\SqlExpression $planSource)
+	 * @method bool hasPlanSource()
+	 * @method bool isPlanSourceFilled()
+	 * @method bool isPlanSourceChanged()
+	 * @method null|\string remindActualPlanSource()
+	 * @method null|\string requirePlanSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop resetPlanSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop unsetPlanSource()
+	 * @method null|\string fillPlanSource()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -2537,6 +5295,32 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method null|\int[] fillActivityId()
 	 * @method \string[] getCrmMarkList()
 	 * @method \string[] fillCrmMark()
+	 * @method null|\int[] getVisitIdList()
+	 * @method null|\int[] fillVisitId()
+	 * @method null|\string[] getCommentList()
+	 * @method null|\string[] fillComment()
+	 * @method null|\int[] getSortList()
+	 * @method null|\int[] fillSort()
+	 * @method null|\string[] getDeliveryStatusList()
+	 * @method null|\string[] fillDeliveryStatus()
+	 * @method null|\int[] getIssuedNumberList()
+	 * @method null|\int[] fillIssuedNumber()
+	 * @method null|\string[] getSheetMarkList()
+	 * @method null|\string[] fillSheetMark()
+	 * @method null|\string[] getSortSourceList()
+	 * @method null|\string[] fillSortSource()
+	 * @method null|\int[] getReasonValueList()
+	 * @method null|\int[] fillReasonValue()
+	 * @method null|\int[] getDriverSetByList()
+	 * @method null|\int[] fillDriverSetBy()
+	 * @method null|\int[] getServiceMinutesList()
+	 * @method null|\int[] fillServiceMinutes()
+	 * @method null|\int[] getPlanArrivalList()
+	 * @method null|\int[] fillPlanArrival()
+	 * @method null|\int[] getPlanDepartureList()
+	 * @method null|\int[] fillPlanDeparture()
+	 * @method null|\string[] getPlanSourceList()
+	 * @method null|\string[] fillPlanSource()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -2595,6 +5379,456 @@ namespace Bitrix\StaffTrack\Internal\Model\Delivery {
 	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_Stop_Collection wakeUpCollection($rows)
 	 */
 	class EO_Stop_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable:stafftrack/lib/Internal/Model/Delivery/VisitProductTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_VisitProduct
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \int getProductRowId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setProductRowId(\int|\Bitrix\Main\DB\SqlExpression $productRowId)
+	 * @method bool hasProductRowId()
+	 * @method bool isProductRowIdFilled()
+	 * @method bool isProductRowIdChanged()
+	 * @method \int remindActualProductRowId()
+	 * @method \int requireProductRowId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetProductRowId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetProductRowId()
+	 * @method \int fillProductRowId()
+	 * @method \int getProductId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setProductId(\int|\Bitrix\Main\DB\SqlExpression $productId)
+	 * @method bool hasProductId()
+	 * @method bool isProductIdFilled()
+	 * @method bool isProductIdChanged()
+	 * @method \int remindActualProductId()
+	 * @method \int requireProductId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetProductId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetProductId()
+	 * @method \int fillProductId()
+	 * @method \string getProductName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setProductName(\string|\Bitrix\Main\DB\SqlExpression $productName)
+	 * @method bool hasProductName()
+	 * @method bool isProductNameFilled()
+	 * @method bool isProductNameChanged()
+	 * @method \string remindActualProductName()
+	 * @method \string requireProductName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetProductName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetProductName()
+	 * @method \string fillProductName()
+	 * @method null|\string getMeasureName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setMeasureName(null|\string|\Bitrix\Main\DB\SqlExpression $measureName)
+	 * @method bool hasMeasureName()
+	 * @method bool isMeasureNameFilled()
+	 * @method bool isMeasureNameChanged()
+	 * @method null|\string remindActualMeasureName()
+	 * @method null|\string requireMeasureName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetMeasureName()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetMeasureName()
+	 * @method null|\string fillMeasureName()
+	 * @method \float getQuantity()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct setQuantity(\float|\Bitrix\Main\DB\SqlExpression $quantity)
+	 * @method bool hasQuantity()
+	 * @method bool isQuantityFilled()
+	 * @method bool isQuantityChanged()
+	 * @method \float remindActualQuantity()
+	 * @method \float requireQuantity()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct resetQuantity()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unsetQuantity()
+	 * @method \float fillQuantity()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct wakeUp($data)
+	 */
+	class EO_VisitProduct extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_VisitProduct_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \int[] getProductRowIdList()
+	 * @method \int[] fillProductRowId()
+	 * @method \int[] getProductIdList()
+	 * @method \int[] fillProductId()
+	 * @method \string[] getProductNameList()
+	 * @method \string[] fillProductName()
+	 * @method null|\string[] getMeasureNameList()
+	 * @method null|\string[] fillMeasureName()
+	 * @method \float[] getQuantityList()
+	 * @method \float[] fillQuantity()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection filter(callable $callback)
+	 */
+	class EO_VisitProduct_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\VisitProductTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_VisitProduct_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection fetchCollection()
+	 */
+	class EO_VisitProduct_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection fetchCollection()
+	 */
+	class EO_VisitProduct_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_VisitProduct_Collection wakeUpCollection($rows)
+	 */
+	class EO_VisitProduct_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable:stafftrack/lib/Internal/Model/Delivery/RouteFixTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_RouteFix
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \string getProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setProfile(\string|\Bitrix\Main\DB\SqlExpression $profile)
+	 * @method bool hasProfile()
+	 * @method bool isProfileFilled()
+	 * @method bool isProfileChanged()
+	 * @method \string remindActualProfile()
+	 * @method \string requireProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetProfile()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetProfile()
+	 * @method \string fillProfile()
+	 * @method null|\int getDayTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setDayTo(null|\int|\Bitrix\Main\DB\SqlExpression $dayTo)
+	 * @method bool hasDayTo()
+	 * @method bool isDayToFilled()
+	 * @method bool isDayToChanged()
+	 * @method null|\int remindActualDayTo()
+	 * @method null|\int requireDayTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetDayTo()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetDayTo()
+	 * @method null|\int fillDayTo()
+	 * @method null|\string getTimeZone()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setTimeZone(null|\string|\Bitrix\Main\DB\SqlExpression $timeZone)
+	 * @method bool hasTimeZone()
+	 * @method bool isTimeZoneFilled()
+	 * @method bool isTimeZoneChanged()
+	 * @method null|\string remindActualTimeZone()
+	 * @method null|\string requireTimeZone()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetTimeZone()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetTimeZone()
+	 * @method null|\string fillTimeZone()
+	 * @method \int getRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setRunId(\int|\Bitrix\Main\DB\SqlExpression $runId)
+	 * @method bool hasRunId()
+	 * @method bool isRunIdFilled()
+	 * @method bool isRunIdChanged()
+	 * @method \int remindActualRunId()
+	 * @method \int requireRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetRunId()
+	 * @method \int fillRunId()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method null|\int getBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setBaseId(null|\int|\Bitrix\Main\DB\SqlExpression $baseId)
+	 * @method bool hasBaseId()
+	 * @method bool isBaseIdFilled()
+	 * @method bool isBaseIdChanged()
+	 * @method null|\int remindActualBaseId()
+	 * @method null|\int requireBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetBaseId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetBaseId()
+	 * @method null|\int fillBaseId()
+	 * @method null|\int getStartAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setStartAt(null|\int|\Bitrix\Main\DB\SqlExpression $startAt)
+	 * @method bool hasStartAt()
+	 * @method bool isStartAtFilled()
+	 * @method bool isStartAtChanged()
+	 * @method null|\int remindActualStartAt()
+	 * @method null|\int requireStartAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetStartAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetStartAt()
+	 * @method null|\int fillStartAt()
+	 * @method \int getEndAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setEndAt(\int|\Bitrix\Main\DB\SqlExpression $endAt)
+	 * @method bool hasEndAt()
+	 * @method bool isEndAtFilled()
+	 * @method bool isEndAtChanged()
+	 * @method \int remindActualEndAt()
+	 * @method \int requireEndAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetEndAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetEndAt()
+	 * @method \int fillEndAt()
+	 * @method null|\int getDistanceM()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setDistanceM(null|\int|\Bitrix\Main\DB\SqlExpression $distanceM)
+	 * @method bool hasDistanceM()
+	 * @method bool isDistanceMFilled()
+	 * @method bool isDistanceMChanged()
+	 * @method null|\int remindActualDistanceM()
+	 * @method null|\int requireDistanceM()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetDistanceM()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetDistanceM()
+	 * @method null|\int fillDistanceM()
+	 * @method \int getTravelSec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setTravelSec(\int|\Bitrix\Main\DB\SqlExpression $travelSec)
+	 * @method bool hasTravelSec()
+	 * @method bool isTravelSecFilled()
+	 * @method bool isTravelSecChanged()
+	 * @method \int remindActualTravelSec()
+	 * @method \int requireTravelSec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetTravelSec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetTravelSec()
+	 * @method \int fillTravelSec()
+	 * @method \string getSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setSource(\string|\Bitrix\Main\DB\SqlExpression $source)
+	 * @method bool hasSource()
+	 * @method bool isSourceFilled()
+	 * @method bool isSourceChanged()
+	 * @method \string remindActualSource()
+	 * @method \string requireSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetSource()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetSource()
+	 * @method \string fillSource()
+	 * @method \int getIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix setIssueId(\int|\Bitrix\Main\DB\SqlExpression $issueId)
+	 * @method bool hasIssueId()
+	 * @method bool isIssueIdFilled()
+	 * @method bool isIssueIdChanged()
+	 * @method \int remindActualIssueId()
+	 * @method \int requireIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix resetIssueId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unsetIssueId()
+	 * @method \int fillIssueId()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix wakeUp($data)
+	 */
+	class EO_RouteFix extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_RouteFix_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \string[] getProfileList()
+	 * @method \string[] fillProfile()
+	 * @method null|\int[] getDayToList()
+	 * @method null|\int[] fillDayTo()
+	 * @method null|\string[] getTimeZoneList()
+	 * @method null|\string[] fillTimeZone()
+	 * @method \int[] getRunIdList()
+	 * @method \int[] fillRunId()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method null|\int[] getBaseIdList()
+	 * @method null|\int[] fillBaseId()
+	 * @method null|\int[] getStartAtList()
+	 * @method null|\int[] fillStartAt()
+	 * @method \int[] getEndAtList()
+	 * @method \int[] fillEndAt()
+	 * @method null|\int[] getDistanceMList()
+	 * @method null|\int[] fillDistanceM()
+	 * @method \int[] getTravelSecList()
+	 * @method \int[] fillTravelSec()
+	 * @method \string[] getSourceList()
+	 * @method \string[] fillSource()
+	 * @method \int[] getIssueIdList()
+	 * @method \int[] fillIssueId()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection filter(callable $callback)
+	 */
+	class EO_RouteFix_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\RouteFixTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_RouteFix_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection fetchCollection()
+	 */
+	class EO_RouteFix_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection fetchCollection()
+	 */
+	class EO_RouteFix_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_RouteFix_Collection wakeUpCollection($rows)
+	 */
+	class EO_RouteFix_Entity extends \Bitrix\Main\ORM\Entity {}
 }
 /* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\AddressTable:stafftrack/lib/Internal/Model/AddressTable.php */
 namespace Bitrix\StaffTrack\Internal\Model {
@@ -4275,4 +7509,1146 @@ namespace Bitrix\StaffTrack\Model {
 	 * @method \Bitrix\StaffTrack\Model\EO_HandledChat_Collection wakeUpCollection($rows)
 	 */
 	class EO_HandledChat_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable:stafftrack/lib/Internal/Model/Delivery/ExecutorCorrectionTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorCorrection
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setActorId(\int|\Bitrix\Main\DB\SqlExpression $actorId)
+	 * @method bool hasActorId()
+	 * @method bool isActorIdFilled()
+	 * @method bool isActorIdChanged()
+	 * @method \int remindActualActorId()
+	 * @method \int requireActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetActorId()
+	 * @method \int fillActorId()
+	 * @method \string getRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setRequestId(\string|\Bitrix\Main\DB\SqlExpression $requestId)
+	 * @method bool hasRequestId()
+	 * @method bool isRequestIdFilled()
+	 * @method bool isRequestIdChanged()
+	 * @method \string remindActualRequestId()
+	 * @method \string requireRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetRequestId()
+	 * @method \string fillRequestId()
+	 * @method \string getRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setRequestHash(\string|\Bitrix\Main\DB\SqlExpression $requestHash)
+	 * @method bool hasRequestHash()
+	 * @method bool isRequestHashFilled()
+	 * @method bool isRequestHashChanged()
+	 * @method \string remindActualRequestHash()
+	 * @method \string requireRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetRequestHash()
+	 * @method \string fillRequestHash()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \string getPreviousStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setPreviousStatus(\string|\Bitrix\Main\DB\SqlExpression $previousStatus)
+	 * @method bool hasPreviousStatus()
+	 * @method bool isPreviousStatusFilled()
+	 * @method bool isPreviousStatusChanged()
+	 * @method \string remindActualPreviousStatus()
+	 * @method \string requirePreviousStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetPreviousStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetPreviousStatus()
+	 * @method \string fillPreviousStatus()
+	 * @method null|\string getPreviousReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setPreviousReason(null|\string|\Bitrix\Main\DB\SqlExpression $previousReason)
+	 * @method bool hasPreviousReason()
+	 * @method bool isPreviousReasonFilled()
+	 * @method bool isPreviousReasonChanged()
+	 * @method null|\string remindActualPreviousReason()
+	 * @method null|\string requirePreviousReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetPreviousReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetPreviousReason()
+	 * @method null|\string fillPreviousReason()
+	 * @method null|\string getPreviousReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setPreviousReasonText(null|\string|\Bitrix\Main\DB\SqlExpression $previousReasonText)
+	 * @method bool hasPreviousReasonText()
+	 * @method bool isPreviousReasonTextFilled()
+	 * @method bool isPreviousReasonTextChanged()
+	 * @method null|\string remindActualPreviousReasonText()
+	 * @method null|\string requirePreviousReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetPreviousReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetPreviousReasonText()
+	 * @method null|\string fillPreviousReasonText()
+	 * @method \int getExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setExecutorRevision(\int|\Bitrix\Main\DB\SqlExpression $executorRevision)
+	 * @method bool hasExecutorRevision()
+	 * @method bool isExecutorRevisionFilled()
+	 * @method bool isExecutorRevisionChanged()
+	 * @method \int remindActualExecutorRevision()
+	 * @method \int requireExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetExecutorRevision()
+	 * @method \int fillExecutorRevision()
+	 * @method \Bitrix\Main\Type\DateTime getCorrectedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection setCorrectedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $correctedAt)
+	 * @method bool hasCorrectedAt()
+	 * @method bool isCorrectedAtFilled()
+	 * @method bool isCorrectedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualCorrectedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireCorrectedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection resetCorrectedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unsetCorrectedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillCorrectedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection wakeUp($data)
+	 */
+	class EO_ExecutorCorrection extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorCorrection_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getActorIdList()
+	 * @method \int[] fillActorId()
+	 * @method \string[] getRequestIdList()
+	 * @method \string[] fillRequestId()
+	 * @method \string[] getRequestHashList()
+	 * @method \string[] fillRequestHash()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \string[] getPreviousStatusList()
+	 * @method \string[] fillPreviousStatus()
+	 * @method null|\string[] getPreviousReasonList()
+	 * @method null|\string[] fillPreviousReason()
+	 * @method null|\string[] getPreviousReasonTextList()
+	 * @method null|\string[] fillPreviousReasonText()
+	 * @method \int[] getExecutorRevisionList()
+	 * @method \int[] fillExecutorRevision()
+	 * @method \Bitrix\Main\Type\DateTime[] getCorrectedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillCorrectedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection filter(callable $callback)
+	 */
+	class EO_ExecutorCorrection_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorCorrectionTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_ExecutorCorrection_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection fetchCollection()
+	 */
+	class EO_ExecutorCorrection_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection fetchCollection()
+	 */
+	class EO_ExecutorCorrection_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorCorrection_Collection wakeUpCollection($rows)
+	 */
+	class EO_ExecutorCorrection_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable:stafftrack/lib/Internal/Model/Delivery/ExecutorEffectTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorEffect
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \string getEffectType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setEffectType(\string|\Bitrix\Main\DB\SqlExpression $effectType)
+	 * @method bool hasEffectType()
+	 * @method bool isEffectTypeFilled()
+	 * @method bool isEffectTypeChanged()
+	 * @method \string remindActualEffectType()
+	 * @method \string requireEffectType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetEffectType()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetEffectType()
+	 * @method \string fillEffectType()
+	 * @method \string getOperationId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setOperationId(\string|\Bitrix\Main\DB\SqlExpression $operationId)
+	 * @method bool hasOperationId()
+	 * @method bool isOperationIdFilled()
+	 * @method bool isOperationIdChanged()
+	 * @method \string remindActualOperationId()
+	 * @method \string requireOperationId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetOperationId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetOperationId()
+	 * @method \string fillOperationId()
+	 * @method \Bitrix\Main\Type\DateTime getDueAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setDueAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $dueAt)
+	 * @method bool hasDueAt()
+	 * @method bool isDueAtFilled()
+	 * @method bool isDueAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualDueAt()
+	 * @method \Bitrix\Main\Type\DateTime requireDueAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetDueAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetDueAt()
+	 * @method \Bitrix\Main\Type\DateTime fillDueAt()
+	 * @method \int getAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setAttempts(\int|\Bitrix\Main\DB\SqlExpression $attempts)
+	 * @method bool hasAttempts()
+	 * @method bool isAttemptsFilled()
+	 * @method bool isAttemptsChanged()
+	 * @method \int remindActualAttempts()
+	 * @method \int requireAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetAttempts()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetAttempts()
+	 * @method \int fillAttempts()
+	 * @method null|\Bitrix\Main\Type\DateTime getLeaseUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setLeaseUntil(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $leaseUntil)
+	 * @method bool hasLeaseUntil()
+	 * @method bool isLeaseUntilFilled()
+	 * @method bool isLeaseUntilChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualLeaseUntil()
+	 * @method null|\Bitrix\Main\Type\DateTime requireLeaseUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetLeaseUntil()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetLeaseUntil()
+	 * @method null|\Bitrix\Main\Type\DateTime fillLeaseUntil()
+	 * @method null|\string getLeaseToken()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setLeaseToken(null|\string|\Bitrix\Main\DB\SqlExpression $leaseToken)
+	 * @method bool hasLeaseToken()
+	 * @method bool isLeaseTokenFilled()
+	 * @method bool isLeaseTokenChanged()
+	 * @method null|\string remindActualLeaseToken()
+	 * @method null|\string requireLeaseToken()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetLeaseToken()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetLeaseToken()
+	 * @method null|\string fillLeaseToken()
+	 * @method null|\string getTerminalState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setTerminalState(null|\string|\Bitrix\Main\DB\SqlExpression $terminalState)
+	 * @method bool hasTerminalState()
+	 * @method bool isTerminalStateFilled()
+	 * @method bool isTerminalStateChanged()
+	 * @method null|\string remindActualTerminalState()
+	 * @method null|\string requireTerminalState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetTerminalState()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetTerminalState()
+	 * @method null|\string fillTerminalState()
+	 * @method null|\string getChatSelection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect setChatSelection(null|\string|\Bitrix\Main\DB\SqlExpression $chatSelection)
+	 * @method bool hasChatSelection()
+	 * @method bool isChatSelectionFilled()
+	 * @method bool isChatSelectionChanged()
+	 * @method null|\string remindActualChatSelection()
+	 * @method null|\string requireChatSelection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect resetChatSelection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unsetChatSelection()
+	 * @method null|\string fillChatSelection()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect wakeUp($data)
+	 */
+	class EO_ExecutorEffect extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorEffect_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \string[] getEffectTypeList()
+	 * @method \string[] fillEffectType()
+	 * @method \string[] getOperationIdList()
+	 * @method \string[] fillOperationId()
+	 * @method \Bitrix\Main\Type\DateTime[] getDueAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillDueAt()
+	 * @method \int[] getAttemptsList()
+	 * @method \int[] fillAttempts()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getLeaseUntilList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillLeaseUntil()
+	 * @method null|\string[] getLeaseTokenList()
+	 * @method null|\string[] fillLeaseToken()
+	 * @method null|\string[] getTerminalStateList()
+	 * @method null|\string[] fillTerminalState()
+	 * @method null|\string[] getChatSelectionList()
+	 * @method null|\string[] fillChatSelection()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection filter(callable $callback)
+	 */
+	class EO_ExecutorEffect_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorEffectTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_ExecutorEffect_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection fetchCollection()
+	 */
+	class EO_ExecutorEffect_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection fetchCollection()
+	 */
+	class EO_ExecutorEffect_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorEffect_Collection wakeUpCollection($rows)
+	 */
+	class EO_ExecutorEffect_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable:stafftrack/lib/Internal/Model/Delivery/ExecutorPlanRevisionTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorPlanRevision
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setActorId(\int|\Bitrix\Main\DB\SqlExpression $actorId)
+	 * @method bool hasActorId()
+	 * @method bool isActorIdFilled()
+	 * @method bool isActorIdChanged()
+	 * @method \int remindActualActorId()
+	 * @method \int requireActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetActorId()
+	 * @method \int fillActorId()
+	 * @method \Bitrix\Main\Type\Date getPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setPlanDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $planDate)
+	 * @method bool hasPlanDate()
+	 * @method bool isPlanDateFilled()
+	 * @method bool isPlanDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualPlanDate()
+	 * @method \Bitrix\Main\Type\Date requirePlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetPlanDate()
+	 * @method \Bitrix\Main\Type\Date fillPlanDate()
+	 * @method \int getRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setRevision(\int|\Bitrix\Main\DB\SqlExpression $revision)
+	 * @method bool hasRevision()
+	 * @method bool isRevisionFilled()
+	 * @method bool isRevisionChanged()
+	 * @method \int remindActualRevision()
+	 * @method \int requireRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetRevision()
+	 * @method \int fillRevision()
+	 * @method null|\string getDigest()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setDigest(null|\string|\Bitrix\Main\DB\SqlExpression $digest)
+	 * @method bool hasDigest()
+	 * @method bool isDigestFilled()
+	 * @method bool isDigestChanged()
+	 * @method null|\string remindActualDigest()
+	 * @method null|\string requireDigest()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetDigest()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetDigest()
+	 * @method null|\string fillDigest()
+	 * @method \int getPointCount()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setPointCount(\int|\Bitrix\Main\DB\SqlExpression $pointCount)
+	 * @method bool hasPointCount()
+	 * @method bool isPointCountFilled()
+	 * @method bool isPointCountChanged()
+	 * @method \int remindActualPointCount()
+	 * @method \int requirePointCount()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetPointCount()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetPointCount()
+	 * @method \int fillPointCount()
+	 * @method null|\int getEffectId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setEffectId(null|\int|\Bitrix\Main\DB\SqlExpression $effectId)
+	 * @method bool hasEffectId()
+	 * @method bool isEffectIdFilled()
+	 * @method bool isEffectIdChanged()
+	 * @method null|\int remindActualEffectId()
+	 * @method null|\int requireEffectId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetEffectId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetEffectId()
+	 * @method null|\int fillEffectId()
+	 * @method \Bitrix\Main\Type\DateTime getScannedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision setScannedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $scannedAt)
+	 * @method bool hasScannedAt()
+	 * @method bool isScannedAtFilled()
+	 * @method bool isScannedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualScannedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireScannedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision resetScannedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unsetScannedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillScannedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision wakeUp($data)
+	 */
+	class EO_ExecutorPlanRevision extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorPlanRevision_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getActorIdList()
+	 * @method \int[] fillActorId()
+	 * @method \Bitrix\Main\Type\Date[] getPlanDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillPlanDate()
+	 * @method \int[] getRevisionList()
+	 * @method \int[] fillRevision()
+	 * @method null|\string[] getDigestList()
+	 * @method null|\string[] fillDigest()
+	 * @method \int[] getPointCountList()
+	 * @method \int[] fillPointCount()
+	 * @method null|\int[] getEffectIdList()
+	 * @method null|\int[] fillEffectId()
+	 * @method \Bitrix\Main\Type\DateTime[] getScannedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillScannedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection filter(callable $callback)
+	 */
+	class EO_ExecutorPlanRevision_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanRevisionTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_ExecutorPlanRevision_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection fetchCollection()
+	 */
+	class EO_ExecutorPlanRevision_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection fetchCollection()
+	 */
+	class EO_ExecutorPlanRevision_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlanRevision_Collection wakeUpCollection($rows)
+	 */
+	class EO_ExecutorPlanRevision_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable:stafftrack/lib/Internal/Model/Delivery/ExecutorPlanTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorPlan
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \int getStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setStopId(\int|\Bitrix\Main\DB\SqlExpression $stopId)
+	 * @method bool hasStopId()
+	 * @method bool isStopIdFilled()
+	 * @method bool isStopIdChanged()
+	 * @method \int remindActualStopId()
+	 * @method \int requireStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetStopId()
+	 * @method \int fillStopId()
+	 * @method \int getRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setRunId(\int|\Bitrix\Main\DB\SqlExpression $runId)
+	 * @method bool hasRunId()
+	 * @method bool isRunIdFilled()
+	 * @method bool isRunIdChanged()
+	 * @method \int remindActualRunId()
+	 * @method \int requireRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetRunId()
+	 * @method \int fillRunId()
+	 * @method \int getDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setDriverId(\int|\Bitrix\Main\DB\SqlExpression $driverId)
+	 * @method bool hasDriverId()
+	 * @method bool isDriverIdFilled()
+	 * @method bool isDriverIdChanged()
+	 * @method \int remindActualDriverId()
+	 * @method \int requireDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetDriverId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetDriverId()
+	 * @method \int fillDriverId()
+	 * @method \int getIssuerId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setIssuerId(\int|\Bitrix\Main\DB\SqlExpression $issuerId)
+	 * @method bool hasIssuerId()
+	 * @method bool isIssuerIdFilled()
+	 * @method bool isIssuerIdChanged()
+	 * @method \int remindActualIssuerId()
+	 * @method \int requireIssuerId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetIssuerId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetIssuerId()
+	 * @method \int fillIssuerId()
+	 * @method \Bitrix\Main\Type\Date getPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setPlanDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $planDate)
+	 * @method bool hasPlanDate()
+	 * @method bool isPlanDateFilled()
+	 * @method bool isPlanDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualPlanDate()
+	 * @method \Bitrix\Main\Type\Date requirePlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetPlanDate()
+	 * @method \Bitrix\Main\Type\Date fillPlanDate()
+	 * @method \Bitrix\Main\Type\DateTime getIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setIssuedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $issuedAt)
+	 * @method bool hasIssuedAt()
+	 * @method bool isIssuedAtFilled()
+	 * @method bool isIssuedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime getFirstIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan setFirstIssuedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $firstIssuedAt)
+	 * @method bool hasFirstIssuedAt()
+	 * @method bool isFirstIssuedAtFilled()
+	 * @method bool isFirstIssuedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualFirstIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireFirstIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan resetFirstIssuedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unsetFirstIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillFirstIssuedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan wakeUp($data)
+	 */
+	class EO_ExecutorPlan extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorPlan_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \int[] getStopIdList()
+	 * @method \int[] fillStopId()
+	 * @method \int[] getRunIdList()
+	 * @method \int[] fillRunId()
+	 * @method \int[] getDriverIdList()
+	 * @method \int[] fillDriverId()
+	 * @method \int[] getIssuerIdList()
+	 * @method \int[] fillIssuerId()
+	 * @method \Bitrix\Main\Type\Date[] getPlanDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillPlanDate()
+	 * @method \Bitrix\Main\Type\DateTime[] getIssuedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillIssuedAt()
+	 * @method \Bitrix\Main\Type\DateTime[] getFirstIssuedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillFirstIssuedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection filter(callable $callback)
+	 */
+	class EO_ExecutorPlan_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorPlanTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_ExecutorPlan_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection fetchCollection()
+	 */
+	class EO_ExecutorPlan_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection fetchCollection()
+	 */
+	class EO_ExecutorPlan_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorPlan_Collection wakeUpCollection($rows)
+	 */
+	class EO_ExecutorPlan_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+
+/* ORMENTITYANNOTATION:Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable:stafftrack/lib/Internal/Model/Delivery/ExecutorSubmissionTable.php */
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorSubmission
+	 * @see \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setActorId(\int|\Bitrix\Main\DB\SqlExpression $actorId)
+	 * @method bool hasActorId()
+	 * @method bool isActorIdFilled()
+	 * @method bool isActorIdChanged()
+	 * @method \int remindActualActorId()
+	 * @method \int requireActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetActorId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetActorId()
+	 * @method \int fillActorId()
+	 * @method \string getRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setRequestId(\string|\Bitrix\Main\DB\SqlExpression $requestId)
+	 * @method bool hasRequestId()
+	 * @method bool isRequestIdFilled()
+	 * @method bool isRequestIdChanged()
+	 * @method \string remindActualRequestId()
+	 * @method \string requireRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetRequestId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetRequestId()
+	 * @method \string fillRequestId()
+	 * @method \string getRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setRequestHash(\string|\Bitrix\Main\DB\SqlExpression $requestHash)
+	 * @method bool hasRequestHash()
+	 * @method bool isRequestHashFilled()
+	 * @method bool isRequestHashChanged()
+	 * @method \string remindActualRequestHash()
+	 * @method \string requireRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetRequestHash()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetRequestHash()
+	 * @method \string fillRequestHash()
+	 * @method \int getVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setVisitId(\int|\Bitrix\Main\DB\SqlExpression $visitId)
+	 * @method bool hasVisitId()
+	 * @method bool isVisitIdFilled()
+	 * @method bool isVisitIdChanged()
+	 * @method \int remindActualVisitId()
+	 * @method \int requireVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetVisitId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetVisitId()
+	 * @method \int fillVisitId()
+	 * @method \int getRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setRunId(\int|\Bitrix\Main\DB\SqlExpression $runId)
+	 * @method bool hasRunId()
+	 * @method bool isRunIdFilled()
+	 * @method bool isRunIdChanged()
+	 * @method \int remindActualRunId()
+	 * @method \int requireRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetRunId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetRunId()
+	 * @method \int fillRunId()
+	 * @method \int getStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setStopId(\int|\Bitrix\Main\DB\SqlExpression $stopId)
+	 * @method bool hasStopId()
+	 * @method bool isStopIdFilled()
+	 * @method bool isStopIdChanged()
+	 * @method \int remindActualStopId()
+	 * @method \int requireStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetStopId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetStopId()
+	 * @method \int fillStopId()
+	 * @method \Bitrix\Main\Type\Date getPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setPlanDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $planDate)
+	 * @method bool hasPlanDate()
+	 * @method bool isPlanDateFilled()
+	 * @method bool isPlanDateChanged()
+	 * @method \Bitrix\Main\Type\Date remindActualPlanDate()
+	 * @method \Bitrix\Main\Type\Date requirePlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetPlanDate()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetPlanDate()
+	 * @method \Bitrix\Main\Type\Date fillPlanDate()
+	 * @method \int getCheckInId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setCheckInId(\int|\Bitrix\Main\DB\SqlExpression $checkInId)
+	 * @method bool hasCheckInId()
+	 * @method bool isCheckInIdFilled()
+	 * @method bool isCheckInIdChanged()
+	 * @method \int remindActualCheckInId()
+	 * @method \int requireCheckInId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetCheckInId()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetCheckInId()
+	 * @method \int fillCheckInId()
+	 * @method \Bitrix\Main\Type\DateTime getSubmittedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setSubmittedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $submittedAt)
+	 * @method bool hasSubmittedAt()
+	 * @method bool isSubmittedAtFilled()
+	 * @method bool isSubmittedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualSubmittedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireSubmittedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetSubmittedAt()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetSubmittedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillSubmittedAt()
+	 * @method \string getInitialStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setInitialStatus(\string|\Bitrix\Main\DB\SqlExpression $initialStatus)
+	 * @method bool hasInitialStatus()
+	 * @method bool isInitialStatusFilled()
+	 * @method bool isInitialStatusChanged()
+	 * @method \string remindActualInitialStatus()
+	 * @method \string requireInitialStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetInitialStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetInitialStatus()
+	 * @method \string fillInitialStatus()
+	 * @method \string getExecutorStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setExecutorStatus(\string|\Bitrix\Main\DB\SqlExpression $executorStatus)
+	 * @method bool hasExecutorStatus()
+	 * @method bool isExecutorStatusFilled()
+	 * @method bool isExecutorStatusChanged()
+	 * @method \string remindActualExecutorStatus()
+	 * @method \string requireExecutorStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetExecutorStatus()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetExecutorStatus()
+	 * @method \string fillExecutorStatus()
+	 * @method null|\string getExecutorReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setExecutorReason(null|\string|\Bitrix\Main\DB\SqlExpression $executorReason)
+	 * @method bool hasExecutorReason()
+	 * @method bool isExecutorReasonFilled()
+	 * @method bool isExecutorReasonChanged()
+	 * @method null|\string remindActualExecutorReason()
+	 * @method null|\string requireExecutorReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetExecutorReason()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetExecutorReason()
+	 * @method null|\string fillExecutorReason()
+	 * @method null|\string getExecutorReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setExecutorReasonText(null|\string|\Bitrix\Main\DB\SqlExpression $executorReasonText)
+	 * @method bool hasExecutorReasonText()
+	 * @method bool isExecutorReasonTextFilled()
+	 * @method bool isExecutorReasonTextChanged()
+	 * @method null|\string remindActualExecutorReasonText()
+	 * @method null|\string requireExecutorReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetExecutorReasonText()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetExecutorReasonText()
+	 * @method null|\string fillExecutorReasonText()
+	 * @method \int getExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission setExecutorRevision(\int|\Bitrix\Main\DB\SqlExpression $executorRevision)
+	 * @method bool hasExecutorRevision()
+	 * @method bool isExecutorRevisionFilled()
+	 * @method bool isExecutorRevisionChanged()
+	 * @method \int remindActualExecutorRevision()
+	 * @method \int requireExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission resetExecutorRevision()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unsetExecutorRevision()
+	 * @method \int fillExecutorRevision()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission set($fieldName, $value)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission reset($fieldName)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission wakeUp($data)
+	 */
+	class EO_ExecutorSubmission extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * EO_ExecutorSubmission_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getActorIdList()
+	 * @method \int[] fillActorId()
+	 * @method \string[] getRequestIdList()
+	 * @method \string[] fillRequestId()
+	 * @method \string[] getRequestHashList()
+	 * @method \string[] fillRequestHash()
+	 * @method \int[] getVisitIdList()
+	 * @method \int[] fillVisitId()
+	 * @method \int[] getRunIdList()
+	 * @method \int[] fillRunId()
+	 * @method \int[] getStopIdList()
+	 * @method \int[] fillStopId()
+	 * @method \Bitrix\Main\Type\Date[] getPlanDateList()
+	 * @method \Bitrix\Main\Type\Date[] fillPlanDate()
+	 * @method \int[] getCheckInIdList()
+	 * @method \int[] fillCheckInId()
+	 * @method \Bitrix\Main\Type\DateTime[] getSubmittedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillSubmittedAt()
+	 * @method \string[] getInitialStatusList()
+	 * @method \string[] fillInitialStatus()
+	 * @method \string[] getExecutorStatusList()
+	 * @method \string[] fillExecutorStatus()
+	 * @method null|\string[] getExecutorReasonList()
+	 * @method null|\string[] fillExecutorReason()
+	 * @method null|\string[] getExecutorReasonTextList()
+	 * @method null|\string[] fillExecutorReasonText()
+	 * @method \int[] getExecutorRevisionList()
+	 * @method \int[] fillExecutorRevision()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission $object)
+	 * @method bool has(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission getByPrimary($primary)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission[] getAll()
+	 * @method bool remove(\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection merge(?\Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission|null find(callable $callback)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection filter(callable $callback)
+	 */
+	class EO_ExecutorSubmission_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable */
+		static public $dataClass = '\Bitrix\StaffTrack\Internal\Model\Delivery\ExecutorSubmissionTable';
+	}
+}
+namespace Bitrix\StaffTrack\Internal\Model\Delivery {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_ExecutorSubmission_Result exec()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection fetchCollection()
+	 */
+	class EO_ExecutorSubmission_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission fetchObject()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection fetchCollection()
+	 */
+	class EO_ExecutorSubmission_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission createObject($setDefaultValues = true)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection createCollection()
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission wakeUpObject($row)
+	 * @method \Bitrix\StaffTrack\Internal\Model\Delivery\EO_ExecutorSubmission_Collection wakeUpCollection($rows)
+	 */
+	class EO_ExecutorSubmission_Entity extends \Bitrix\Main\ORM\Entity {}
 }

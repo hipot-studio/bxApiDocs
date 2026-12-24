@@ -2,8 +2,10 @@
 namespace Bitrix\Sender\Access\Service;
 
 use Bitrix\Main;
+use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlQueryException;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
@@ -15,12 +17,14 @@ use Bitrix\Sender\Access\Permission\PermissionTable;
 use Bitrix\Sender\Access\Role\RoleTable;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
 
 Loc::loadMessages(__FILE__);
 
 class RoleDealCategoryService implements RoleDealCategoryServiceInterface
 {
 	public const ALL_CATEGORIES = -1;
+	private const DEFAULT_CATEGORY = 0;
 	/**
 	 * @var RolePermissionServiceInterface
 	 */
@@ -35,6 +39,36 @@ class RoleDealCategoryService implements RoleDealCategoryServiceInterface
 	}
 
 	/**
+	 * Restricts a query of role relations to the roles of deal categories that exist in CRM.
+	 * Roles of a deleted category stay in the tables, and nobody can revoke their rights in the editor.
+	 * Without CRM the query is left as is.
+	 *
+	 * @param Query $query Query of RoleRelationTable.
+	 *
+	 * @return Query
+	 */
+	public static function filterRelationsByExistingDealCategories(Query $query): Query
+	{
+		if (!Loader::includeModule('crm'))
+		{
+			return $query;
+		}
+
+		$categoryIds = DealCategory::getAllIDs();
+		$categoryIds[] = self::ALL_CATEGORIES;
+		$categoryIds[] = self::DEFAULT_CATEGORY;
+
+		return $query
+			->registerRuntimeField(
+				'DEAL_CATEGORY_ROLE',
+				(new Reference('DEAL_CATEGORY_ROLE', RoleTable::class, Join::on('this.ROLE_ID', 'ref.ID')))
+					->configureJoinType(Join::TYPE_INNER)
+			)
+			->whereIn('DEAL_CATEGORY_ROLE.DEAL_CATEGORY_ID', array_values(array_unique($categoryIds)))
+		;
+	}
+
+	/**
 	 * Get able deal categories by user id
 	 *
 	 * @param int $userId User ID
@@ -43,6 +77,13 @@ class RoleDealCategoryService implements RoleDealCategoryServiceInterface
 	 */
 	public function getAbleDealCategories(int $userId): array
 	{
+		$roleIds = $this->rolePermissionService->getRoleListByUser($userId);
+		if (empty($roleIds))
+		{
+			// whereIn() drops an empty list, and the query would take the rights of every role.
+			return [];
+		}
+
 		return PermissionTable::query()
 			->registerRuntimeField('role',
 				(new Reference('role',RoleTable::class, Join::on('this.ROLE_ID', 'ref.ID')))
@@ -52,7 +93,7 @@ class RoleDealCategoryService implements RoleDealCategoryServiceInterface
 			->setSelect(['CATEGORY_ID' => 'role.DEAL_CATEGORY_ID'])
 			->where('PERMISSION_ID', PermissionDictionary::SEGMENT_CLIENT_OWN_CATEGORY)
 			->where('VALUE', PermissionDictionary::VALUE_YES)
-			->whereIn('ROLE_ID', $this->rolePermissionService->getRoleListByUser($userId))
+			->whereIn('ROLE_ID', $roleIds)
 			->fetchAll();
 	}
 

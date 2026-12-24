@@ -18,6 +18,7 @@ use Bitrix\Mail\Internals\MailboxDirectoryTable;
 use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\Mail\ImapCommands\MailsFlagsManager;
 use Bitrix\Mail\MailMessageTable;
+use Bitrix\Mail\Public\Service\Access\MessageAccessService;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Loader;
@@ -521,7 +522,7 @@ final class MessageActions
 		}
 		elseif (!empty($ids['for_all']))
 		{
-			[$mailboxId, $dir] = explode('-', $ids['for_all']);
+			[$mailboxId, $dir] = explode('-', $ids['for_all'], 2);
 			$mailboxIds = [(int)$mailboxId];
 			$md5Dirs = [md5($dir)];
 		}
@@ -642,7 +643,12 @@ final class MessageActions
 		}
 	}
 
-	public static function createCrmActivity(int $messageId, int $iteration = 1, ?int $userId = null): \Bitrix\Main\Result
+	public static function createCrmActivity(
+		int $messageId,
+		int $iteration = 1,
+		?int $userId = null,
+		bool $includeBinding = false,
+	): \Bitrix\Main\Result
 	{
 		$result = new \Bitrix\Main\Result();
 
@@ -702,7 +708,11 @@ final class MessageActions
 			'limit' => 1,
 		])->fetch();
 
-		if (empty($message) || !Helper\Message::hasAccess($message, $userId))
+		if (
+			empty($message)
+			|| !Helper\Message::hasAccess($message, $userId)
+			|| $message['__access_level'] !== MessageAccessService::ACCESS_LEVEL_FULL
+		)
 		{
 			$result->addError(new \Bitrix\Main\Error(Loc::getMessage('MAIL_MESSAGE_ACTIONS_NO_MESSAGE')));
 			return $result;
@@ -710,7 +720,7 @@ final class MessageActions
 
 		if ($iteration <= 1 && Helper\Message::ensureAttachments($message) > 0)
 		{
-			return self::createCrmActivity($messageId, $iteration + 1, $userId);
+			return self::createCrmActivity($messageId, $iteration + 1, $userId, $includeBinding);
 		}
 
 		$message = self::prepareMessageForCrm($message);
@@ -733,10 +743,21 @@ final class MessageActions
 			{
 				$result->addError(new \Bitrix\Main\Error(Loc::getMessage('MAIL_MESSAGE_ACTIONS_UNKNOWN_ERROR')));
 			}
+
+			return $result;
 		}
-		elseif (!self::hasCrmActivityBinding($messageId, (int)$message['MAILBOX_ID'], $matchedActivityId))
+
+		$binding = self::findCrmActivityBinding($messageId, (int)$message['MAILBOX_ID'], $matchedActivityId, $includeBinding);
+		if (!$binding)
 		{
 			$result->addError(new \Bitrix\Main\Error(Loc::getMessage('MAIL_MESSAGE_ACTIONS_UNKNOWN_ERROR')));
+		}
+		elseif ($includeBinding)
+		{
+			$result->setData([
+				'crmBindId' => (int)$binding['OWNER_ID'],
+				'crmBindTypeId' => (int)$binding['OWNER_TYPE_ID'],
+			]);
 		}
 
 		return $result;
@@ -770,7 +791,12 @@ final class MessageActions
 		return (int)$activity['ID'];
 	}
 
-	private static function hasCrmActivityBinding(int $messageId, int $mailboxId, ?int $activityId = null): bool
+	private static function findCrmActivityBinding(
+		int $messageId,
+		int $mailboxId,
+		?int $activityId,
+		bool $includeOwner,
+	): ?array
 	{
 		$query = MessageAccessTable::query()
 			->setSelect(['TOKEN'])
@@ -784,7 +810,15 @@ final class MessageActions
 			$query->where('ENTITY_ID', $activityId);
 		}
 
-		return (bool)$query->fetch();
+		if ($includeOwner)
+		{
+			$query
+				->addSelect('CRM_ACTIVITY.OWNER_ID', 'OWNER_ID')
+				->addSelect('CRM_ACTIVITY.OWNER_TYPE_ID', 'OWNER_TYPE_ID')
+			;
+		}
+
+		return $query->fetch() ?: null;
 	}
 
 	private static function prepareMessageForCrm(array $message): array
@@ -927,35 +961,57 @@ final class MessageActions
 			return $result;
 		}
 
-		$activityIds = MessageAccessTable::query()
-			->where('MAILBOX_ID', $message['MAILBOX_ID'])
-			->where('MESSAGE_ID', $messageId)
-			->where('ENTITY_TYPE', 'CRM_ACTIVITY')
-			->setDistinct()
-			->addSelect('ENTITY_ID')
-			->fetchAll()
-		;
+		// A token grants reading only; taking the message out of CRM needs full access on every entry point
+		if ($message['__access_level'] !== MessageAccessService::ACCESS_LEVEL_FULL)
+		{
+			$result->addError(new \Bitrix\Main\Error(
+				'Access denied: full access to the message is required',
+				self::ERROR_CRM_ACCESS_DENIED,
+			));
 
-		$activityIds = array_column($activityIds, 'ENTITY_ID');
+			return $result;
+		}
 
+		$mailboxId = (int)$message['MAILBOX_ID'];
+		$activityIds = CrmActivityUnbinding::getBoundActivityIds($mailboxId, $messageId);
 		if (empty($activityIds))
 		{
 			return $result;
 		}
 
-		if (!\Bitrix\Mail\Integration\Crm\Permissions::getInstance()->canDeleteActivity($userId))
+		$existingActivityIds = CrmActivityUnbinding::filterExisting($activityIds);
+		$deletableActivityIds = CrmActivityUnbinding::filterDeletable($existingActivityIds, $userId);
+		if ($existingActivityIds !== [] && $deletableActivityIds === [])
 		{
-			$result->addError(new \Bitrix\Main\Error('Access denied: cannot delete CRM activity'));
+			$result->addError(new \Bitrix\Main\Error(
+				'Access denied: cannot delete CRM activity',
+				self::ERROR_CRM_ACCESS_DENIED,
+			));
 
 			return $result;
 		}
 
-		self::addSenderToExclusionList($message, $userId);
-
-		foreach ($activityIds as $activityId)
+		foreach ($deletableActivityIds as $activityId)
 		{
 			\CCrmActivity::delete($activityId, checkPerms: false); // permissions already verified above
 		}
+
+		CrmActivityUnbinding::dropBindings($mailboxId, $messageId, array_diff($activityIds, $existingActivityIds));
+
+		// Activities of others stay in CRM, so the sender is kept out of it only once none is left
+		$isComplete = count($deletableActivityIds) === count($existingActivityIds);
+		if ($isComplete)
+		{
+			self::addSenderToExclusionList($message, $userId);
+		}
+
+		$result->setData([
+			'deletedCount' => count($deletableActivityIds),
+			'totalCount' => count($existingActivityIds),
+			'complete' => $isComplete,
+			// what is left is what the user may not delete, so there is nothing more to offer
+			'canUnbindMore' => false,
+		]);
 
 		return $result;
 	}

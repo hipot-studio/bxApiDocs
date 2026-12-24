@@ -7,9 +7,12 @@ namespace Bitrix\Timeman\V2\Infrastructure\Controller;
 use Bitrix\Main\Error;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Main\Validation\Engine\AutoWire\ValidationParameter;
+use Bitrix\Timeman\Service\Worktime\Result\WorktimeServiceResult;
 use Bitrix\Timeman\V2\Infrastructure\Dto\Record\Action;
 use Bitrix\Timeman\V2\Infrastructure\Controller\Request\Record\ListRequest;
 use Bitrix\Timeman\V2\Public\Dto;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartContext;
+use Bitrix\Timeman\V2\Public\Dto\Record\StartLocation;
 use Bitrix\Timeman\V2\Public\Command\Worktime\ContinueCommand;
 use Bitrix\Timeman\V2\Public\Command\Worktime\PauseCommand;
 use Bitrix\Timeman\V2\Public\Command\Worktime\StartCommand;
@@ -71,7 +74,8 @@ class Record extends BaseController
 		#[PositiveNumber]
 		int $userId,
 		RecordProvider $provider,
-	): ?Dto\Record\Record
+		bool $includeStartLocationCapability = false,
+	): Dto\Record\Record|array|null
 	{
 		$accessManager = $this->getAccessManager();
 
@@ -86,7 +90,16 @@ class Record extends BaseController
 			return null;
 		}
 
-		return $provider->getCurrentRecord($userId);
+		$record = $provider->getCurrentRecord($userId);
+		if (!$includeStartLocationCapability)
+		{
+			return $record;
+		}
+
+		return [
+			'record' => $record?->toArray(),
+			'supportsStartLocationRetry' => $isOwnManagedRecord,
+		];
 	}
 
 	/**
@@ -103,15 +116,28 @@ class Record extends BaseController
 			return false;
 		}
 
+		$location = StartLocation::fromRequest($record->startLocation);
+		$startContext = $location !== null || $record->supportsStartLocationRetry
+			? new StartContext(location: $location, supportsStartLocationRetry: $record->supportsStartLocationRetry)
+			: null
+		;
 		$command = new StartCommand(
 			userId: $this->userId,
 			device: $record->device,
+			startContext: $startContext,
 		);
 
 		$result = $command->run();
 		if (!$result->isSuccess())
 		{
-			$this->addErrors($result->getErrors());
+			foreach ($result->getErrors() as $error)
+			{
+				$this->addError(
+					WorktimeServiceResult::isStartLocationRequiredError($error)
+						? new Error($error->getMessage(), WorktimeServiceResult::START_LOCATION_REQUIRED)
+						: $error,
+				);
+			}
 
 			return false;
 		}

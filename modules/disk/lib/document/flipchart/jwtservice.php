@@ -8,6 +8,7 @@ use Bitrix\Disk\Document\Flipchart\DualMode\ServiceAddress;
 use Bitrix\Disk\Document\Flipchart\DualMode\ServiceProfile;
 use Bitrix\Disk\Document\Flipchart\Enum\BoardIndexErrorCategory;
 use Bitrix\Disk\Document\Flipchart\Http\RequestDeadline;
+use Bitrix\Disk\SystemUser;
 use Bitrix\Disk\User;
 use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Web\JWT;
@@ -18,14 +19,20 @@ class JwtService
 	private array $webhookGetParams = [];
 	private ?array $dataFromProxy = null;
 
+	/**
+	 * Without $user the global user signs the tokens. Where there is no CUser at all (messenger
+	 * receivers, CLI) the tokens are signed as the system user, the identity an anonymous hit gets;
+	 * an action of a particular user must pass that user explicitly.
+	 */
 	public function __construct(?User $user = null)
 	{
 		if (!$user)
 		{
-			/** @var \CUser $USER */
+			/** @var \CUser|null $USER */
 			global $USER;
 
-			$user = User::loadById($USER->getId());
+			// Messenger receivers drop the global user; an anonymous hit signs as the system user the same way.
+			$user = $USER instanceof \CUser ? User::loadById($USER->getId()) : SystemUser::create();
 		}
 		$this->user = $user;
 	}

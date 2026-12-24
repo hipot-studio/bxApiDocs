@@ -10,6 +10,7 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\CommitReconciler;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\DurableOrphanReleaser;
@@ -132,9 +133,8 @@ class CancelCommand extends AbstractCommand
 			// UPDATE runs inside this transaction so it sees the batch cancel above. A
 			// folder-item is never terminal, so the old leaf-agnostic scan left a
 			// fully-canceled folder tree active forever (AC-077). The method is
-			// idempotent, race-safe, and its status guard skips a dismissed queue. Its
-			// verdict is not carried in memory - the re-read below answers for the row.
-			$queueRepository->markCompletedIfDrained((int)$queue->getId());
+			// idempotent, race-safe, and its status guard skips a dismissed queue.
+			$completed = $queueRepository->markCompletedIfDrained((int)$queue->getId());
 
 			$connection->commitTransaction();
 		}
@@ -143,6 +143,11 @@ class CancelCommand extends AbstractCommand
 			$connection->rollbackTransaction();
 
 			return $result->addError(UnexpectedErrorReporter::report($exception, 'cancel'));
+		}
+
+		if ($completed)
+		{
+			AuditUploadQueueRecorder::recordFinished((int)$queue->getId(), (int)$queue->getUserId(), 'canceled');
 		}
 
 		// Freeing temp files is external and best-effort: keep it out of the queue

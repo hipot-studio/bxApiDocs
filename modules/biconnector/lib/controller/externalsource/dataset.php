@@ -3,11 +3,8 @@
 namespace Bitrix\BIConnector\Controller\ExternalSource;
 
 use Bitrix\BIConnector\Access\ActionDictionary;
-use Bitrix\BIConnector\Access\Service\SourceAccessService;
-use Bitrix\BIConnector\Access\Service\TableGroupService;
 use Bitrix\BIConnector\Access\Table\TableAccessChecker;
-use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
-use Bitrix\BIConnector\ExternalSource\Source\ConnectionFailureException;
+use Bitrix\BIConnector\ExternalSource\Dataset\ExternalDatasetCreate;
 use Bitrix\BIConnector\ExternalSource\SupersetIntegration;
 use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\ExternalSource\FieldType;
@@ -20,17 +17,15 @@ use Bitrix\BIConnector\Superset\ActionFilter\ExternalDashboardConfigAccess;
 use Bitrix\BIConnector\Superset\ActionFilter\SupersetLoginAccess;
 use Bitrix\BIConnector\Superset\Error\IntegrationErrorPresenter;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
-use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\Intranet\ActionFilter\IntranetUser;
-use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Request;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
-use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\IO;
@@ -44,22 +39,8 @@ class Dataset extends Controller
 {
 	public const ERROR_SOURCE_TABLE_NOT_FOUND = 'SOURCE_TABLE_NOT_FOUND';
 
-	private const FILE_ROWS_LIMIT = 300000;
+	private const FILE_ROWS_LIMIT = ExternalSource\FileReader\Csv\Settings::MAX_ROWS;
 	private const LOG_FILE_SIZE_LIMIT_MB = 10;
-	private const MAX_ERRORS_COUNT = 200;
-	private const DATASET_NAME_MAX_LENGTH = 30;
-
-	/**
-	 * Manager error codes that carry a safe reason and may be re-published as a user-facing error.
-	 * Any other manager error is treated as unexpected/internal and replaced with a generic message.
-	 */
-	private const SAFE_SAVE_ERROR_CODES = [
-		'DATASET_ALREADY_EXIST',
-		'DUPLICATE_FIELDS',
-		'NAME_EXISTS',
-		'NAME_FORMAT',
-		'EXTERNAL_CODE_FORMAT',
-	];
 
 	private static array $fileMap = [
 		'encoding' => 'encoding',
@@ -67,25 +48,14 @@ class Dataset extends Controller
 		'firstLineHeader' => 'hasHeaders',
 	];
 
-	private static array $datasetMap = [
-		'id' => 'ID',
-		'name' => 'NAME',
-		'verboseName' => 'VERBOSE_NAME',
-		'description' => 'DESCRIPTION',
-		'externalCode' => 'EXTERNAL_CODE',
-		'externalName' => 'EXTERNAL_NAME',
-	];
-
 	private ?TableAccessChecker $tableAccessChecker = null;
+	private ExternalSource\Dataset\RemoteDatasetPreview $remotePreview;
 
-	private static array $fieldsMap = [
-		'id' => 'ID',
-		'type' => 'TYPE',
-		'name' => 'NAME',
-		'externalCode' => 'EXTERNAL_CODE',
-		'visible' => 'VISIBLE',
-		'description' => 'DESCRIPTION',
-	];
+	public function __construct(?Request $request = null, ?ExternalSource\Dataset\RemoteDatasetPreview $preview = null)
+	{
+		$this->remotePreview = $preview ?? new ExternalSource\Dataset\RemoteDatasetPreview();
+		parent::__construct($request);
+	}
 
 	protected function getDefaultPreFilters(): array
 	{
@@ -111,27 +81,6 @@ class Dataset extends Controller
 	}
 
 	/**
-	 * Reading from an external source requires the Use level on it. A CSV dataset has no source and follows
-	 * the right to add external data, whatever source id the request names.
-	 */
-	private function checkSourceUseAccess(int $sourceId, ?string $type = null): bool
-	{
-		$isCsv = $type !== null && ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv;
-		$accessError = !$isCsv && $sourceId > 0
-			? SourceAccessGuard::checkUse($sourceId)
-			: SourceAccessGuard::checkAdd()
-		;
-		if ($accessError)
-		{
-			$this->addError($accessError);
-
-			return false;
-		}
-
-		return true;
-	}
-
-	/**
 	 * A stored table is read from its own connection by the rights on tables, as before the source axis.
 	 * Another connection, or another table of it, is a new import and asks for the use of that connection.
 	 * The editor names the connection either as a parameter or inside the fields; a request naming none
@@ -139,53 +88,12 @@ class Dataset extends Controller
 	 */
 	private function checkReadSourceAccess(int $datasetId, ?int $sourceId, array $fields): bool
 	{
-		$dataset = $datasetId > 0
-			? ExternalSource\Internal\ExternalDatasetTable::getById($datasetId)->fetchObject()
-			: null
-		;
-		$sourceId = (int)$sourceId ?: (int)($fields['connectionSettings']['connectionId'] ?? 0);
-		$sourceId = $sourceId ?: (int)$dataset?->getSourceId();
-		if ($sourceId <= 0 || ($dataset && self::isStoredTableOf($dataset, $sourceId, $fields)))
-		{
-			return true;
-		}
+		$result = $this->remotePreview->checkReadSourceAccess(
+			(int)$this->getCurrentUser()?->getId(), $datasetId, $sourceId, $fields,
+		);
+		$this->addErrors($result->getErrors());
 
-		$accessError = SourceAccessGuard::checkUse($sourceId);
-		if ($accessError)
-		{
-			$this->addError($accessError);
-
-			return false;
-		}
-
-		return true;
-	}
-
-	private static function isStoredTableOf(
-		ExternalSource\Internal\ExternalDataset $dataset,
-		int $sourceId,
-		array $fields,
-	): bool
-	{
-		if ((int)$dataset->getSourceId() !== $sourceId)
-		{
-			return false;
-		}
-
-		$properties = $fields['datasetProperties'] ?? [];
-		$stored = [
-			'externalCode' => (string)$dataset->getExternalCode(),
-			'externalName' => (string)$dataset->getExternalName(),
-		];
-		foreach ($stored as $code => $value)
-		{
-			if (isset($properties[$code]) && (string)$properties[$code] !== $value)
-			{
-				return false;
-			}
-		}
-
-		return true;
+		return $result->isSuccess();
 	}
 
 	public function configureActions(): array
@@ -353,52 +261,11 @@ class Dataset extends Controller
 		return $logFile->getContents();
 	}
 
-	/**
-	 * Adds dataset save errors (from DatasetManager::add/update) to the controller response.
-	 *
-	 * Known validation errors are re-published as user-facing ones so the user sees the real reason.
-	 * Any other error is replaced with a generic localized message keeping the stable code,
-	 * so raw ORM/SQL details never reach the client. Replaced errors go to the journal:
-	 * DatasetManager does not log them itself and their real reason is stored nowhere else.
-	 *
-	 * @param Error[] $errors
-	 * @param string $fallbackMessageCode
-	 * @param string $fallbackCode
-	 * @return void
-	 */
 	private function addDatasetSaveErrors(array $errors, string $fallbackMessageCode, string $fallbackCode): void
 	{
-		$knownErrors = [];
-		$replacedErrors = [];
-		foreach ($errors as $error)
-		{
-			if (in_array($error->getCode(), self::SAFE_SAVE_ERROR_CODES, true))
-			{
-				$knownErrors[] = new UserFacingError(
-					$error->getMessage(),
-					$error->getCode(),
-					$error->getCustomData(),
-				);
-			}
-			else
-			{
-				$replacedErrors[] = $error;
-			}
-		}
-
-		if (!empty($replacedErrors))
-		{
-			Logger::logErrors($replacedErrors, ['FALLBACK_CODE' => $fallbackCode]);
-		}
-
-		if (!empty($knownErrors))
-		{
-			$this->addErrors($knownErrors);
-
-			return;
-		}
-
-		$this->addError(new UserFacingError(Loc::getMessage($fallbackMessageCode), $fallbackCode));
+		$this->addErrors(
+			ExternalDatasetCreate::saveErrors($errors, Loc::getMessage($fallbackMessageCode) ?? '', $fallbackCode),
+		);
 	}
 
 	/**
@@ -412,128 +279,21 @@ class Dataset extends Controller
 	 */
 	public function addAction(string $type, array $fields, ?int $sourceId = null, array $tableGroupIds = []): ?array
 	{
-		// A new table names its groups with the axis off as well: no table is left without a group. The
-		// axis only narrows down the groups the user may pick.
-		$groupIds = self::normalizeTableGroupIds($tableGroupIds);
-		if (!$this->checkTableGroupsForAdd($groupIds))
-		{
-			return null;
-		}
-
-		if (!$sourceId)
-		{
-			$sourceId = (int)($fields['connectionSettings']['connectionId'] ?? 0);
-		}
-		if (!$this->checkSourceUseAccess($sourceId, $type))
-		{
-			return null;
-		}
-
-		if (ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv)
-		{
-			// a CSV dataset belongs to no connection: a connection named in the request is not bound to it
-			$sourceId = null;
-			unset($fields['connectionSettings']);
-		}
-		elseif ($sourceId > 0 && !SourceAccessService::getInstance()->sourceExists($sourceId))
-		{
-			$this->addError(new UserFacingError(
-				Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_SOURCE_NOT_FOUND') ?? '',
-				'SOURCE_NOT_FOUND',
-			));
-
-			return null;
-		}
-
-		$checkBeforeAddResult = $this->checkAndPrepareBeforeAdd($type, $fields, $sourceId);
-		if (!$checkBeforeAddResult->isSuccess())
-		{
-			$this->addErrors($checkBeforeAddResult->getErrors());
-
-			return null;
-		}
-
-		$checkBeforeAddData = $checkBeforeAddResult->getData();
-		$dataset = $checkBeforeAddData['dataset'];
-		$datasetFields = $checkBeforeAddData['fields'];
-		$datasetSettings = $checkBeforeAddData['settings'];
-
-		if (
-			$this->getTableAccessChecker()->isRestricted()
-			&& !$this->getTableAccessChecker()->canTakeTableCode((string)$dataset['NAME'])
-		)
-		{
-			$this->addTableAccessDeniedError();
-
-			return null;
-		}
-
-		$addResult = ExternalSource\DatasetManager::add(
-			$dataset,
-			$datasetFields,
-			$datasetSettings,
-			$sourceId,
-			$groupIds,
+		$isRemote = in_array(Type::tryFrom($type), [Type::Source1C, Type::Mysql, Type::Pgsql, Type::Clickhouse], true)
+			&& !($fields['fileProperties'] ?? []);
+		$result = (new ExternalDatasetCreate())->create(
+			(int)$this->getCurrentUser()?->getId(), $type, $fields, $sourceId, $tableGroupIds,
+			prepareFields: $isRemote ? null : fn(array $fields): Result => $this->prepareFields($fields),
 		);
-		if (!$addResult->isSuccess())
+		if (!$result->isSuccess())
 		{
-			if ($addResult->getErrorCollection()->getErrorByCode(TableGroupService::ERROR_TABLE_CODE_RESERVED))
-			{
-				$this->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_NAME_RESERVED_ERROR') ?? '',
-						'TABLE_NAME_RESERVED',
-					)
-				);
-
-				return null;
-			}
-
-			$this->addDatasetSaveErrors($addResult->getErrors(), 'BICONNECTOR_EXTERNAL_SOURCE_DATASET_ADD_ERROR_MSGVER_1', 'ADD_ERROR');
+			$this->addErrors($result->getErrors());
 
 			return null;
 		}
+		$data = $result->getData();
 
-		$addResultData = $addResult->getData();
-
-		$file = $checkBeforeAddData['file'];
-		if ($file)
-		{
-			try
-			{
-				$importer = new FileImporter($addResultData['id'], $file);
-				$importResult = $importer->import();
-				if (!$importResult->isSuccess())
-				{
-					$this->addError(
-						new UserFacingError(
-							Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_IMPORT_ERROR') ?? '',
-							'IMPORT_ERROR',
-						),
-					);
-
-					return null;
-				}
-			}
-			catch (\Exception)
-			{
-				$this->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_IMPORT_ERROR') ?? '',
-						'IMPORT_ERROR_EXCEPTION',
-					),
-				);
-
-				return null;
-			}
-
-			$this->saveFileParsingSettings((int)$addResultData['id'], $type, $file);
-		}
-
-		return [
-			'id' => $addResultData['id'],
-			'name' => $addResultData['dataset']['NAME'],
-		];
+		return ['id' => $data['id'], 'name' => $data['dataset']['NAME']];
 	}
 
 	private function getTableAccessChecker(): TableAccessChecker
@@ -541,72 +301,6 @@ class Dataset extends Controller
 		$this->tableAccessChecker ??= new TableAccessChecker();
 
 		return $this->tableAccessChecker;
-	}
-
-	/**
-	 * @param array $tableGroupIds Raw request value.
-	 * @return int[] Positive group ids without repeats, in the order they came.
-	 */
-	private static function normalizeTableGroupIds(array $tableGroupIds): array
-	{
-		$groupIds = [];
-		foreach ($tableGroupIds as $groupId)
-		{
-			$groupId = is_scalar($groupId) ? filter_var($groupId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
-			if ($groupId !== false)
-			{
-				$groupIds[$groupId] = $groupId;
-			}
-		}
-
-		return array_values($groupIds);
-	}
-
-	/**
-	 * @param int[] $groupIds
-	 */
-	private function checkTableGroupsForAdd(array $groupIds): bool
-	{
-		if (empty($groupIds))
-		{
-			$this->addError(
-				new UserFacingError(
-					Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_TABLE_GROUPS_REQUIRED_ERROR') ?? '',
-					'TABLE_GROUP_REQUIRED',
-				)
-			);
-
-			return false;
-		}
-
-		$checker = $this->getTableAccessChecker();
-		// Under the axis a group that does not exist is refused as one without the right, so its existence
-		// is not told to the user who sees it not.
-		if (!$checker->isRestricted() && !$checker->doGroupsExist($groupIds))
-		{
-			$this->addError(
-				new UserFacingError(
-					Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_TABLE_GROUPS_NOT_FOUND_ERROR') ?? '',
-					'TABLE_GROUP_NOT_FOUND',
-				)
-			);
-
-			return false;
-		}
-
-		if (!$checker->canUseEveryGroup(ActionDictionary::ACTION_BIC_TABLE_EDIT, $groupIds))
-		{
-			$this->addError(
-				new UserFacingError(
-					Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_TABLE_GROUPS_ACCESS_ERROR') ?? '',
-					'TABLE_ACCESS_DENIED',
-				)
-			);
-
-			return false;
-		}
-
-		return true;
 	}
 
 	/**
@@ -636,94 +330,6 @@ class Dataset extends Controller
 				'TABLE_ACCESS_DENIED',
 			)
 		);
-	}
-
-	private function checkAndPrepareBeforeAdd(string $type, array $fields, ?int $sourceId = null): Result
-	{
-		$result = new Result();
-
-		$enumType = ExternalSource\Type::tryFrom($type);
-		if (!$enumType)
-		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_UNKNOWN_DATASET_TYPE_MSGVER_1'), 'UNKNOWN_TYPE'));
-
-			return $result;
-		}
-
-		$prepareResult = $this->prepareFields($fields);
-		if (!$prepareResult->isSuccess())
-		{
-			$result->addErrors($prepareResult->getErrors());
-
-			return $result;
-		}
-
-		$preparedFields = $prepareResult->getData();
-
-		$file = $preparedFields['file'];
-		$dataset = $preparedFields['dataset'];
-		$datasetFields = $preparedFields['fields'];
-		$datasetSettings = $preparedFields['settings'];
-
-		if ($file)
-		{
-			$checkFileResult = $this->checkFile($enumType, $file);
-			if (!$checkFileResult->isSuccess())
-			{
-				$result->addErrors($checkFileResult->getErrors());
-
-				return $result;
-			}
-		}
-
-		if (empty($dataset['NAME']))
-		{
-			$dataset['NAME'] = $this->getDefaultDatasetName($enumType);
-		}
-
-		if (mb_strlen($dataset['NAME']) > self::DATASET_NAME_MAX_LENGTH)
-		{
-			$result->addError(
-				new UserFacingError(
-					Loc::getMessage(
-						'BICONNECTOR_EXTERNAL_SOURCE_DATASET_NAME_LONG_ERROR',
-						['#MAX_LENGTH#' => self::DATASET_NAME_MAX_LENGTH],
-					) ?? '',
-					'NAME_LENGTH',
-				),
-			);
-		}
-		elseif (in_array($dataset['NAME'], ExternalSource\SupersetServiceIntegration::getTableList(), true))
-		{
-			$result->addError(
-				new UserFacingError(
-					Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_ALREADY_EXIST_ERROR_MSGVER_1') ?? '',
-				),
-			);
-		}
-
-		$dataset['TYPE'] = $enumType->value;
-		$dataset['DATE_CREATE'] = new DateTime();
-		$dataset['CREATED_BY_ID'] = $this->getCurrentUser()?->getId();
-
-		if (empty($datasetFields))
-		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EMPTY_FIELDS'), 'EMPTY_FIELDS'));
-		}
-
-		if (empty($datasetSettings))
-		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EMPTY_SETTINGS'), 'EMPTY_SETTINGS'));
-		}
-
-		$result->setData([
-			'file' => $file,
-			'dataset' => $dataset,
-			'fields' => $datasetFields,
-			'settings' => $datasetSettings,
-		]);
-
-		return $result;
 	}
 
 	/**
@@ -815,52 +421,13 @@ class Dataset extends Controller
 				return null;
 			}
 
-			$this->saveFileParsingSettings($id, $type, $file);
+			ExternalDatasetCreate::saveFileParsingSettings($id, $type, $file);
 		}
 
 		return [
 			'id' => $id,
 			'name' => $dataset['NAME'],
 		];
-	}
-
-	/**
-	 * Stores the settings the file was just parsed with.
-	 *
-	 * Called only after the import succeeded: the dataset row is written before the import and
-	 * outside its transaction, so saving the settings any earlier would leave the form showing
-	 * a delimiter the stored data was not parsed with as soon as the import fails.
-	 */
-	private function saveFileParsingSettings(int $datasetId, string $type, array $file): void
-	{
-		if ($type !== ExternalSource\Type::Csv->value)
-		{
-			return;
-		}
-
-		$saveResult = ExternalSource\DatasetManager::saveFileParsingSettings($datasetId, [
-			'delimiter' => $file['delimiter'] ?? null,
-			'encoding' => $file['encoding'] ?? null,
-			'hasHeaders' => $file['hasHeaders'] ?? null,
-		]);
-
-		if ($saveResult->isSuccess())
-		{
-			return;
-		}
-
-		// The data is already imported and cannot be rolled back. Unsaved settings only mean the
-		// form falls back to defaults, so this must not turn a finished import into a failed save.
-		\CEventLog::Add([
-			'SEVERITY' => \CEventLog::SEVERITY_WARNING,
-			'AUDIT_TYPE_ID' => 'BICONNECTOR_CSV_PARSING_SETTINGS_SAVE_ERROR',
-			'MODULE_ID' => 'biconnector',
-			'ITEM_ID' => 'external_source',
-			'DESCRIPTION' => Json::encode([
-				'datasetId' => $datasetId,
-				'errors' => $saveResult->getErrorMessages(),
-			]),
-		]);
 	}
 
 	private function checkAndPrepareBeforeUpdate(string $type, array $fields, ?int $sourceId = null): Result
@@ -951,6 +518,24 @@ class Dataset extends Controller
 	 */
 	public function viewAction(string $type, array $fields, ?int $sourceId = null): ?ViewResponce
 	{
+		if (
+			in_array(ExternalSource\Type::tryFrom($type), [Type::Source1C, Type::Mysql, Type::Pgsql, Type::Clickhouse], true)
+			&& !($fields['fileProperties'] ?? [])
+		)
+		{
+			$result = $this->remotePreview->view((int)$this->getCurrentUser()?->getId(), $type, $fields, $sourceId);
+			if (!$result->isSuccess())
+			{
+				$this->addErrors($result->getErrors());
+
+				return null;
+			}
+			$response = new ViewResponce();
+			$response->setData($result->getData());
+
+			return $response;
+		}
+
 		// a file is read from the upload, so only a connection is checked
 		if (
 			ExternalSource\Type::tryFrom($type) !== ExternalSource\Type::Csv
@@ -986,6 +571,23 @@ class Dataset extends Controller
 		}
 
 		$isRestSourceDiagnosticsEnabled = $this->isRestSourceDiagnosticsEnabled();
+		if ($enumType === Type::Csv && $file)
+		{
+			$preview = (new ExternalSource\Dataset\CsvFilePreview())->preview(
+				$file, $dataset, $datasetFields, $datasetSettings, $isRestSourceDiagnosticsEnabled,
+			);
+			if (!$preview->isSuccess())
+			{
+				$this->addErrors($preview->getErrors());
+
+				return null;
+			}
+			$response = new ViewResponce();
+			$response->setData($preview->getData()['view']);
+
+			return $response;
+		}
+
 		$viewer = new DatasetViewer(
 			$enumType,
 			$datasetFields,
@@ -1011,28 +613,7 @@ class Dataset extends Controller
 		}
 		catch (\Exception $e)
 		{
-			if (self::isSourceTableNotFound($e))
-			{
-				// The source already localized the message and it names only the requested table.
-				$this->addError(new UserFacingError($e->getMessage(), self::ERROR_SOURCE_TABLE_NOT_FOUND));
-
-				return null;
-			}
-
-			if ($e instanceof ConnectionFailureException && $isRestSourceDiagnosticsEnabled)
-			{
-				// The message is localized and names the address only, never its url or a foreign answer.
-				$this->addError(new UserFacingError($e->getMessage(), $e->getFailure()->value, [
-					'address' => $e->getAddress(),
-					'status' => $e->getStatus(),
-				]));
-
-				return null;
-			}
-
-			Logger::logErrors([new Error($e->getMessage())], ['EXCEPTION_CODE' => $e->getCode()]);
-			$errorMessage = Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_VIEW_ERROR');
-			$this->addError(new UserFacingError($errorMessage));
+			$this->addError(ExternalSource\Dataset\RemoteDatasetPreview::viewError($e, $isRestSourceDiagnosticsEnabled));
 
 			return null;
 		}
@@ -1078,11 +659,6 @@ class Dataset extends Controller
 		return $dataset === null ? null : (string)$dataset['NAME'];
 	}
 
-	private static function isSourceTableNotFound(\Throwable $e): bool
-	{
-		return $e instanceof ArgumentException && $e->getParameter() === 'entityName';
-	}
-
 	private function isRestSourceDiagnosticsEnabled(): bool
 	{
 		return (new FlagGate())->isEnabled(
@@ -1118,7 +694,7 @@ class Dataset extends Controller
 		$datasetFields = $preparedFields['fields'];
 		$datasetSettings = $preparedFields['settings'];
 
-		if ($file)
+		if ($file && $enumType !== Type::Csv)
 		{
 			$checkFileResult = $this->checkFile($enumType, $file);
 			if (!$checkFileResult->isSuccess())
@@ -1141,40 +717,9 @@ class Dataset extends Controller
 
 	private function checkAfterView(array $preparedFields, array $viewData, string $type): Result
 	{
-		$result = new Result();
-
-		if (empty($viewData['data']))
-		{
-			if (ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv)
-			{
-				$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EMPTY_DATA_ERROR'), 'EMPTY_DATA'));
-			}
-
-			return $result;
-		}
-
-		$dataset = $preparedFields['dataset'];
-		if (
-			!empty($dataset['ID'])
-			&& (int)$dataset['ID'] > 0
-			&& ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv
-		)
-		{
-			$datasetFields = ExternalSource\DatasetManager::getDatasetFieldsById((int)$dataset['ID']);
-			if ($datasetFields->count() !== count($viewData['data'][0]))
-			{
-				$result->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DIFFERENT_COUNT_FIELDS_ERROR_MSGVER_1') ?? '',
-						'DIFFERENT_COUNT_FIELDS',
-					),
-				);
-
-				return $result;
-			}
-		}
-
-		return $result;
+		return ExternalSource\Type::tryFrom($type) === Type::Csv
+			? ExternalSource\Dataset\CsvFilePreview::checkAfterView($preparedFields['dataset'], $viewData)
+			: new Result();
 	}
 
 	public function checkFileAction(string $type, array $fields, ?int $rowsLimit = null): ?array
@@ -1202,59 +747,17 @@ class Dataset extends Controller
 		$datasetSettings = $checkBeforeViewData['settings'];
 		$datasetSettings = array_column($datasetSettings, 'FORMAT', 'TYPE');
 
-		$reader = ExternalSource\FileReader\Factory::getReader(Type::Csv, $file);
-		$rulesMap = RulesProvider::getRules(Type::Csv, $datasetSettings);
-		$validator = new ImportDataValidator($rulesMap, $datasetFields);
-		$errorsCount = 0;
-		$rowsCount = 0;
-		$result = [];
-		foreach ($reader->readAllRowsByOne() as $fileRowNumber => $row)
+		$result = (new ExternalSource\Dataset\CsvPreparedFileCheck())->check(
+			$file, $datasetFields, $datasetSettings, $rowsLimit,
+		);
+		if (!$result->isSuccess())
 		{
-			$rowsCount++;
-			if ($rowsLimit !== null && $rowsCount > $rowsLimit)
-			{
-				break;
-			}
+			$this->addErrors($result->getErrors());
 
-			if ($rowsCount > self::FILE_ROWS_LIMIT)
-			{
-				$this->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_MAX_ROWS') ?? '',
-					),
-				);
-
-				return null;
-			}
-
-			$rowValidationResult = $validator->validateRow($row);
-			if (!$rowValidationResult->isSuccess())
-			{
-				$rowNumber = $file['hasHeaders'] ? $rowsCount + 1 : $rowsCount;
-				$result[$rowNumber] = self::addFileRowNumber($rowValidationResult->getErrors(), $fileRowNumber);
-				$errorsCount += count($rowValidationResult->getErrors());
-				if ($errorsCount > self::MAX_ERRORS_COUNT)
-				{
-					break;
-				}
-			}
+			return null;
 		}
 
-		return [
-			'checkFileErrors' => $result,
-		];
-	}
-
-	private static function addFileRowNumber(array $errors, int $fileRowNumber): array
-	{
-		return array_map(
-			static fn(Error $error): Error => new Error(
-				$error->getMessage(),
-				$error->getCode(),
-				[...(array)$error->getCustomData(), 'line' => $fileRowNumber],
-			),
-			$errors,
-		);
+		return $result->getData();
 	}
 
 	private function checkAndPrepareBeforeFileCheck(string $type, array $fields, ?int $sourceId = null): Result
@@ -1512,24 +1015,13 @@ class Dataset extends Controller
 		return $file->getContents();
 	}
 
-	private static function isKnownFieldType(mixed $type): bool
-	{
-		return is_string($type) && FieldType::tryFrom($type) !== null;
-	}
-
 	private function prepareFields(array $fields): Result
 	{
 		$result = new Result();
 
 		$fileProperties = $fields['fileProperties'] ?? [];
-		$datasetProperties = $fields['datasetProperties'] ?? [];
-		$datasetFields = $fields['fieldsSettings'] ?? [];
-		$datasetSettings = $fields['dataFormats'] ?? [];
 
 		$resultFile = [];
-		$resultDataset = [];
-		$resultDatasetFields = [];
-		$resultDatasetSettings = [];
 
 		if ($fileProperties)
 		{
@@ -1578,100 +1070,9 @@ class Dataset extends Controller
 			}
 		}
 
-		if ($datasetProperties)
-		{
-			foreach ($datasetProperties as $code => $value)
-			{
-				if (isset(self::$datasetMap[$code]))
-				{
-					$resultDataset[self::$datasetMap[$code]] = $value;
-				}
-			}
-		}
-
-		if ($datasetFields)
-		{
-			foreach ($datasetFields as $field)
-			{
-				$tmpField = [];
-				foreach ($field as $code => $value)
-				{
-					if (isset(self::$fieldsMap[$code]))
-					{
-						if ($code === 'visible')
-						{
-							$value = filter_var($value, FILTER_VALIDATE_BOOLEAN);
-						}
-
-						$tmpField[self::$fieldsMap[$code]] = $value;
-					}
-				}
-
-				if (array_key_exists('TYPE', $tmpField) && !self::isKnownFieldType($tmpField['TYPE']))
-				{
-					$result->addError(
-						new UserFacingError(
-							Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_UNKNOWN_FIELD_TYPE'),
-							'UNKNOWN_FIELD_TYPE',
-						),
-					);
-
-					return $result;
-				}
-
-				if ($tmpField)
-				{
-					$resultDatasetFields[] = $tmpField;
-				}
-			}
-		}
-
-		if ($datasetSettings)
-		{
-			foreach ($datasetSettings as $code => $value)
-			{
-				$fieldType = FieldType::tryFrom($code);
-				if ($fieldType)
-				{
-					if ($fieldType === FieldType::Timezone && empty($value))
-					{
-						// Empty timezone means "local server time" and is stored implicitly.
-						continue;
-					}
-
-					if (empty($value))
-					{
-						$value = match ($fieldType) {
-							FieldType::Date => ExternalSource\Const\Date::Ymd_dash->value,
-							FieldType::DateTime => ExternalSource\Const\DateTime::Ymd_dash_His_colon->value,
-							FieldType::Double => ExternalSource\Const\DoubleDelimiter::DOT->value,
-							FieldType::Money => ExternalSource\Const\MoneyDelimiter::DOT->value,
-							// Unknown field type: keep the incoming value instead of failing on a new enum case.
-							default => $value,
-						};
-					}
-					elseif (
-						$fieldType === FieldType::Date
-						|| $fieldType === FieldType::DateTime
-					)
-					{
-						$value = ExternalSource\Const\DateTimeFormatConverter::iso8601ToPhp($value);
-					}
-
-					$resultDatasetSettings[] = [
-						'TYPE' => $code,
-						'FORMAT' => $value,
-					];
-				}
-			}
-		}
-
-		$result->setData([
-			'file' => $resultFile,
-			'dataset' => $resultDataset,
-			'fields' => $resultDatasetFields,
-			'settings' => $resultDatasetSettings,
-		]);
+		$prepared = (new ExternalSource\Dataset\DatasetFieldsPreparation())->prepare($fields, $resultFile);
+		$result->addErrors($prepared->getErrors());
+		$result->setData($prepared->getData());
 
 		return $result;
 	}
@@ -1799,103 +1200,13 @@ class Dataset extends Controller
 		return $isExternalTable ? ActionDictionary::ACTION_BIC_TABLE_EDIT : ActionDictionary::ACTION_BIC_TABLE_VIEW;
 	}
 
-	private function getDefaultDatasetName(ExternalSource\Type $type): string
-	{
-		if ($type === ExternalSource\Type::Csv)
-		{
-			$code = $type->value . '_table';
-		}
-		else
-		{
-			$code = "external_{$type->value}_table";
-		}
-
-		$dataset = ExternalSource\Internal\ExternalDatasetTable::getRow([
-			'select' => ['NAME'],
-			'filter' => ['%=NAME' => $code . '%'],
-			'order' => ['ID' => 'DESC'],
-		]);
-		if ($dataset)
-		{
-			$currentCode = $dataset['NAME'];
-			preg_match_all('/\d+$/', $currentCode, $matches);
-			$number = (int)($matches[0][0] ?? 0) + 1;
-			$code .= "_$number";
-		}
-
-		return $code;
-	}
-
 	private function checkFile(ExternalSource\Type $type, array $file): Result
 	{
-		$result = new Result();
-
-		$isFileEmptyResult = $this->checkIsFileEmpty($type, $file);
-		if (!$isFileEmptyResult->isSuccess())
-		{
-			$result->addErrors($isFileEmptyResult->getErrors());
-
-			return $result;
-		}
-
-		$reader = ExternalSource\FileReader\Factory::getReader($type, $file);
-
-		$row = $reader->getHeaders();
-		if (!$row)
-		{
-			$row = $reader->readAllRowsByOne()->current();
-		}
-
-		if (!$row)
-		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EMPTY_DATA_ERROR'), 'EMPTY_DATA'));
-
-			return $result;
-		}
-
-		$rowNumber = 0;
-		$valuesCount = count($row);
-		foreach ($reader->readAllRowsByOne() as $row)
-		{
-			$rowNumber++;
-			if ($rowNumber > self::FILE_ROWS_LIMIT)
-			{
-				$result->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_MAX_ROWS') ?? '',
-					),
-				);
-
-				break;
-			}
-
-			if ($valuesCount !== count($row))
-			{
-				$result->addError(
-					new UserFacingError(
-						Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_IMPORT_ERROR') ?? '',
-					),
-				);
-
-				break;
-			}
-		}
-
-		return $result;
+		return (new ExternalSource\Dataset\DatasetFileValidator())->validate($type, $file);
 	}
 
 	private function checkIsFileEmpty(ExternalSource\Type $type, array $file): Result
 	{
-		$result = new Result();
-
-		$reader = ExternalSource\FileReader\Factory::getReader($type, $file);
-
-		$row = $reader->readAllRowsByOne();
-		if (!$row->current())
-		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EMPTY_DATA_ERROR'), 'EMPTY_DATA'));
-		}
-
-		return $result;
+		return (new ExternalSource\Dataset\DatasetFileValidator())->checkEmpty($type, $file);
 	}
 }

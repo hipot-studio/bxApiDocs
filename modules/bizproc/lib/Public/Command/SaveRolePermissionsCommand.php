@@ -56,6 +56,8 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 		public readonly array $deletedUserGroups = [],
 		public readonly bool $preserveInexpressibleValues = false,
 		public readonly bool $manualStartRightsConfirmed = false,
+		public readonly string $manualStartRightsFixtureTag = '',
+		public readonly string $manualStartRightsFixtureOwnerToken = '',
 	)
 	{
 	}
@@ -68,6 +70,8 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			'deletedUserGroups' => $this->deletedUserGroups,
 			'preserveInexpressibleValues' => $this->preserveInexpressibleValues,
 			'manualStartRightsConfirmed' => $this->manualStartRightsConfirmed,
+			'manualStartRightsFixtureTag' => $this->manualStartRightsFixtureTag,
+			'manualStartRightsFixtureOwnerToken' => $this->manualStartRightsFixtureOwnerToken,
 		];
 	}
 
@@ -79,6 +83,8 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			deletedUserGroups: (array)($props['deletedUserGroups'] ?? []),
 			preserveInexpressibleValues: (bool)($props['preserveInexpressibleValues'] ?? false),
 			manualStartRightsConfirmed: (bool)($props['manualStartRightsConfirmed'] ?? false),
+			manualStartRightsFixtureTag: (string)($props['manualStartRightsFixtureTag'] ?? ''),
+			manualStartRightsFixtureOwnerToken: (string)($props['manualStartRightsFixtureOwnerToken'] ?? ''),
 		);
 	}
 
@@ -90,6 +96,8 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			$this->deletedUserGroups,
 			$this->preserveInexpressibleValues,
 			$this->manualStartRightsConfirmed,
+			$this->manualStartRightsFixtureTag,
+			$this->manualStartRightsFixtureOwnerToken,
 		);
 	}
 }

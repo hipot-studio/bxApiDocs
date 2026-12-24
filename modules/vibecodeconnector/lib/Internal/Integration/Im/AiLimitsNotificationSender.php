@@ -25,7 +25,9 @@ class AiLimitsNotificationSender
 		$key = 'VIBECODECONNECTOR_AI_LIMITS_NOTIFICATION_' . ($exhausted ? 'EXHAUSTED' : 'WARNING')
 			. ($canReset ? '_RESET' : '');
 		$message = static fn(?string $languageId = null): ?string => Loc::getMessage($key, [
-			'[link]' => '[URL=' . $url . ']', '[/link]' => '[/URL]',
+			'#BR#' => "\n",
+			'[link]' => '[URL=' . $url . ']',
+			'[/link]' => '[/URL]',
 		], $languageId);
 
 		return $this->sendNotification([

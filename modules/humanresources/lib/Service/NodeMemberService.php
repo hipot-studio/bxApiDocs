@@ -250,26 +250,43 @@ class NodeMemberService implements Contract\Service\NodeMemberService
 		bool $onlyActive = true,
 	): Item\Collection\NodeMemberCollection
 	{
-		$offset = 0;
 		$limit = 1000;
 
 		$nodeMemberCollection = new Item\Collection\NodeMemberCollection();
-		while (($memberCollection = $this->nodeMemberRepository->findAllByNodeIdAndEntityType(
-				nodeId: $nodeId,
-				entityType: MemberEntityType::USER,
-				withAllChildNodes: $withAllChildNodes,
-				limit: $limit,
-				offset: $offset,
-				onlyActive: $onlyActive,
-			))
-			&& !$memberCollection->empty())
+		$node = $this->nodeRepository->getById($nodeId);
+		if ($node?->type === null)
 		{
-			foreach ($memberCollection as $member)
+			return $nodeMemberCollection;
+		}
+
+		$repository = InternalContainer::getNodeMemberRepository();
+		$afterId = null;
+		$afterDepth = null;
+		while (true)
+		{
+			$page = $repository->findEmployeesPageAfter(
+				nodeId: $nodeId,
+				nodeType: $node->type,
+				withAllChildNodes: $withAllChildNodes,
+				onlyActive: $onlyActive,
+				limit: $limit,
+				afterId: $afterId,
+				afterDepth: $afterDepth,
+			);
+			foreach ($page->members as $member)
 			{
 				$nodeMemberCollection->add($member);
 			}
 
-			$offset += $limit;
+			// A short page is the last one only while a page row is exactly one membership,
+			// see the invariant in findEmployeesPageAfter.
+			if ($page->rowCount < $limit)
+			{
+				break;
+			}
+
+			$afterId = $page->lastId;
+			$afterDepth = $page->lastDepth;
 		}
 
 		return $nodeMemberCollection;
@@ -592,6 +609,7 @@ class NodeMemberService implements Contract\Service\NodeMemberService
 		);
 
 		$this->nodeMemberRepository->createByCollection($nodeMemberCollectionToAdd);
+		InternalContainer::getNodeMemberService()->reactivateInactiveMembersOfActiveUsers($node, $newUserIdList);
 
 		$notificationService = InternalContainer::getNodeMemberNotificationService();
 		$notificationService->preloadEmployeeNames(
@@ -783,6 +801,11 @@ class NodeMemberService implements Contract\Service\NodeMemberService
 
 		$this->nodeMemberRepository->removeByCollection($nodeMemberCollectionToRemove);
 		$this->nodeMemberRepository->updateByCollection($nodeMemberCollectionToUpdate);
+		// The link kept in the target node may be an inactive one: the active source link has just been removed.
+		InternalContainer::getNodeMemberService()->reactivateInactiveMembersOfActiveUsers(
+			$node,
+			$nodeMemberCollectionToUpdate->getEntityIds(),
+		);
 
 		foreach ($nodeMemberCollectionToUpdate as $movedMember)
 		{

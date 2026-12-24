@@ -8,9 +8,12 @@ use Bitrix\AI\Engine\ResponseFormat;
 use Bitrix\AI\Public\Service\CompanyQuotaModeService;
 use Bitrix\Crm\Public\Service\CopilotEditorAccess;
 use Bitrix\Landing\Public\Service\CopilotEditorAccess as LandingCopilotEditorAccess;
+use Bitrix\Main\Context as HttpContext;
 use Bitrix\Main\Engine\Action;
+use Bitrix\Main\Engine\ActionFilter\Csrf;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
+use Bitrix\Tasks\Integration\AI\Settings as TasksAiSettings;
 
 abstract class Controller extends \Bitrix\Main\Engine\Controller
 {
@@ -90,8 +93,40 @@ abstract class Controller extends \Bitrix\Main\Engine\Controller
 		$parameters = (array)$action->getArguments()['parameters'] ?? [];
 
 		$this->retrieveContext($parameters);
+		if (
+			isset($this->context)
+			&& $this->context->getModuleId() === 'tasks'
+			&& $this->getScope() === self::SCOPE_AJAX
+			&& strcasecmp($action->getName(), 'completions') === 0
+			&& CompanyQuotaModeService::requiresClientAuthorization($this->context)
+			&& !$this->validateTaskCompletionRequest()
+		)
+		{
+			return false;
+		}
 
 		return parent::processBeforeAction($action);
+	}
+
+	private function validateTaskCompletionRequest(): bool
+	{
+		if (!$this->getRequest()->isPost())
+		{
+			$this->addError(new Error('POST method is required.', 'invalid_request_method'));
+
+			return false;
+		}
+
+		if (!check_bitrix_sessid())
+		{
+			$token = bitrix_sessid();
+			HttpContext::getCurrent()->getResponse()->addHeader(Csrf::HEADER_WITH_NEW_CSRF, $token);
+			$this->addError(new Error('Invalid csrf token', Csrf::ERROR_INVALID_CSRF, ['csrf' => $token]));
+
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
@@ -176,6 +211,10 @@ abstract class Controller extends \Bitrix\Main\Engine\Controller
 		{
 			$this->addError(new Error('Missed required string parameters: `bx_module` or `bx_context`.'));
 		}
+		elseif (Context::isReservedForServer($parameters['bx_module'], $parameters['bx_context']))
+		{
+			$this->addError(new Error('Context is reserved for server requests.', 'CONTEXT_RESERVED'));
+		}
 		else
 		{
 			$this->context = new Context(
@@ -205,6 +244,11 @@ abstract class Controller extends \Bitrix\Main\Engine\Controller
 	private function canUseCompanyQuota(): bool
 	{
 		$context = $this->context;
+		if ($context->getModuleId() === 'tasks')
+		{
+			return $this->canUseTasksCompanyQuota();
+		}
+
 		if ($context->getModuleId() === 'landing')
 		{
 			return $context->getUserId() > 0 && LandingCopilotEditorAccess::canUse(
@@ -222,5 +266,31 @@ abstract class Controller extends \Bitrix\Main\Engine\Controller
 				$context->getFeatureCode(),
 				$context->getUserId(),
 			);
+	}
+
+	private function canUseTasksCompanyQuota(): bool
+	{
+		$context = $this->context;
+		$feature = $context->getFeatureCode();
+		$contextId = $context->getContextId();
+		if ($context->getUserId() <= 0 || $feature === 'flow' || $contextId === 'flow')
+		{
+			return false;
+		}
+
+		// Task editors submit their own text. Use the same availability rules as the editor.
+		$isComment = $feature === 'comments_task' || str_starts_with($contextId, 'comments_');
+
+		return match ($this->category) {
+			Engine::CATEGORIES['image'] => $isComment
+				? TasksAiSettings::isImageCommentAvailable()
+				: TasksAiSettings::isImageAvailable(),
+			Engine::CATEGORIES['text'] => $isComment
+				? TasksAiSettings::isTextCommentAvailable()
+				: TasksAiSettings::isTextAvailable(),
+			default => $isComment
+				? TasksAiSettings::isTextCommentAvailable() || TasksAiSettings::isImageCommentAvailable()
+				: TasksAiSettings::isTextAvailable() || TasksAiSettings::isImageAvailable(),
+		};
 	}
 }

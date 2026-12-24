@@ -17,6 +17,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\SystemException;
+use Bitrix\Main\Web\Http\Response;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
@@ -38,6 +39,22 @@ class Source1C extends Base
 	private const TABLE_LIST_ENDPOINT = '/hs/bitrixAnalytics/listMetadata';
 	private const TABLE_DESCRIPTION_ENDPOINT = '/hs/bitrixAnalytics/getMetadata';
 	private const DATA_ENDPOINT = '/hs/bitrixAnalytics/getData';
+
+	/**
+	 * Beginnings of the failures of the HTTP client that happen once the connection to 1C is up: 1C did not answer
+	 * in time or the connection broke while the answer was read. The client reports a failure by its text only:
+	 * the socket handler by its own texts, the cURL handler by the texts of curl_error() with numbers inside.
+	 */
+	private const TRANSFER_FAILURE_PREFIXES = [
+		'Empty response from the server.',
+		'Stream reading timeout has been reached.',
+		'Stream reading error.',
+		'Operation too slow.',
+		'Empty reply from server',
+		'Recv failure',
+		'transfer closed with',
+		'end of response with',
+	];
 
 	public function __construct(int $sourceId)
 	{
@@ -185,7 +202,8 @@ class Source1C extends Base
 			$params['limit'] = (int)$query['limit'];
 		}
 
-		$result = $this->requestData($params);
+		$bodyLengthMax = isset($query['bodyLengthMax']) ? (int)$query['bodyLengthMax'] : null;
+		$result = $this->requestData($params, $bodyLengthMax);
 
 		return $result;
 	}
@@ -215,6 +233,10 @@ class Source1C extends Base
 		];
 		$data = $this->getData($entityName, $queryParams);
 		$result = $this->decode($data);
+		if ($result === null && $this->readErrorsThrown)
+		{
+			throw new SystemException('1C answer is not valid JSON.');
+		}
 		if (!$result)
 		{
 			return [];
@@ -252,7 +274,7 @@ class Source1C extends Base
 
 	private function getHttpClient(): HttpClient
 	{
-		$client = new HttpClient();
+		$client = $this->createHttpClientInstance();
 
 		$settings = null;
 		if ($this->source)
@@ -272,6 +294,14 @@ class Source1C extends Base
 		}
 
 		return $client;
+	}
+
+	/**
+	 * The bare client a request is configured on; a test substitutes a client that reads back what it was given.
+	 */
+	protected function createHttpClientInstance(): HttpClient
+	{
+		return new HttpClient();
 	}
 
 	private function getHost(): string
@@ -323,13 +353,44 @@ class Source1C extends Base
 		return $responseResult;
 	}
 
-	private function requestData(array $queryParams = []): string
+	/**
+	 * @param int|null $bodyLengthMax Most bytes of the answer read, null to leave the answer size uncapped.
+	 *
+	 * @throws SystemException
+	 */
+	private function requestData(array $queryParams = [], ?int $bodyLengthMax = null): string
 	{
 		$encodedUrl = Uri::urnEncode($this->getHost() . self::DATA_ENDPOINT);
 		$url = new Uri($encodedUrl);
 		$queryParams['apiVersion'] = self::API_VERSION;
 		$client = $this->getHttpClient();
+		$response = null;
+		if ($bodyLengthMax !== null)
+		{
+			$client->setBodyLengthMax($bodyLengthMax);
+			// The client aborts an answer over the limit as a network failure and keeps no response then:
+			// the response is caught when its headers come, to tell the limit from any other failure.
+			$client->shouldFetchBody(static function (Response $headersResponse) use (&$response): bool {
+				$response = $headersResponse;
+
+				return true;
+			});
+		}
 		$answer = $client->post($url, json_encode($queryParams));
+		if ($answer === false && $response instanceof Response && $response->getBody()->getSize() > $bodyLengthMax)
+		{
+			$failure = new Result();
+			$failure->setData([
+				'requestedUrl' => Uri::urnDecode($client->getEffectiveUrl()),
+				'answer' => 'The answer is larger than ' . $bodyLengthMax . ' bytes; the transfer is aborted.',
+			]);
+			$failure->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_1C_ANSWER_TOO_LARGE', [
+				'#SIZE#' => \CFile::FormatSize($bodyLengthMax),
+			]) ?? ''));
+			$this->processResponseErrors($failure);
+
+			throw new SystemException($failure->getErrorMessages()[0]);
+		}
 
 		$responseResult = $this->processResponse($answer, $client);
 		$this->processResponseErrors($responseResult);
@@ -368,7 +429,16 @@ class Source1C extends Base
 
 		if ($client->getStatus() === 0)
 		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_1C_CONNECTION_ERROR_WRONG_HOST')));
+			$clientError = $client->getError();
+			$result->setData([
+				...$result->getData(),
+				'clientError' => self::formatClientError($clientError),
+			]);
+			$phraseCode = self::isTransferFailure($clientError)
+				? 'BICONNECTOR_1C_CONNECTION_ERROR_INTERRUPTED'
+				: 'BICONNECTOR_1C_CONNECTION_ERROR_WRONG_HOST'
+			;
+			$result->addError(new UserFacingError(Loc::getMessage($phraseCode)));
 
 			return $result;
 		}
@@ -411,13 +481,52 @@ class Source1C extends Base
 	{
 		if (!$queryResult->isSuccess())
 		{
-			Logger::logErrors($queryResult->getErrors(), [
+			$data = $queryResult->getData();
+			$fields = [
 				'connectionType' => '1C',
 				'connectionId' => $this->source?->getId() ?? 0,
-				'requestedUrl' => $queryResult->getData()['requestedUrl'],
-				'answer' => $queryResult->getData()['answer'] ?? 'No answer',
-			]);
+				'requestedUrl' => $data['requestedUrl'],
+				'answer' => $data['answer'] ?? 'No answer',
+			];
+			if (isset($data['clientError']))
+			{
+				$fields['clientError'] = $data['clientError'];
+			}
+			Logger::logErrors($queryResult->getErrors(), $fields);
 		}
+	}
+
+	/**
+	 * @param array<string, string> $clientError Errors of the HTTP client by their codes.
+	 */
+	private static function isTransferFailure(array $clientError): bool
+	{
+		foreach ($clientError as $message)
+		{
+			foreach (self::TRANSFER_FAILURE_PREFIXES as $prefix)
+			{
+				if (str_starts_with((string)$message, $prefix))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<string, string> $clientError Errors of the HTTP client by their codes.
+	 */
+	private static function formatClientError(array $clientError): string
+	{
+		$lines = [];
+		foreach ($clientError as $code => $message)
+		{
+			$lines[] = $code . ': ' . $message;
+		}
+
+		return $lines === [] ? 'No error of the client' : implode('; ', $lines);
 	}
 
 	/**

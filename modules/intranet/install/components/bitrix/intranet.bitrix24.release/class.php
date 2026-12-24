@@ -16,10 +16,14 @@ class IntranetReleaseComponent extends \CBitrixComponent implements \Bitrix\Main
 	protected string $id = 'fall-2026';
 	protected string $eastReleaseDate = '26.11.2026';
 	protected string $westReleaseDate = '17.12.2026';
-	protected int $campaignDurationDays = 14;
+	protected int $campaignDurationDays = 21;
+	// Spotlight treats users registered later than this span before its activation as new and hides the release.
+	protected int $newUserTimeSpanDays = 14;
 	protected int $sliderWidth = 1100;
-	protected bool $showEar = false;
+	protected bool $showEar = true;
 	protected bool $allowThemeChange = false;
+	// A path ending with a slash excludes the whole section, otherwise a single page.
+	protected array $excludedPaths = ['/settings/', '/online/'];
 
 	protected array $eastZones = ['ru', 'by', 'kz', 'uz'];
 
@@ -58,6 +62,12 @@ class IntranetReleaseComponent extends \CBitrixComponent implements \Bitrix\Main
 	public function executeComponent()
 	{
 		if (!ModuleManager::isModuleInstalled('bitrix24') || (defined('ERROR_404') && ERROR_404 ==='Y'))
+		{
+			return;
+		}
+
+		// Checked before shouldShow(): an excluded page must not spend the user's auto-launch.
+		if ($this->isExcludedPage($this->getRequestedPage()))
 		{
 			return;
 		}
@@ -160,15 +170,40 @@ class IntranetReleaseComponent extends \CBitrixComponent implements \Bitrix\Main
 			}
 		}
 
-		$spotlight = new \Bitrix\Main\UI\Spotlight("release_{$this->id}");
-		$spotlight->setUserTimeSpan($campaignDurationSeconds);
-		$isAvailable = $spotlight->isAvailable();
+		$isAvailable = $this->isSpotlightAvailable($this->newUserTimeSpanDays * 24 * 3600);
 		if (!$isAvailable)
 		{
 			$this->deactivate();
 		}
 
 		return $isAvailable;
+	}
+
+	protected function isSpotlightAvailable(int $userTimeSpan): bool
+	{
+		$spotlight = new \Bitrix\Main\UI\Spotlight("release_{$this->id}");
+		$spotlight->setUserTimeSpan($userTimeSpan);
+
+		return $spotlight->isAvailable();
+	}
+
+	protected function getRequestedPage(): string
+	{
+		return (string)\Bitrix\Main\Context::getCurrent()->getRequest()->getRequestedPage();
+	}
+
+	protected function isExcludedPage(string $page): bool
+	{
+		foreach ($this->excludedPaths as $path)
+		{
+			$isSection = str_ends_with($path, '/');
+			if (($isSection && str_starts_with($page, $path)) || (!$isSection && $page === $path))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	protected function getOptions(): array

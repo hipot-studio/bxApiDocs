@@ -19,6 +19,38 @@ interface JobRepository
 
 	public function getById(int $jobId): ?Job;
 
+	/** Returns a fresh row locked until the caller's transaction ends. */
+	public function getByIdForUpdate(int $jobId, bool $includeOutputData = true): ?Job;
+
+	/** Returns metadata-only candidates in descending ID order. */
+	public function listRecoveryCandidates(
+		int $companyId,
+		array $types,
+		string $operationHash,
+		?int $beforeId = null,
+		int $pageSize = 100,
+	): array;
+
+	/** Returns pending candidates, including transport identity for legacy jobs. */
+	public function listPendingRecoveryCandidates(
+		int $companyId,
+		array $types,
+		?int $beforeId = null,
+		int $pageSize = 100,
+	): array;
+
+	/** Cancels a still-expired matching legacy row under its row lock. */
+	public function cancelExpiredLegacyPayrollJob(int $jobId, array $context, DateTime $cutoff): bool;
+
+	/** Applies immutable recovery metadata to the current locked row. */
+	public function updateSalaryVacationMetadata(int $jobId, array $patch): Job;
+
+	/** Merges first-write field snapshots into the current locked row. */
+	public function applySalaryVacationResult(int $jobId, array $fieldValues, ?JobStatus $status = null): Job;
+
+	/** Cancels a status-only DONE that the caller verified has no complete payload under the row lock. */
+	public function cancelIncompleteSalaryVacationJob(int $jobId, ?int $payrollErrorCode): void;
+
 	/**
 	 * @param list<int> $statusList
 	 * @param DateTime $date
@@ -46,10 +78,9 @@ interface JobRepository
 	/**
 	 * @param list<int> $ids
 	 * @param JobStatus $status
-	 *
-	 * @return void
+	 * @param DateTime|null $payrollCutoff Rechecks stale payroll rows under a lock when supplied.
 	 */
-	public function updateStatusByIds(array $ids, JobStatus $status): void;
+	public function updateStatusByIds(array $ids, JobStatus $status, ?DateTime $payrollCutoff = null): void;
 
 	/**
 	 * @param list<int> $ids

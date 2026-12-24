@@ -86,6 +86,30 @@ class EmployeeListVisibility
 		return array_values(array_intersect($officeIds, $visibleOfficeIds));
 	}
 
+	public function getVisibleScope(int $viewerId): OfficeScope
+	{
+		if ($viewerId <= 0)
+		{
+			return OfficeScope::none();
+		}
+
+		if ($this->isCustodian($viewerId))
+		{
+			return OfficeScope::all();
+		}
+
+		$ownOfficeId = $this->officeEmployeeRepository->getOfficeIdsByUserIds([$viewerId])[$viewerId] ?? null;
+
+		return OfficeScope::of(
+			$this->isIntranetUser($viewerId),
+			[
+				...($ownOfficeId === null ? [] : [(int)$ownOfficeId]),
+				...$this->getManagedOfficeIds($viewerId),
+				...$this->getGrantedOfficeIdsByUser($viewerId),
+			],
+		);
+	}
+
 	protected function isCustodian(int $viewerId): bool
 	{
 		return OfficeCustody::getInstance()->isMember($viewerId);
@@ -106,6 +130,14 @@ class EmployeeListVisibility
 	protected function getGrantedOfficeIds(int $viewerId, array $officeIds): array
 	{
 		return $this->officeAccessRequestRepository->getGrantedOfficeIds($viewerId, $officeIds);
+	}
+
+	/**
+	 * @return int[]
+	 */
+	protected function getGrantedOfficeIdsByUser(int $viewerId): array
+	{
+		return $this->officeAccessRequestRepository->getGrantedOfficeIdsByUser($viewerId);
 	}
 
 	/**

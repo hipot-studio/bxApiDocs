@@ -29,6 +29,11 @@ class Task extends Base
 				new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
 			],
 		];
+		$configureActions['getCollectionState'] = [
+			'+prefilters' => [
+				new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
+			],
+		];
 
 		return $configureActions;
 	}
@@ -346,30 +351,8 @@ class Task extends Base
 			taskRequest: $taskRequest,
 		);
 
-		if (!$request->taskIds)
+		if (!$this->checkTaskCollectionSize($request->taskIds))
 		{
-			$this->addError(
-				new Error(
-					Loc::getMessage('BIZPROC_CONTROLLER_TASK_DO_COLLECTION_EMPTY_TASK_IDS'),
-					self::ERROR_CODE_EMPTY_TASK_IDS
-				)
-			);
-
-			return null;
-		}
-
-		if (count($request->taskIds) > self::DO_COLLECTION_TASKS_LIMIT)
-		{
-			$this->addError(
-				new Error(
-					Loc::getMessage(
-						'BIZPROC_CONTROLLER_TASK_DO_COLLECTION_LIMIT_EXCEEDED',
-						['#LIMIT#' => self::DO_COLLECTION_TASKS_LIMIT]
-					),
-					self::ERROR_CODE_TASKS_LIMIT_EXCEEDED
-				)
-			);
-
 			return null;
 		}
 
@@ -386,6 +369,77 @@ class Task extends Base
 		}
 
 		return $response->getData();
+	}
+
+	/**
+	 * Read-only: what became of each task of the set for the current user. The page asks it with the ids
+	 * of a batch of doCollection whose answer was lost, so the set is checked the same way.
+	 *
+	 * @param mixed[] $taskIds
+	 * @return array{states: array<int, array{taskId: int, state: string}>}|null
+	 */
+	public function getCollectionStateAction(array $taskIds): ?array
+	{
+		$currentUserId = (int)$this->getCurrentUser()->getId();
+
+		$request = new Bizproc\Api\Request\TaskService\GetTaskCollectionStateRequest(
+			taskIds: $taskIds,
+			userId: $currentUserId,
+		);
+
+		if (!$this->checkTaskCollectionSize($request->taskIds))
+		{
+			return null;
+		}
+
+		$service = new Bizproc\Api\Service\TaskService(
+			new Bizproc\Api\Service\TaskAccessService($currentUserId),
+		);
+
+		$response = $service->getTaskCollectionState($request);
+		if (!$response->isSuccess())
+		{
+			$this->addErrors($response->getErrors());
+
+			return null;
+		}
+
+		return $response->getData();
+	}
+
+	/**
+	 * @param int[] $taskIds normalized ids of the set
+	 */
+	private function checkTaskCollectionSize(array $taskIds): bool
+	{
+		if (!$taskIds)
+		{
+			$this->addError(
+				new Error(
+					Loc::getMessage('BIZPROC_CONTROLLER_TASK_DO_COLLECTION_EMPTY_TASK_IDS'),
+					self::ERROR_CODE_EMPTY_TASK_IDS
+				)
+			);
+
+			return false;
+		}
+
+		if (count($taskIds) > self::DO_COLLECTION_TASKS_LIMIT)
+		{
+			$this->addError(
+				new Error(
+					Loc::getMessage(
+						'BIZPROC_CONTROLLER_TASK_DO_COLLECTION_LIMIT_EXCEEDED',
+						['#LIMIT#' => self::DO_COLLECTION_TASKS_LIMIT]
+					),
+					self::ERROR_CODE_TASKS_LIMIT_EXCEEDED
+				)
+			);
+
+			return false;
+		}
+
+		return true;
 	}
 
 	public function getUserTaskByWorkflowIdAction(string $workflowId): ?HtmlContent
@@ -419,9 +473,10 @@ class Task extends Base
 	/**
 	 * @param numeric[] $taskIds
 	 * @param int $newStatus
+	 * @param string|null $buttonId The button of the task node the tasks are answered with (C-ANSWER).
 	 * @return bool|null
 	 */
-	public function doInlineTasksAction(array $taskIds, int $newStatus): ?bool
+	public function doInlineTasksAction(array $taskIds, int $newStatus, ?string $buttonId = null): ?bool
 	{
 		$currentUserId = $this->getCurrentUser()->getId();
 
@@ -438,6 +493,7 @@ class Task extends Base
 			taskIds: $preparedTaskIds,
 			userId: $currentUserId,
 			newTaskStatusId: $newStatus,
+			buttonId: $buttonId !== '' ? $buttonId : null,
 		);
 
 		$service = new Bizproc\Api\Service\TaskService(

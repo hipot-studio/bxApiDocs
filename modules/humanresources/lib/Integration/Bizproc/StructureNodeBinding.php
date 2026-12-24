@@ -43,6 +43,8 @@ final class StructureNodeBinding
 	{
 		return [
 			'id' => DepartmentProvider::ENTITY_ID,
+			'dynamicLoad' => true,
+			'dynamicSearch' => true,
 			'options' => self::selectorEntityOptions(),
 		];
 	}
@@ -164,6 +166,8 @@ final class StructureNodeBinding
 			'includedNodeEntityTypes' => ['DEPARTMENT', 'TEAM'],
 			// Employees have no place in the tree: the binding names nodes.
 			'selectMode' => 'departmentsOnly',
+			// Keep departments and teams in separate selector tabs in the order provided above.
+			'useMultipleTabs' => true,
 			// Passed on purpose, and false on purpose: the options of the provider read the key with no
 			// `??`, and access to the designer of scenarios is right enough to see the whole structure.
 			'restricted' => false,

@@ -10,7 +10,6 @@ use Bitrix\Bizproc\Activity\Enum\ActivityNodeType;
 use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCollection;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Entity\ComplexBlockDetail;
 use Bitrix\BizprocDesigner\Internal\Entity\ComplexNodeAction;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeFilterAvailability;
@@ -78,6 +77,7 @@ final class ComplexBlockDetailFactory
 
 		$complexActivityService = BizprocContainer::instance()->getComplexActivityService();
 		$searcher = BizprocContainer::instance()->getActivitySearcherService();
+		$actionCatalogMap = BizprocContainer::instance()->getActionCatalogMapService();
 
 		$complexActivityCode = mb_strtolower($blockType);
 
@@ -109,6 +109,7 @@ final class ComplexBlockDetailFactory
 				settingsSchema: $subActionDescription?->settingsSchema ?? new SettingCollection(),
 				skippedSettings: $subActionDescription?->skippedSettings ?? [],
 				documentSchema: $this->buildDocumentSchema($handlesDocument, $fixedDocumentType),
+				classification: $actionCatalogMap->getAvailableClassification($normalizedCode),
 			);
 		}
 
@@ -128,6 +129,7 @@ final class ComplexBlockDetailFactory
 			filterSupported: $filterAvailability->isAvailableForNode($availableBlocks, $runtimeFilterAvailable),
 			conditionSupported: $availableBlocks?->isAvailable(NodeBlockType::CONDITION) ?? true,
 			loopSupported: $availableBlocks?->isAvailable(NodeBlockType::LOOP) ?? true,
+			baseSettingsSupported: $availableBlocks?->isAvailable(NodeBlockType::BASE_SETTINGS) ?? false,
 		);
 	}
 
@@ -187,13 +189,13 @@ final class ComplexBlockDetailFactory
 		bool $runtimeFilterAvailable,
 	): ?BlockAvailability
 	{
-		// The relations flag does not affect the filter block; it is passed as the other surfaces pass it
+		// The relations verdict does not affect the filter block; it is passed as the other surfaces pass it
 		// so the descriptor lookup hits the catalog cache instead of rebuilding it. The description
 		// build() already resolved is reused instead of a second uncached searchByCode() lookup.
 		return BizprocContainer::instance()->getCapabilityCatalogService()->getAvailableBlocksForNode(
 			activityType: $blockType,
 			filterAvailable: $runtimeFilterAvailable,
-			relationsAvailable: Feature::instance()->areComplexNodeConnectionsAvailable(),
+			relationsAvailable: true,
 			documentType: $filterAvailability->resolveEffectiveDocumentType($fixedDocumentType, $documentType),
 			filterModuleSupported: $filterAvailability->supportsModule($fixedDocumentType, $documentType),
 			description: $description,

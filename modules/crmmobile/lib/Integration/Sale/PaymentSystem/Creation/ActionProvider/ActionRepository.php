@@ -15,12 +15,12 @@ class ActionRepository
 
 	public static function getInstance(): ActionRepository
 	{
-		if (is_null(static::$instance))
+		if (is_null(self::$instance))
 		{
-			static::$instance = new self();
+			self::$instance = new self();
 		}
 
-		return static::$instance;
+		return self::$instance;
 	}
 
 	public function getOauthProviders(): ?array
@@ -28,7 +28,7 @@ class ActionRepository
 		$result = [];
 
 		/**
-		 * @var $handlerClass
+		 * @var string $handlerClass
 		 * @var ActionProvider\ActionProvider $oauthProviderClass
 		 */
 		foreach ($this->getOauthProvidersMap() as $handlerClass => $oauthProviderClass)
@@ -44,7 +44,7 @@ class ActionRepository
 		$result = [];
 
 		/**
-		 * @var $handlerClass
+		 * @var string $handlerClass
 		 * @var ActionProvider\ActionProvider $oauthProviderClass
 		 */
 		foreach ($this->getBeforeProvidersMap() as $handlerClass => $oauthProviderClass)

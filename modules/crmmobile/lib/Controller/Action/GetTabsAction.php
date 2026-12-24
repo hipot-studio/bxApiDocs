@@ -16,6 +16,7 @@ use Bitrix\Crm\Settings\Mode;
 use Bitrix\CrmMobile\Controller\Action;
 use Bitrix\CrmMobile\CustomSections;
 use Bitrix\CrmMobile\Entity\FactoryProvider;
+use Bitrix\CrmMobile\Kanban\Client\AddClientOptions;
 use Bitrix\CrmMobile\Kanban\Entity;
 use Bitrix\CrmMobile\Kanban\GridId;
 use Bitrix\CrmMobile\Kanban\View\ItemViewType;
@@ -58,6 +59,7 @@ class GetTabsAction extends Action
 				'exclude' => $userPermissions->exclusion()->canEditItems(),
 				'openLinesAccess' => $this->hasOpenLinesAccess(),
 				'crmMode' => $userPermissions->isCrmAdmin(),
+				'client' => AddClientOptions::permissions($userPermissions),
 			],
 			'connectors' => [
 				'telegram' => $hasRegisterTelegramConnector,
@@ -97,13 +99,13 @@ class GetTabsAction extends Action
 			{
 				continue;
 			}
-			if ($customSectionId !== null && $isPossibleDynamicTypeId)
+			if (
+				$customSectionId !== null
+				&& $isPossibleDynamicTypeId
+				&& !$this->isEntityTypeInCustomSection($entityTypeId, $customSectionId)
+			)
 			{
-				$customSection = IntranetManager::getCustomSectionByEntityTypeId($entityTypeId);
-				if (!$customSection || $customSection->getId() !== $customSectionId)
-				{
-					continue;
-				}
+				continue;
 			}
 
 			$entityTypeName = $factory->getEntityName();
@@ -133,13 +135,14 @@ class GetTabsAction extends Action
 				'pageUrl' => null,
 				'label' => $counter > 0 ? (string)$counter : '',
 				'isClientEnabled' => $factory->isClientEnabled() || $factory->isMyCompanyEnabled(),
+				'clientFields' => AddClientOptions::fields($factory),
 				'isStagesEnabled' => $factory->isStagesEnabled(),
 				'isCategoriesSupported' => $isCategoriesSupported,
 				'isCategoriesEnabled' => $isCategoriesEnabled,
 				'isChatSupported' => Im\Chat::isEntitySupported($entityTypeId),
 				'isLastActivityEnabled' => $factory->isLastActivityEnabled(),
 				'isLinkWithProductsEnabled' => $factory->isLinkWithProductsEnabled(),
-				'isInCustomSection' => Container::getInstance()->getFactory($entityTypeId)->isInCustomSection(),
+				'isInCustomSection' => Container::getInstance()->getFactory($entityTypeId)?->isInCustomSection(),
 				'needSaveCurrentCategoryId' => (
 					$entityTypeName === \CCrmOwnerType::DealName
 					|| (\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId) && $isCategoriesEnabled)
@@ -175,6 +178,21 @@ class GetTabsAction extends Action
 		$this->prepareActiveTab($result);
 
 		return array_merge($result, $externalTabs);
+	}
+
+	private function isEntityTypeInCustomSection(int $entityTypeId, int $customSectionId): bool
+	{
+		$automatedSolutionManager = Container::getInstance()->getAutomatedSolutionManager();
+		// @phpstan-ignore function.alreadyNarrowedType (the crm of the portal may predate the method)
+		if (method_exists($automatedSolutionManager, 'isEntityTypeInIntranetCustomSection'))
+		{
+			return $automatedSolutionManager->isEntityTypeInIntranetCustomSection($entityTypeId, $customSectionId);
+		}
+
+		// crm without additional workplaces: a type is only in the section of its own pages
+		$customSection = IntranetManager::getCustomSectionByEntityTypeId($entityTypeId);
+
+		return $customSection && $customSection->getId() === $customSectionId;
 	}
 
 	private function getExternalTabs(array $tabs, UserPermissions $userPermissions, ?int $customSectionId): array
@@ -233,7 +251,7 @@ class GetTabsAction extends Action
 	private function getCurrentCategoryId(Factory $factory, UserPermissions $userPermissions): int
 	{
 		$defaultCategory = $factory->getDefaultCategory();
-		$defaultCategoryId = ($defaultCategory ? $defaultCategory->getId() : 0);
+		$defaultCategoryId = ($defaultCategory?->getId() ?? 0);
 
 		if (!$factory->isCategoriesEnabled())
 		{
@@ -261,15 +279,12 @@ class GetTabsAction extends Action
 			$currentCategoryId = $defaultCategoryId;
 		}
 
-		if (
-			$currentCategoryId !== null
-			&& !$userPermissions->entityType()->canReadItemsInCategory($factory->getEntityTypeId(), $currentCategoryId)
-		)
+		if (!$userPermissions->entityType()->canReadItemsInCategory($factory->getEntityTypeId(), $currentCategoryId))
 		{
 			$currentCategoryId = $this->getFirstAvailableCategory($factory, $userPermissions);
 		}
 
-		return ($currentCategoryId ?? $factory->getCategories()[0]->getId());
+		return ($currentCategoryId ?? (int)$factory->getCategories()[0]->getId());
 	}
 
 	private function getFirstAvailableCategory(Factory $factory, UserPermissions $userPermissions): ?int
@@ -278,9 +293,13 @@ class GetTabsAction extends Action
 		$categories = $factory->getCategories();
 		foreach ($categories as $category)
 		{
-			if ($userPermissions->entityType()->canReadItemsInCategory($entityTypeId, $category->getId()))
+			$categoryId = $category->getId();
+			if (
+				$categoryId !== null
+				&& $userPermissions->entityType()->canReadItemsInCategory($entityTypeId, $categoryId)
+			)
 			{
-				return $category->getId();
+				return $categoryId;
 			}
 		}
 
@@ -338,9 +357,9 @@ class GetTabsAction extends Action
 
 	/**
 	 * @param string $entityTypeName
-	 * @return string
+	 * @return string|null
 	 */
-	private function getEntityLink(string $entityTypeName): string
+	private function getEntityLink(string $entityTypeName): ?string
 	{
 		return Entity::getInstance($entityTypeName)->getEntityLink();
 	}
@@ -370,11 +389,17 @@ class GetTabsAction extends Action
 		return $options->getDefaultFilterId();
 	}
 
-	private function getFilterOptions(Factory $factory, ?int $categoryId = null): Options
+	private function getFilterOptions(Factory $factory, int $categoryId): Options
 	{
 		if ($factory->isStagesSupported())
 		{
 			$entity = \Bitrix\Crm\Kanban\Entity::getInstance($factory->getEntityName());
+			if (!$entity)
+			{
+				// no kanban entity of crm for the type: no presets, and nothing is cached for the other types
+				return new Options((new GridId($factory->getEntityTypeId()))->getValue(), []);
+			}
+
 			if ($factory->isCategoriesSupported())
 			{
 				$entity->setCategoryId($categoryId);

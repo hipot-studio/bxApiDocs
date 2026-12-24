@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Internal\Service\Label;
 
+use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Internals\UserLabelRuleConditionTable;
 use Bitrix\Mail\Internals\UserLabelRuleTable;
 use Bitrix\Mail\Internals\UserLabelTable;
@@ -102,21 +103,7 @@ class LabelRuleService
 			return $result;
 		}
 
-		if ($conditions === [])
-		{
-			$result->addError($this->error(self::ERROR_RULE_EMPTY, 'Rule has no conditions'));
-
-			return $result;
-		}
-
-		if (count($conditions) > self::MAX_CONDITIONS_PER_RULE)
-		{
-			$result->addError($this->error(self::ERROR_CONDITION_LIMIT_EXCEEDED, 'Too many conditions in a rule'));
-
-			return $result;
-		}
-
-		$rows = $this->normalizeConditions($conditions, $result);
+		$rows = $this->normalizeRuleConditions($conditions, $result);
 		if (!$result->isSuccess())
 		{
 			return $result;
@@ -140,6 +127,112 @@ class LabelRuleService
 		$result->setData(['rule' => $this->getRuleDto((int)$writeResult->getData()['ruleId'])]);
 
 		return $result;
+	}
+
+	/**
+	 * Saves a form's rule changes inside LabelService's transaction, with its label already locked.
+	 * All existing rule locks precede condition writes; the generation lock is taken only once, last.
+	 *
+	 * @internal LabelService only.
+	 * @param int[] $deletedRuleIds
+	 * @param array<int, array{id?: int, conditions?: array}> $rules Changed rules, in request order.
+	 * @return Result Data on success: ['rules' => rule[]], in request order, including assigned ids.
+	 */
+	public function writeFormChanges(int $userId, int $labelId, array $deletedRuleIds, array $rules): Result
+	{
+		$result = new Result();
+		$label = $this->lockLabelRow($labelId);
+		if ($label === null || !$this->canAccessLabel($label, $userId))
+		{
+			return $result->addError($this->error(self::ERROR_ACCESS_DENIED, 'Access denied'));
+		}
+
+		$deletedRuleIds = $this->normalizeIds($deletedRuleIds);
+		$existingRuleIds = $deletedRuleIds;
+		foreach ($rules as $index => $rule)
+		{
+			if (!is_array($rule) || !is_array($rule['conditions'] ?? null))
+			{
+				return $result->addError($this->error(
+					self::ERROR_CONDITION_INVALID, 'Invalid rule', ['ruleIndex' => $index],
+				));
+			}
+
+			$ruleId = (int)($rule['id'] ?? 0);
+			if ($ruleId > 0)
+			{
+				if (in_array($ruleId, $existingRuleIds, true))
+				{
+					return $result->addError($this->error(self::ERROR_ACCESS_DENIED, 'Repeated rule'));
+				}
+				$existingRuleIds[] = $ruleId;
+			}
+		}
+		sort($existingRuleIds, SORT_NUMERIC);
+		foreach ($existingRuleIds as $ruleId)
+		{
+			if (!$this->lockRuleRow($ruleId, $labelId))
+			{
+				return $result->addError($this->error(self::ERROR_ACCESS_DENIED, 'Access denied'));
+			}
+		}
+
+		if ($deletedRuleIds !== [])
+		{
+			UserLabelRuleConditionTable::deleteByFilter(['@RULE_ID' => $deletedRuleIds]);
+			UserLabelRuleTable::deleteByFilter(['@ID' => $deletedRuleIds]);
+		}
+
+		$savedRuleIds = [];
+		$countDelta = -count($deletedRuleIds);
+		foreach (array_values($rules) as $index => $rule)
+		{
+			$ruleResult = new Result();
+			$conditions = $this->normalizeRuleConditions($rule['conditions'], $ruleResult);
+			$ruleId = (int)($rule['id'] ?? 0);
+			if ($ruleResult->isSuccess())
+			{
+				$ruleResult = $this->writeRuleWithConditions(
+					$userId, $labelId, $ruleId > 0 ? $ruleId : null, $conditions, false,
+				);
+			}
+			if (!$ruleResult->isSuccess())
+			{
+				foreach ($ruleResult->getErrors() as $error)
+				{
+					$result->addError($this->error(
+						(string)$error->getCode(), $error->getMessage(), ['ruleIndex' => $index],
+					));
+				}
+
+				return $result;
+			}
+
+			$savedRuleIds[] = (int)$ruleResult->getData()['ruleId'];
+			$countDelta += $ruleId > 0 ? 0 : 1;
+		}
+
+		if ($deletedRuleIds !== [] || $savedRuleIds !== [])
+		{
+			$generation = $this->generationCounter->advance($countDelta);
+			if ($savedRuleIds !== [])
+			{
+				$this->writeGeneration($savedRuleIds, $generation);
+			}
+		}
+
+		$savedRules = [];
+		if ($savedRuleIds !== [])
+		{
+			foreach ($this->loadRules(['@ID' => $savedRuleIds]) as $rule)
+			{
+				$savedRules[$rule['ID']] = $this->toDto($rule);
+			}
+		}
+
+		return $result->setData([
+			'rules' => array_map(static fn (int $id): array => $savedRules[$id], $savedRuleIds),
+		]);
 	}
 
 	public function deleteRule(int $userId, int $ruleId): Result
@@ -240,6 +333,7 @@ class LabelRuleService
 	 *
 	 * @param int[]|null $ruleIds
 	 * @param array<int, int>|null $ruleVersions
+	 * @param int[]|null $ownerIds Restricts personal and directly shared mailboxes before reading rules.
 	 * @return \Generator<array<int, int>> Pages of labelId => userId.
 	 */
 	public function iterateApplicableLabelOwners(
@@ -250,8 +344,18 @@ class LabelRuleService
 		?array $ruleVersions = null,
 		?int $ruleGeneration = null,
 		int $pageSize = 100,
+		?array $ownerIds = null,
 	): \Generator
 	{
+		if ($ownerIds !== null)
+		{
+			$ownerIds = $this->normalizeIds($ownerIds);
+			if ($ownerIds === [])
+			{
+				return;
+			}
+		}
+
 		$pageSize = min(100, max(1, $pageSize));
 		$lastLabelId = 0;
 		if ($ruleGeneration === null && $ruleIds !== null)
@@ -279,6 +383,11 @@ class LabelRuleService
 				->setOrder(['ID' => 'ASC'])
 				->setLimit($pageSize)
 			;
+
+			if ($ownerIds !== null)
+			{
+				$query->whereIn('USER_ID', $ownerIds);
+			}
 
 			if ($ruleGeneration !== null)
 			{
@@ -522,7 +631,13 @@ class LabelRuleService
 	/**
 	 * @param array<int, array{TYPE: string, VALUE: string}> $conditions
 	 */
-	private function writeRuleWithConditions(int $userId, int $labelId, ?int $ruleId, array $conditions): Result
+	private function writeRuleWithConditions(
+		int $userId,
+		int $labelId,
+		?int $ruleId,
+		array $conditions,
+		bool $advanceGeneration = true,
+	): Result
 	{
 		$result = new Result();
 
@@ -572,7 +687,10 @@ class LabelRuleService
 
 		// Even a save of the same values is a new generation: a message that arrived before it must not
 		// meet the rule as rewritten.
-		$this->writeGeneration([$ruleId], $this->generationCounter->advance($isNewRule ? 1 : 0));
+		if ($advanceGeneration)
+		{
+			$this->writeGeneration([$ruleId], $this->generationCounter->advance($isNewRule ? 1 : 0));
+		}
 
 		$result->setData(['ruleId' => $ruleId]);
 
@@ -592,7 +710,7 @@ class LabelRuleService
 	private function checkWriteAllowed(int $userId, int $labelId, ?int $ruleId): ?Error
 	{
 		$label = $this->lockLabelRow($labelId);
-		if ($label === null || (int)$label['USER_ID'] !== $userId)
+		if ($label === null || !$this->canAccessLabel($label, $userId))
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED, 'Access denied');
 		}
@@ -621,11 +739,12 @@ class LabelRuleService
 		$sqlHelper = $connection->getSqlHelper();
 
 		$row = $connection->query(sprintf(
-			'SELECT %1$s, %2$s FROM %3$s WHERE %1$s = %4$u FOR UPDATE',
+			'SELECT %1$s, %2$s, %5$s FROM %3$s WHERE %1$s = %4$u FOR UPDATE',
 			$sqlHelper->quote('ID'),
 			$sqlHelper->quote('USER_ID'),
 			$sqlHelper->quote(UserLabelTable::getTableName()),
 			$labelId,
+			$sqlHelper->quote('MAILBOX_ID'),
 		))->fetch();
 
 		return $row === false ? null : $row;
@@ -740,6 +859,25 @@ class LabelRuleService
 	 * @param array<int, array{type?: mixed, value?: mixed}> $conditions
 	 * @return array<int, array{TYPE: string, VALUE: string}>
 	 */
+	private function normalizeRuleConditions(array $conditions, Result $result): array
+	{
+		if ($conditions === [])
+		{
+			$result->addError($this->error(self::ERROR_RULE_EMPTY, 'Rule has no conditions'));
+
+			return [];
+		}
+
+		if (count($conditions) > self::MAX_CONDITIONS_PER_RULE)
+		{
+			$result->addError($this->error(self::ERROR_CONDITION_LIMIT_EXCEEDED, 'Too many conditions in a rule'));
+
+			return [];
+		}
+
+		return $this->normalizeConditions($conditions, $result);
+	}
+
 	private function normalizeConditions(array $conditions, Result $result): array
 	{
 		$rows = [];
@@ -758,6 +896,13 @@ class LabelRuleService
 			}
 
 			$value = $condition['value'] ?? null;
+			if (array_key_exists('operator', $condition))
+			{
+				$result->addError($this->error(self::ERROR_CONDITION_INVALID, 'Condition operators are not supported'));
+
+				return [];
+			}
+
 			$value = is_scalar($value) ? (string)$value : '';
 			if (!$this->registry->isValueValid($type, $value))
 			{
@@ -915,7 +1060,19 @@ class LabelRuleService
 	{
 		$label = $this->findLabelRow($labelId);
 
-		return $label !== null && (int)$label['USER_ID'] === $userId;
+		return $label !== null && $this->canAccessLabel($label, $userId);
+	}
+
+	private function canAccessLabel(array $label, int $userId): bool
+	{
+		if ((int)$label['USER_ID'] !== $userId)
+		{
+			return false;
+		}
+
+		$mailboxId = (int)$label['MAILBOX_ID'];
+
+		return $mailboxId === 0 || MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true);
 	}
 
 	/**
@@ -929,7 +1086,7 @@ class LabelRuleService
 	private function findLabelRow(int $labelId): ?array
 	{
 		return UserLabelTable::getRow([
-			'select' => ['ID', 'USER_ID'],
+			'select' => ['ID', 'USER_ID', 'MAILBOX_ID'],
 			'filter' => ['=ID' => $labelId],
 		]);
 	}

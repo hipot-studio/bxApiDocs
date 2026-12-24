@@ -5,7 +5,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPSetGlobalVariableActivity extends CBPActivity
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
+use Bitrix\Main\Localization\Loc;
+
+class CBPSetGlobalVariableActivity extends CBPActivity implements HistorySettingTitlesProvider
 {
 	private array $logMap = [];
 	private array $logValues = [];
@@ -18,6 +21,15 @@ class CBPSetGlobalVariableActivity extends CBPActivity
 		$this->arProperties = [
 			'Title' => '',
 			'GlobalVariableValue' => null,
+		];
+	}
+
+	public static function getHistorySettingTitles(): array
+	{
+		Loc::loadMessages(__DIR__ . '/.description.php');
+
+		return [
+			'GlobalVariableValue' => Loc::getMessage('BPSGVA_DESCR_OBJECT_GLOBAL_VARIABLE') ?? '',
 		];
 	}
 

@@ -43,6 +43,8 @@ final class AuditDetailsProjector
 		'newNegative' => ['boolean'],
 		'sourceGroupId' => ['integer'],
 		'targetGroupId' => ['integer'],
+		'sourceGroupName' => ['string'],
+		'targetGroupName' => ['string'],
 		'oldRights' => ['array'],
 		'newRights' => ['array'],
 		'oldMode' => ['string'],
@@ -67,6 +69,11 @@ final class AuditDetailsProjector
 		'newEnabled' => ['string'],
 		'oldRetentionPeriod' => ['string'],
 		'newRetentionPeriod' => ['string'],
+		'queueId' => ['string'],
+		'closeReason' => ['string'],
+		'committedFileCount' => ['integer'],
+		'totalSizeBytes' => ['integer'],
+		'sizeIncomplete' => ['boolean'],
 	];
 
 	private readonly LoggerInterface $logger;
@@ -84,14 +91,16 @@ final class AuditDetailsProjector
 	/**
 	 * @return array<string, mixed>
 	 */
-	public function project(int $eventId, string $eventCode, ?string $rawDetails): array
+	public function project(
+		int $eventId,
+		string $eventCode,
+		?string $rawDetails,
+		?string $subjectId = null,
+		string $targetType = '',
+		string $result = '',
+	): array
 	{
-		if ($rawDetails === null || $rawDetails === '')
-		{
-			return [];
-		}
-
-		if (strlen($rawDetails) > self::MAX_RAW_SIZE)
+		if ($rawDetails !== null && strlen($rawDetails) > self::MAX_RAW_SIZE)
 		{
 			$this->logCorruption($eventId, 'size_limit');
 
@@ -101,7 +110,10 @@ final class AuditDetailsProjector
 		try
 		{
 			$depth = AuditRightsDetails::isSubjectEvent($eventCode) ? self::MAX_RIGHTS_DEPTH : self::MAX_DEPTH;
-			$details = json_decode($rawDetails, true, $depth + 1, JSON_THROW_ON_ERROR);
+			$details = ($rawDetails === null || $rawDetails === '')
+				? []
+				: json_decode($rawDetails, true, $depth + 1, JSON_THROW_ON_ERROR)
+			;
 		}
 		catch (JsonException $exception)
 		{
@@ -118,6 +130,23 @@ final class AuditDetailsProjector
 			return [];
 		}
 
+		if (AuditBulkDetails::isBulkEvent($eventCode))
+		{
+			try
+			{
+				AuditBulkDetails::validate($details);
+
+				return $details;
+			}
+			catch (InvalidArgumentException)
+			{
+				$this->logCorruption($eventId, 'invalid_bulk_details');
+
+				return [];
+			}
+		}
+
+		$details = AuditStoredDetails::defaults($eventCode, $result, $targetType, $subjectId) + $details;
 		$scalarDetails = $details;
 		if (AuditRightsDetails::isSubjectEvent($eventCode))
 		{

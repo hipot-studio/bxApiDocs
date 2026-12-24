@@ -10,8 +10,10 @@ use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Web\Json;
 use Bitrix\Rest\AppTable;
+use Bitrix\Rest\Internal\Exception\Admission\RestAccessDenialExceptionInterface;
 use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanException;
 use Bitrix\Rest\Internal\Integration\Market\Subscription;
+use Bitrix\Rest\Internal\Service\Admission\AdmissionOutcomeDto;
 use Bitrix\Rest\Internal\Service\Admission\APAuthAdmissionGate;
 use Bitrix\Rest\Internal\Service\Admission\MarketApplicationLimitAccessService;
 use Bitrix\Rest\Internal\Service\Admission\OAuthAdmissionGate;
@@ -21,6 +23,8 @@ use Bitrix\Rest\Internal\Service\Admission\Strategy\OAuth\MarketSubscriptionStra
 use Bitrix\Rest\Internal\Service\Admission\Strategy\Portal\MarketSubscriptionStrategy as PortalMarketSubscriptionStrategy;
 use Bitrix\Rest\Marketplace\Client;
 use Bitrix\Rest\Marketplace\Immune;
+use Bitrix\Rest\Public\Dto\Auth\AdmissionDto;
+use Bitrix\Rest\Public\Dto\Auth\AdmissionLiftedDenialDto;
 use Bitrix\Rest\Service\ServiceContainer;
 use Throwable;
 
@@ -91,9 +95,22 @@ class Access
 
 	public static function ensureIsAvailable($app = ''): void
 	{
+		static::admit($app);
+	}
+
+	/**
+	 * Admits a REST request of the portal (empty application) or of the OAuth application.
+	 *
+	 * @param string $app
+	 *
+	 * @return AdmissionDto
+	 * @throws RestAccessDenialExceptionInterface
+	 */
+	public static function admit($app = ''): AdmissionDto
+	{
 		$app = (string)$app;
 		$gate = $app === '' ? new PortalAdmissionGate() : new OAuthAdmissionGate($app);
-		$gate->ensureAdmitted();
+		$outcome = $gate->ensureAdmitted();
 
 		if (
 			$app !== ''
@@ -103,6 +120,8 @@ class Access
 		{
 			throw new FeatureNotAvailableOnCurrentPlanException();
 		}
+
+		return self::toPublicAdmission($outcome);
 	}
 
 	public static function isMarketApplicationLimitDenied(string|int $application): bool
@@ -184,7 +203,35 @@ class Access
 
 	public static function ensureIsAvailableAPAuthByPasswordId(int $passwordId): void
 	{
-		(new APAuthAdmissionGate($passwordId))->ensureAdmitted();
+		static::admitAPAuthByPasswordId($passwordId);
+	}
+
+	/**
+	 * Admits a REST request of the incoming webhook.
+	 *
+	 * @param int $passwordId
+	 *
+	 * @return AdmissionDto
+	 * @throws RestAccessDenialExceptionInterface
+	 */
+	public static function admitAPAuthByPasswordId(int $passwordId): AdmissionDto
+	{
+		return self::toPublicAdmission((new APAuthAdmissionGate($passwordId))->ensureAdmitted());
+	}
+
+	private static function toPublicAdmission(AdmissionOutcomeDto $outcome): AdmissionDto
+	{
+		$liftedDenials = [];
+		foreach ($outcome->liftedDenials as $denial)
+		{
+			$liftedDenials[] = new AdmissionLiftedDenialDto(
+				$denial->deniedBy->value,
+				$denial->reason,
+				$denial->module,
+			);
+		}
+
+		return new AdmissionDto($outcome->verdict?->value, $liftedDenials);
 	}
 
 	/**

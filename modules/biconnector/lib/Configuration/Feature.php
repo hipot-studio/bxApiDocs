@@ -2,6 +2,8 @@
 namespace Bitrix\BIConnector\Configuration;
 
 use Bitrix\Bitrix24;
+use Bitrix\AiAssistant\Guard\BitrixGptAgreementGuard;
+use Bitrix\AiAssistant\Service\GuardService;
 use Bitrix\BIConnector\Configuration\Feature\ChartAnalysisFlag;
 use Bitrix\BIConnector\Configuration\Feature\DemoReportsFlag;
 use Bitrix\BIConnector\Configuration\Feature\TableLinksFlag;
@@ -192,9 +194,41 @@ final class Feature
 		return Main\Config\Feature::isEnabled(ChartAnalysisFlag::class);
 	}
 
+	public static function isAiAvailable(): bool
+	{
+		if (!Loader::includeModule('aiassistant'))
+		{
+			return true;
+		}
+
+		$locator = Main\DI\ServiceLocator::getInstance();
+		if (method_exists(GuardService::class, 'isAgreementAccepted'))
+		{
+			return $locator->get(GuardService::class)->isAgreementAccepted();
+		}
+
+		return !class_exists(BitrixGptAgreementGuard::class)
+			|| $locator->get(BitrixGptAgreementGuard::class)->hasAccess();
+	}
+
 	public static function isBitrixGptBiConstructorEnabled(): bool
 	{
-		return self::checkFeatureOption(self::BITRIXGPT_BI_CONSTRUCTOR);
+		return self::checkFeatureOption(self::BITRIXGPT_BI_CONSTRUCTOR) && self::isAiAvailable();
+	}
+
+	public static function isBiDashboardAgentEnabled(): bool
+	{
+		if (!self::isAiAvailable() || !Loader::includeModule('bizproc'))
+		{
+			return false;
+		}
+
+		if (class_exists(\Bitrix\Bizproc\Public\Feature\AiAgent\BiDashboardAgentFlag::class))
+		{
+			return \Bitrix\Bizproc\Public\Feature\AiAgent\BiDashboardAgentFlag::isEnabledForPortal();
+		}
+
+		return Option::get('bizproc', 'bitrix_ai_bi_dashboard_available', 'N') === 'Y';
 	}
 
 	public static function isAiAgentsSectionEnabled(): bool

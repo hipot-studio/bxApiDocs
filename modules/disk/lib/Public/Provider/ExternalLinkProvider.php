@@ -19,6 +19,11 @@ class ExternalLinkProvider
 	{
 	}
 
+	public function forgetUnifiedLinkAccessCheck(int $objectId): void
+	{
+		unset($this->cache['forUnifiedLinkAccessCheck'][$objectId]);
+	}
+
 	/**
 	 * @param mixed $objectId
 	 * @param bool $shouldCache

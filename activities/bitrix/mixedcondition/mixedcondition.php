@@ -9,6 +9,8 @@ use Bitrix\Bizproc;
 
 class CBPMixedCondition extends CBPActivityCondition
 {
+	private const MISSING_FIELD_PROPERTY = ['Type' => 'string', 'Multiple' => false];
+
 	public $condition = null;
 
 	public function __construct($condition)
@@ -139,6 +141,13 @@ class CBPMixedCondition extends CBPActivityCondition
 					$cond['__property__'] = $property;
 					$arCurrentValues['conditions'][] = $cond;
 				}
+				elseif (self::hasSource($cond))
+				{
+					// The source field is gone: show the condition marked instead of dropping it silently.
+					$cond['__property__'] = self::MISSING_FIELD_PROPERTY;
+					$cond['__missing__'] = true;
+					$arCurrentValues['conditions'][] = $cond;
+				}
 			}
 		}
 		if (!$arCurrentValues['conditions'])
@@ -198,6 +207,26 @@ class CBPMixedCondition extends CBPActivityCondition
 
 			if (!$property)
 			{
+				if (!self::hasSource($condition))
+				{
+					continue;
+				}
+
+				// The source field is gone: keep the condition as it was until another field is picked.
+				// Without the kept value the row came with its own input, so its raw value is taken as is.
+				$value =
+					array_key_exists('missing_value', $condition)
+						? self::getMissingFieldValue($condition)
+						: self::getScalarValue($arCurrentValues['mixed_condition_value_' . $index] ?? null)
+				;
+				$result[] = [
+					'object' => $condition['object'],
+					'field' => $condition['field'],
+					'operator' => (string)($condition['operator'] ?? ''),
+					'value' => $value,
+					'joiner' => (int)($condition['joiner'] ?? 0),
+				];
+
 				continue;
 			}
 
@@ -239,6 +268,178 @@ class CBPMixedCondition extends CBPActivityCondition
 		}
 
 		return $result;
+	}
+
+	private static function getMissingFieldValue(array $condition)
+	{
+		if (!isset($condition['missing_value']) || !is_string($condition['missing_value']))
+		{
+			return '';
+		}
+
+		try
+		{
+			$value = \Bitrix\Main\Web\Json::decode($condition['missing_value']);
+		}
+		catch (\Bitrix\Main\ArgumentException)
+		{
+			return '';
+		}
+
+		return self::getScalarValue($value);
+	}
+
+	private static function getScalarValue($value)
+	{
+		if (is_scalar($value))
+		{
+			return $value;
+		}
+
+		if (is_array($value) && array_filter($value, static fn($item) => !is_scalar($item)) === [])
+		{
+			return $value;
+		}
+
+		return '';
+	}
+
+	private static function hasSource($condition): bool
+	{
+		return
+			is_array($condition)
+			&& is_string($condition['object'] ?? null)
+			&& $condition['object'] !== ''
+			&& is_string($condition['field'] ?? null)
+			&& $condition['field'] !== ''
+		;
+	}
+
+	/**
+	 * The editor of the type on the form built by the properties map of the branch: the saved rows, each with
+	 * the property of its source and a caption; the sources are picked in the value selector of the designer.
+	 * A row whose source no longer resolves stays marked, with the string stub for its property and the source as
+	 * its caption, as the old dialog shows it, so the resave keeps it; a row without a source is dropped. A row of
+	 * a global the user may not read, or one not visible to the document type, stays with only the type of the
+	 * global.
+	 */
+	public static function getMapEditor(array $documentType, mixed $value, array $context): ?array
+	{
+		$template = is_array($context['Template'] ?? null) ? $context['Template'] : [];
+		$parameters = is_array($context['TemplateParameters'] ?? null) ? $context['TemplateParameters'] : [];
+		$variables = is_array($context['TemplateVariables'] ?? null) ? $context['TemplateVariables'] : [];
+		$constants = is_array($context['TemplateConstants'] ?? null) ? $context['TemplateConstants'] : [];
+
+		$data = [];
+		if (array_key_exists('Template', $context))
+		{
+			$data = [
+				'DocumentType' => $documentType,
+				'Messages' => \Bitrix\Main\Localization\Loc::loadLanguageFile(__DIR__ . '/properties_dialog.php'),
+			];
+		}
+
+		$editorValue = null;
+		if ($value !== null)
+		{
+			$userId = null;
+			$conditions = [];
+			foreach (is_array($value) ? $value : [] as $condition)
+			{
+				if (!is_array($condition))
+				{
+					continue;
+				}
+
+				$object = (string)($condition['object'] ?? '');
+				$field = (string)($condition['field'] ?? '');
+				unset($condition['__property__'], $condition['__missing__'], $condition['caption']);
+				if ($object === '' || $field === '')
+				{
+					continue;
+				}
+
+				$property = null;
+				$globals = self::getMapEditorGlobals($object);
+				if ($globals)
+				{
+					$global = $globals::getById($field);
+					if ($global)
+					{
+						$userId ??= (int)(new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->getId();
+						// The row stays for the resave to keep it; its property with the value only for a reader,
+						// the others get only the type, so the operator and the value of the row render as saved.
+						$property = $globals::getReadableById($field, $documentType, $userId)
+							?? self::getMapEditorGlobalType($global)
+						;
+					}
+				}
+				else
+				{
+					$property = static::getDialogProperty(
+						$object,
+						$field,
+						$documentType,
+						$template,
+						$parameters,
+						$variables,
+						$constants,
+					);
+				}
+
+				if ($property)
+				{
+					$condition['__property__'] = $property;
+				}
+				else
+				{
+					// The source is gone: the row stays marked, as the old dialog shows it, until another is picked.
+					$condition['__property__'] = self::MISSING_FIELD_PROPERTY;
+					$condition['__missing__'] = true;
+				}
+
+				$condition['caption'] = is_string($property['Name'] ?? null) && $property['Name'] !== ''
+					? $property['Name']
+					: $object . ':' . $field
+				;
+				$conditions[] = $condition;
+			}
+
+			$editorValue = ['conditions' => $conditions ?: [['operator' => '!empty']]];
+		}
+
+		return [
+			'Editor' => 'mixed',
+			'Data' => $data,
+			'Value' => $editorValue,
+			'Offered' => true,
+		];
+	}
+
+	/**
+	 * The manager of the globals a row of the editor takes its source from, null for any other source.
+	 *
+	 * @return class-string<Bizproc\Workflow\Type\GlobalsManager>|null
+	 */
+	private static function getMapEditorGlobals(string $object): ?string
+	{
+		return match ($object)
+		{
+			'GlobalVar' => Bizproc\Workflow\Type\GlobalVar::class,
+			'GlobalConst' => Bizproc\Workflow\Type\GlobalConst::class,
+			default => null,
+		};
+	}
+
+	/**
+	 * The type of a global the user may not read: no name, value, options or settings of the global.
+	 */
+	private static function getMapEditorGlobalType(array $global): array
+	{
+		return [
+			'Type' => is_string($global['Type'] ?? null) && $global['Type'] !== '' ? $global['Type'] : 'string',
+			'Multiple' => \CBPHelper::getBool($global['Multiple'] ?? false),
+		];
 	}
 
 	private static function getDialogProperty(

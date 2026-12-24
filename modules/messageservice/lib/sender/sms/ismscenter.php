@@ -15,12 +15,13 @@ use Bitrix\MessageService\Sender\Result\MessageStatus;
 use Bitrix\MessageService\Sender\Result\SendMessage;
 
 use Bitrix\MessageService;
+use Bitrix\MessageService\Providers;
 
 class ISmsCenter extends Sender\BaseConfigurable
 {
 	public const ID = 'ismscenter';
 
-	private const JSON_API_URL = 'http://isms.center/api/sms/';
+	private const JSON_API_URL = 'https://isms.center/api/sms/';
 
 	public static function isSupported()
 	{
@@ -71,6 +72,9 @@ class ISmsCenter extends Sender\BaseConfigurable
 
 		if ($login && $psw && $from)
 		{
+			$this->optionManager ??= new Providers\Base\Option($this->getType(), $this->getId());
+			(new Providers\CallbackAuth\TokenManager($this->getId(), $this->optionManager))->ensure();
+
 			$this->setOption('login', $login);
 			$this->setOption('psw', $psw);
 
@@ -126,8 +130,12 @@ class ISmsCenter extends Sender\BaseConfigurable
 			'from' => $messageFields['MESSAGE_FROM'],
 			'to' => str_replace('+', '', $messageFields['MESSAGE_TO']),
 			'text' => $this->prepareMessageBodyForSend($messageFields['MESSAGE_BODY']),
-			'notify_url' => $this->getCallbackUrl()
 		];
+		$callbackUrl = $this->findCallbackUrl();
+		if ($callbackUrl !== null)
+		{
+			$message['notify_url'] = $callbackUrl;
+		}
 
 		$result = new SendMessage();
 		$apiResult = $this->sendApiRequest('send', $message);
@@ -216,7 +224,7 @@ class ISmsCenter extends Sender\BaseConfigurable
 		return parent::resolveStatus($serviceStatus);
 	}
 
-	private function sendApiRequest($path, array $params)
+	protected function sendApiRequest($path, array $params)
 	{
 		$login = $this->getOption('login');
 		$psw = $this->getOption('psw');

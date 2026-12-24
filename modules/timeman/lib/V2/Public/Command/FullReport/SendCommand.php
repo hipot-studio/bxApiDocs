@@ -12,11 +12,15 @@ use Bitrix\Timeman\V2\Internal\DI\Container;
 
 class SendCommand extends AbstractCommand
 {
+	/** @param array{dateFrom: int, dateTo: int}|null $expectedPeriod */
 	public function __construct(
 		#[PositiveNumber]
 		public readonly int $reportId,
 		#[PositiveNumber]
 		public readonly int $senderId,
+		public readonly ?string $reportText = null,
+		public readonly ?string $baseReportText = null,
+		public readonly ?array $expectedPeriod = null,
 	)
 	{
 	}

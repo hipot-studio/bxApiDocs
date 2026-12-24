@@ -14,12 +14,16 @@ use Bitrix\Main\Loader;
  * notifications. A portal notification carries its sub tag as NOTIFY_TAG: the mobile bell resolves the tap
  * on the notification by that tag.
  */
-class OfficeNotificationGateway implements OfficeNotificationSender, PortalNotificationSender
+class OfficeNotificationGateway implements
+	OfficeNotificationSender,
+	PortalNotificationSender,
+	SelfAssignmentNotificationSender
 {
 	public const NOTIFY_EVENT = 'office';
 
 	private const MODULE_ID = 'stafftrack';
 	private const TAG_PREFIX = 'STAFFTRACK|OFFICE';
+	private const SELF_ASSIGNED_TAG_PREFIX = 'STAFFTRACK|OFFICE|SELF_ASSIGNED';
 
 	public function send(
 		int $recipientId,
@@ -81,6 +85,47 @@ class OfficeNotificationGateway implements OfficeNotificationSender, PortalNotif
 		}
 	}
 
+	public function sendSelfAssigned(
+		int $recipientId,
+		int $officeId,
+		int $employeeId,
+		\Closure $message,
+		\Closure $plainMessage,
+		?string $link,
+	): bool
+	{
+		if (!$this->isImAvailable())
+		{
+			return true;
+		}
+
+		$fields = $this->buildFields(
+			$recipientId,
+			implode('|', [self::TAG_PREFIX, $officeId, $recipientId]),
+			$message,
+			$plainMessage,
+			$link,
+			implode('|', [self::SELF_ASSIGNED_TAG_PREFIX, $officeId, $this->getPeriod()]),
+			$employeeId,
+		);
+
+		try
+		{
+			return $this->addNotify($fields);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logFailure($exception, $recipientId, $officeId);
+
+			return false;
+		}
+	}
+
+	protected function getPeriod(): string
+	{
+		return date('Y-m');
+	}
+
 	protected function isImAvailable(): bool
 	{
 		return Loader::includeModule('im');
@@ -116,12 +161,13 @@ class OfficeNotificationGateway implements OfficeNotificationSender, PortalNotif
 		\Closure $plainMessage,
 		?string $link,
 		?string $tag = null,
+		int $authorId = 0,
 	): array
 	{
 		$fields = [
 			'TO_USER_ID' => $recipientId,
-			'FROM_USER_ID' => 0,
-			'NOTIFY_TYPE' => IM_NOTIFY_SYSTEM,
+			'FROM_USER_ID' => $authorId,
+			'NOTIFY_TYPE' => $authorId > 0 ? IM_NOTIFY_FROM : IM_NOTIFY_SYSTEM,
 			'NOTIFY_MODULE' => self::MODULE_ID,
 			'NOTIFY_EVENT' => self::NOTIFY_EVENT,
 			'NOTIFY_SUB_TAG' => $subTag,

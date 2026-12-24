@@ -179,7 +179,7 @@ final class BodyColorRewriter
 	}
 
 	/**
-	 * Paints the theme surface and the theme text color onto the root of a body that declares no color at all.
+	 * Paints the theme pair onto an unstyled root when the letters around recolored content still need it.
 	 *
 	 * Plain text, a service notice, the signature of a CRM message: a body without a single color declaration is
 	 * not a body the dark theme has nothing to say about. Shown as it is, it renders in the light default colors
@@ -196,10 +196,11 @@ final class BodyColorRewriter
 	 * mapper does not read, which go on rendering as he wrote them for a light view.
 	 *
 	 * @param \DOMDocument $document Document to edit in place.
+	 * @param bool $requireUnpaintedText Only add a pair for exposed text when descendants were already recolored.
 	 * @return int Number of elements painted - the root and the links of the body - or 0 when the body keeps
 	 *             the author colors.
 	 */
-	public function themeRootSurface(\DOMDocument $document): int
+	public function themeRootSurface(\DOMDocument $document, bool $requireUnpaintedText = false): int
 	{
 		$root = $this->keptAuthorSurface ? null : $this->findRootElement($document);
 		if ($root === null)
@@ -209,6 +210,10 @@ final class BodyColorRewriter
 
 		$declarations = $this->inlineStyleRewriter->parseDeclarations($root->getAttribute(self::STYLE_ATTRIBUTE));
 		if ($this->declaresOwnColor($root, $declarations))
+		{
+			return 0;
+		}
+		if ($requireUnpaintedText && !$this->hasUnpaintedRootText($document, $root))
 		{
 			return 0;
 		}
@@ -230,6 +235,39 @@ final class BodyColorRewriter
 		$this->recoloredTextColor = true;
 
 		return 1 + $this->themeViewPaintedLetters($document, $root, $palette->getSurface());
+	}
+
+	private function hasUnpaintedRootText(\DOMDocument $document, \DOMElement $root): bool
+	{
+		// A style rule may paint these letters; selector matching is outside the recolor contract.
+		if ($document->getElementsByTagName('style')->length > 0)
+		{
+			return false;
+		}
+
+		$stack = [$root];
+		while ($stack !== [])
+		{
+			$node = array_pop($stack);
+			if ($node instanceof \DOMText && $this->isReadableText($node))
+			{
+				return true;
+			}
+			if ($node instanceof \DOMElement && $node !== $root)
+			{
+				$declarations = $this->inlineStyleRewriter->parseDeclarations($node->getAttribute(self::STYLE_ATTRIBUTE));
+				if ($this->declaresOwnColor($node, $declarations))
+				{
+					continue;
+				}
+			}
+			for ($child = $node->lastChild; $child !== null; $child = $child->previousSibling)
+			{
+				$stack[] = $child;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -1204,9 +1242,7 @@ final class BodyColorRewriter
 	/**
 	 * Tells whether the root carries a surface or a foreground of its own, by attribute or by inline style.
 	 *
-	 * The question is asked only of a body no color of which was recolored, so a color carrier found here is one
-	 * the pipeline left as it was written: a palette pair on top of it would either lose to an author value that
-	 * still wins or paint over a background nobody read.
+	 * A root color carrier stays in charge whether the walk recolored it or kept it.
 	 */
 	private function declaresOwnColor(\DOMElement $element, array $declarations): bool
 	{

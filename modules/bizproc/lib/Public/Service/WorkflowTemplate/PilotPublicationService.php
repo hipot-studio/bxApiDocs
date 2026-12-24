@@ -4,11 +4,19 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Service\WorkflowTemplate;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeEntry;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeElementType;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeEventType;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeKind;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeOperation;
+use Bitrix\Bizproc\Api\Enum\Template\TemplateChangeRequestSource;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordEventRequest;
 use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
+use Bitrix\Bizproc\Api\Service\WorkflowTemplateHistoryService;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
-use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\PilotVersion;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
@@ -21,7 +29,10 @@ use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings;
 use Bitrix\Bizproc\Internal\Service\Pilot\RestrictedTemplateArea;
 use Bitrix\Bizproc\Internal\Service\ProcessData\ProcessDataPublicationValidator;
+use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateInputRule;
 use Bitrix\Bizproc\Internal\Service\TemplateBlock\TemplateBlockErrorLocator;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\CanvasBaseStateProvider;
+use Bitrix\Bizproc\Internal\Service\TemplateChange\TemplateChangeDiffBuilder;
 use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
@@ -62,6 +73,10 @@ class PilotPublicationService
 {
 	public const ERROR_TEMPLATE_NOT_FOUND = 'PILOT_TEMPLATE_NOT_FOUND';
 	public const ERROR_ACCESS_DENIED = 'PILOT_ACCESS_DENIED';
+	/**
+	 * @deprecated The pilot publication is always available and no operation returns this code any more.
+	 * Kept for the editors that still map it.
+	 */
 	public const ERROR_FEATURE_DISABLED = 'PILOT_FEATURE_DISABLED';
 	public const ERROR_SYSTEM_TEMPLATE = 'PILOT_SYSTEM_TEMPLATE';
 	public const ERROR_AUDIENCE_EMPTY = 'PILOT_AUDIENCE_EMPTY';
@@ -78,6 +93,7 @@ class PilotPublicationService
 	public const ERROR_SETTINGS_FILL_AFTER_PUBLICATION = 'PILOT_SETTINGS_FILL_AFTER_PUBLICATION';
 
 	private const TEMPLATE_SELECT = ['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE', 'TYPE', 'SYSTEM_CODE'];
+	private const EXECUTABLE_FIELDS = ['TEMPLATE', 'PARAMETERS', 'VARIABLES', 'CONSTANTS'];
 	private const TEMPLATE_METADATA_SELECT = ['NAME', 'DESCRIPTION', 'TYPE', 'SORT', 'AUTO_EXECUTE', 'IS_SYSTEM'];
 	private const LOGGER_ID = 'bizproc.pilot';
 
@@ -113,6 +129,8 @@ class PilotPublicationService
 		private readonly CommonRevisionWriter $commonRevisionWriter = new CommonRevisionWriter(),
 		private readonly WorkflowTemplateService $workflowTemplateService = new WorkflowTemplateService(),
 		?StructureDirectory $structureDirectory = null,
+		private readonly WorkflowTemplateHistoryService $historyService = new WorkflowTemplateHistoryService(),
+		private readonly CanvasBaseStateProvider $canvasBaseState = new CanvasBaseStateProvider(),
 	)
 	{
 		$this->structureDirectory = $structureDirectory ?? ServiceLocator::getInstance()->get(StructureDirectory::class);
@@ -213,6 +231,9 @@ class PilotPublicationService
 				return $settingsRefusal;
 			}
 
+			$canvasBase = $this->canvasBaseState->get($request->templateId);
+			$hadDrafts = $this->hasDraft($request->templateId);
+
 			$this->pilotRepository->replace(new PilotVersion(
 				templateId: $request->templateId,
 				documentType: $this->documentTypeOf($template),
@@ -227,6 +248,19 @@ class PilotPublicationService
 			// a draft outliving the publication would cover the pilot version on the canvas, and the
 			// publisher would edit something other than what was published
 			WorkflowTemplateDraftTable::deleteByTemplateId((string)$request->templateId);
+
+			$this->recordPilotEvent($request->templateId, $request->publisherId, fn(): array => [
+				$this->pilotEntry(TemplateChangeOperation::AudienceSet, null, $this->audienceText($accessCodes)),
+				...$this->publishedLines($canvasBase, $request->executableFields, $template),
+			]);
+			if ($hadDrafts)
+			{
+				$this->recordPilotEvent(
+					$request->templateId,
+					$request->publisherId,
+					fn(): array => [$this->pilotEntry(TemplateChangeOperation::DraftsDeleted)],
+				);
+			}
 
 			// the repository stores the snapshot without reporting its id back
 			$pilotId = $this->pilotRepository->getByTemplateId($request->templateId)?->id ?? 0;
@@ -264,9 +298,6 @@ class PilotPublicationService
 	/**
 	 * The audience of the live pilot as the publisher has to see it: an element that has been deleted or
 	 * has become unavailable is marked, not dropped, so it can be recognized and replaced.
-	 *
-	 * Reading is not gated by the feature flag: the answer changes no data and reaches only someone who
-	 * may publish this template anyway.
 	 *
 	 * @return Result data: `items` - list of `accessCode`, `name`, `isAvailable`
 	 */
@@ -346,6 +377,13 @@ class PilotPublicationService
 
 				return $result->addError($this->pilotChangedError());
 			}
+			$this->recordPilotEvent($templateId, $actorId, fn(): array => [
+				$this->pilotEntry(
+					TemplateChangeOperation::AudienceChanged,
+					$this->audienceText($pilot->accessCodes),
+					$this->audienceText($storedCodes),
+				),
+			]);
 			$connection->commitTransaction();
 		}
 		catch (\Throwable $exception)
@@ -427,6 +465,11 @@ class PilotPublicationService
 			if ($isStoppedHere && !$hasDraft)
 			{
 				$this->keepSchemeAsDraft($pilot, $actorId);
+				$this->recordPilotEvent(
+					$templateId,
+					$actorId,
+					fn(): array => [$this->pilotEntry(TemplateChangeOperation::StoppedToDraft)],
+				);
 			}
 
 			$connection->commitTransaction();
@@ -717,6 +760,9 @@ class PilotPublicationService
 			);
 		}
 
+		// the rule of the publication for everyone that stands beside the tree, not inside it
+		array_push($errors, ...(new SetupTemplateInputRule())->collectTemplateErrors($scheme));
+
 		if ($errors === [])
 		{
 			return null;
@@ -951,10 +997,92 @@ class PilotPublicationService
 			return;
 		}
 
-		\CBPWorkflowTemplateLoader::update($request->templateId, [
-			'CONSTANTS' => $this->constantMergeService->merge($published, $stored)->target,
-			'MODIFIER_USER' => new \CBPWorkflowTemplateUser($request->publisherId),
-		], deferCacheInvalidation: true);
+		\CBPWorkflowTemplateLoader::update(
+			$request->templateId,
+			[
+				'CONSTANTS' => $this->constantMergeService->merge($published, $stored)->target,
+				'MODIFIER_USER' => new \CBPWorkflowTemplateUser($request->publisherId),
+			],
+			deferCacheInvalidation: true,
+			actorId: $request->publisherId,
+			changeAttribution: TemplateChangeAttribution::forUser(
+				$request->publisherId,
+				TemplateChangeRequestSource::Pilot,
+			),
+		);
+	}
+
+	/**
+	 * The lines are built inside the transaction of the operation, so a failure to build them leaves the event
+	 * without lines instead of cancelling the operation.
+	 *
+	 * @param callable(): TemplateChangeEntry[] $buildEntries
+	 */
+	private function recordPilotEvent(int $templateId, int $actorId, callable $buildEntries): void
+	{
+		try
+		{
+			$entries = $buildEntries();
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+			$entries = [];
+		}
+
+		$this->historyService->recordEvent(new RecordEventRequest(
+			$templateId,
+			TemplateChangeEventType::Pilot,
+			TemplateChangeAttribution::forUser($actorId, TemplateChangeRequestSource::Editor),
+			$entries,
+		));
+	}
+
+	private function pilotEntry(
+		TemplateChangeOperation $operation,
+		?string $oldValue = null,
+		?string $newValue = null,
+	): TemplateChangeEntry
+	{
+		return new TemplateChangeEntry(
+			TemplateChangeElementType::Pilot,
+			null,
+			null,
+			match ($operation)
+			{
+				TemplateChangeOperation::AudienceSet => TemplateChangeKind::Added,
+				TemplateChangeOperation::AudienceChanged => TemplateChangeKind::Updated,
+				default => TemplateChangeKind::Removed,
+			},
+			$oldValue,
+			$newValue,
+			operation: $operation,
+		);
+	}
+
+	/**
+	 * @param string[] $accessCodes
+	 */
+	private function audienceText(array $accessCodes): string
+	{
+		return implode(', ', array_map(
+			static fn(array $item): string => $item['name'] !== '' ? $item['name'] : $item['accessCode'],
+			$this->describeAudience($accessCodes),
+		));
+	}
+
+	/**
+	 * @return TemplateChangeEntry[]
+	 */
+	private function publishedLines(array $canvasBase, array $executableFields, array $template): array
+	{
+		$published = array_intersect_key($executableFields, array_flip(self::EXECUTABLE_FIELDS));
+		$documentType = array_intersect_key($template, array_flip(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE']));
+
+		return TemplateChangeDiffBuilder::buildDiff(
+			array_intersect_key($canvasBase, $published) + $documentType,
+			$published + $documentType,
+		);
 	}
 
 	/**
@@ -1136,9 +1264,7 @@ class PilotPublicationService
 	}
 
 	/**
-	 * The gate every write over a pilot passes: the template exists, the actor may publish it and the
-	 * feature is on. The refusal while the feature is off is what turns a confirmation from a tab opened
-	 * before the switch-off into a refusal instead of a publication for everyone.
+	 * The gate every write over a pilot passes: the template exists and the actor may publish it.
 	 *
 	 * @param string[] $accessCodes returned within the error so a repeat costs no refilling of the audience
 	 */
@@ -1152,11 +1278,6 @@ class PilotPublicationService
 		if (!$this->canPublish($template, $userId))
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED, 'BIZPROC_PILOT_ACCESS_DENIED_ERROR', $accessCodes);
-		}
-
-		if (!PilotPublicationFeature::isEnabled())
-		{
-			return $this->error(self::ERROR_FEATURE_DISABLED, 'BIZPROC_PILOT_FEATURE_DISABLED_ERROR', $accessCodes);
 		}
 
 		return null;

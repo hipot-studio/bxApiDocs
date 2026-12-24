@@ -78,6 +78,7 @@ final class Draft extends AbstractAgentRestController
 			source: RequestSource::Rest,
 			setupConstantDeclarations: $validateResult->setupConstantDeclarations,
 			templateMetadata: $validateResult->templateMetadata,
+			converted: $validateResult->convertedDraft,
 		);
 
 		$savedDraftId = $saveResult instanceof SaveTemplateDraftResponse ? $saveResult->getTemplateDraftId() : 0;

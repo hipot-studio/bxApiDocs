@@ -2,6 +2,7 @@
 
 namespace Bitrix\Mail;
 
+use Bitrix\Mail\Smtp\AuthOutcome;
 use Bitrix\Main;
 use Bitrix\Main\Text\Encoding;
 use Bitrix\Main\Localization\Loc;
@@ -26,6 +27,15 @@ class Smtp
 	protected $sessCapability;
 
 	protected $options = array();
+	private AuthOutcome $lastAuthOutcome = AuthOutcome::Unknown;
+	private ?float $diagnosticDeadline = null;
+	private ?float $connectDeadline = null;
+	private ?bool $publicEndpointAccepted = null;
+	private int $diagnosticBytes = 0;
+	private int $diagnosticLines = 0;
+	private const DIAGNOSTIC_MAX_BYTES = 65536;
+	private const DIAGNOSTIC_MAX_LINES = 100;
+	private const DIAGNOSTIC_MAX_LINE_BYTES = 4096;
 
 	/**
 	 * Is password value OAuth meta build
@@ -33,6 +43,8 @@ class Smtp
 	 * @var bool
 	 */
 	protected bool $isOauth = false;
+
+	protected ?string $oauthAccessToken = null;
 
 	/**
 	 * Smtp client constructor.
@@ -45,15 +57,44 @@ class Smtp
 	 * @param string $password Password.
 	 * @param string|null $encoding.  If null - current site encoding.
 	 */
-	public function __construct($host, $port, $tls, $strict, $login, $password, $encoding = null)
+	public function __construct(
+		$host,
+		$port,
+		$tls,
+		$strict,
+		$login,
+		$password,
+		$encoding = null,
+		?Main\Mail\Smtp\PublicEndpointResolver $endpointResolver = null,
+		bool $requirePublicEndpoint = false,
+	)
 	{
 		$this->reset();
+		$endpointData = null;
+		$resolver = $requirePublicEndpoint
+			? ($endpointResolver ?? Helper\SmtpEndpointCapability::createResolver())
+			: null
+		;
+		$socketHosts = [(string)$host];
+		if ($resolver !== null && $resolver->isEnforced())
+		{
+			$endpoint = $resolver->resolvePublicEndpoint((string)$host);
+			$endpointData = $endpoint->isSuccess() ? $endpoint->getData() : null;
+			$socketHosts = $endpointData['socketHosts'] ?? [];
+			$this->publicEndpointAccepted = $endpointData !== null;
+		}
+		$sockets = array_map(
+			static fn(string $socketHost): string => sprintf('%s://%s:%s', ($tls ? 'ssl' : 'tcp'), $socketHost, $port),
+			$socketHosts,
+		);
 
 		$this->options = array(
-			'host'    => $host,
+			'host'    => $endpointData['host'] ?? $host,
 			'port'    => $port,
 			'tls'     => $tls,
-			'socket'  => sprintf('%s://%s:%s', ($tls ? 'ssl' : 'tcp'), $host, $port),
+			'socket'  => $sockets[0] ?? null,
+			// every checked address, tried one by one when a connection is refused
+			'sockets' => $sockets,
 			'timeout' => \COption::getOptionInt('mail', 'connect_timeout', B_MAIL_TIMEOUT),
 			'context' => stream_context_create(array(
 				'ssl' => array(
@@ -65,6 +106,39 @@ class Smtp
 			'login'    => $login,
 			'password' => $password,
 			'encoding' => $encoding ?: LANG_CHARSET,
+		);
+		if ($endpointData !== null)
+		{
+			stream_context_set_option($this->options['context'], 'ssl', 'peer_name', $endpointData['host']);
+		}
+	}
+
+	/**
+	 * @internal
+	 * @return bool|null Null when the client was created without the public endpoint policy of the cloud,
+	 *                   otherwise whether every address of the server passed it
+	 */
+	public function isPublicEndpointAccepted(): ?bool
+	{
+		return $this->publicEndpointAccepted;
+	}
+
+	protected function openSocket(string $socket, ?int &$errno)
+	{
+		if ($this->diagnosticDeadline !== null)
+		{
+			$timeout = $this->remainingDiagnosticSeconds();
+		}
+		else
+		{
+			$timeout = $this->connectDeadline === null
+				? $this->options['timeout']
+				: $this->connectDeadline - hrtime(true) / 1e9;
+		}
+
+		return @stream_socket_client(
+			$socket, $errno, $errstr, $timeout,
+			STREAM_CLIENT_CONNECT, $this->options['context']
 		);
 	}
 
@@ -114,11 +188,36 @@ class Smtp
 		{
 			return true;
 		}
+		if ($this->options['socket'] === null)
+		{
+			$error = $this->errorMessage(Smtp::ERR_CONNECT);
 
-		$resource = @stream_socket_client(
-			$this->options['socket'], $errno, $errstr, $this->options['timeout'],
-			STREAM_CLIENT_CONNECT, $this->options['context']
-		);
+			return false;
+		}
+
+		/*
+		 * As PHP does when it connects by name: the next checked address is tried only when the previous one
+		 * could not be reached (a failed TLS handshake leaves no errno), within one connection timeout.
+		 */
+		$errno = null;
+		$resource = false;
+		$this->connectDeadline = $this->diagnosticDeadline
+			?? hrtime(true) / 1e9 + max(1, (int)$this->options['timeout']);
+		try
+		{
+			foreach ($this->options['sockets'] as $socket)
+			{
+				$resource = $this->openSocket($socket, $errno);
+				if ($resource !== false || !$errno || hrtime(true) / 1e9 >= $this->connectDeadline)
+				{
+					break;
+				}
+			}
+		}
+		finally
+		{
+			$this->connectDeadline = null;
+		}
 
 		if ($resource === false)
 		{
@@ -185,6 +284,7 @@ class Smtp
 			return false;
 		}
 
+		$this->limitDiagnosticIo();
 		if (stream_socket_enable_crypto($this->stream, true, STREAM_CRYPTO_METHOD_ANY_CLIENT))
 		{
 			if (!$this->capability($error))
@@ -249,6 +349,7 @@ class Smtp
 	public function authenticate(&$error)
 	{
 		$error = null;
+		$this->lastAuthOutcome = AuthOutcome::Unknown;
 
 		if (!$this->connect($error))
 		{
@@ -281,7 +382,7 @@ class Smtp
 
 		if ($mech === 'oauth')
 		{
-			$token = Helper\OAuth::getTokenByMeta($this->options['password']);
+			$token = $this->oauthAccessToken ?? Helper\OAuth::getTokenByMeta($this->options['password']);
 			if (empty($token))
 			{
 				// The server does offer XOAUTH2: the token is missing because the renewal
@@ -322,13 +423,98 @@ class Smtp
 
 		if ($error)
 		{
+			$isCredentialRejection = $error === Smtp::ERR_COMMAND_REJECTED
+				&& $this->hasFinalAuthCode($response, '535');
 			$error = $error == Smtp::ERR_COMMAND_REJECTED ? null : $error;
 			$error = $this->errorMessage(array(Smtp::ERR_AUTH, $error), $response ? trim(end($response)) : null);
+			if ($isCredentialRejection)
+			{
+				$this->lastAuthOutcome = AuthOutcome::Failure;
+			}
 
 			return false;
 		}
 
+		if ($this->hasFinalAuthCode($response, '235'))
+		{
+			$this->lastAuthOutcome = AuthOutcome::Success;
+		}
+
 		return true;
+	}
+
+	/**
+	 * Returns the proven outcome of one SMTP authentication attempt.
+	 *
+	 * @param int $timeoutSeconds Total network I/O budget in seconds; system DNS resolution may outlive it.
+	 * @return AuthOutcome
+	 */
+	public function authenticateOutcome(int $timeoutSeconds = 2): AuthOutcome
+	{
+		$previousTimeout = $this->options['timeout'];
+		$previousErrors = $this->errors;
+		$this->diagnosticDeadline = hrtime(true) / 1e9 + max(1, $timeoutSeconds);
+		$this->diagnosticBytes = 0;
+		$this->diagnosticLines = 0;
+		$this->options['timeout'] = max(1, $timeoutSeconds);
+		$this->errors = new Main\ErrorCollection();
+		$this->lastAuthOutcome = AuthOutcome::Unknown;
+
+		try
+		{
+			if (is_resource($this->stream))
+			{
+				stream_set_timeout($this->stream, $this->options['timeout']);
+			}
+
+			$error = null;
+			$this->authenticate($error);
+			$this->remainingDiagnosticSeconds();
+
+			return $this->lastAuthOutcome;
+		}
+		catch (\Throwable)
+		{
+			$this->lastAuthOutcome = AuthOutcome::Unknown;
+			$this->disconnect();
+
+			return $this->lastAuthOutcome;
+		}
+		finally
+		{
+			$this->diagnosticDeadline = null;
+			$this->options['timeout'] = $previousTimeout;
+			$this->errors = $previousErrors;
+			if (is_resource($this->stream))
+			{
+				$restoredTimeout = $previousTimeout > 0
+					? $previousTimeout
+					: max(0, (int)ini_get('default_socket_timeout'));
+				stream_set_timeout($this->stream, $restoredTimeout);
+			}
+		}
+	}
+
+	/**
+	 * Returns the outcome observed by the most recent legacy authentication call.
+	 *
+	 * @return AuthOutcome
+	 */
+	public function getLastAuthOutcome(): AuthOutcome
+	{
+		return $this->lastAuthOutcome;
+	}
+
+	private function hasFinalAuthCode(mixed $response, string $code): bool
+	{
+		if (!is_array($response) || $response === [])
+		{
+			return false;
+		}
+
+		$lastLine = end($response);
+		return is_string($lastLine)
+			&& preg_match('/^' . preg_quote($code, '/') . '(?: |$)/D', rtrim($lastLine, "\r\n")) === 1;
 	}
 
 	protected function executeCommand($command, &$error)
@@ -385,6 +571,7 @@ class Smtp
 		$fails = 0;
 		while (strlen($data) > 0 && !feof($this->stream))
 		{
+			$this->limitDiagnosticIo();
 			$bytes = @fputs($this->stream, $data);
 
 			if (false == $bytes)
@@ -417,6 +604,7 @@ class Smtp
 
 		while (!feof($this->stream))
 		{
+			$this->limitDiagnosticIo();
 			$buffer = @fgets($this->stream, 4096);
 			if ($buffer === false)
 			{
@@ -426,6 +614,17 @@ class Smtp
 			$meta = ($this->options['timeout'] > 0 ? stream_get_meta_data($this->stream) : array('timed_out' => false));
 
 			$line .= $buffer;
+			if ($this->diagnosticDeadline !== null)
+			{
+				$this->diagnosticBytes += strlen($buffer);
+				if (
+					strlen($line) > self::DIAGNOSTIC_MAX_LINE_BYTES
+					|| $this->diagnosticBytes > self::DIAGNOSTIC_MAX_BYTES
+				)
+				{
+					throw new \RuntimeException('SMTP diagnostic response limit exceeded.');
+				}
+			}
 
 			if (preg_match('/\r\n$/', $buffer, $matches) || $meta['timed_out'])
 			{
@@ -460,11 +659,37 @@ class Smtp
 				return false;
 			}
 
+			if ($this->diagnosticDeadline !== null && ++$this->diagnosticLines > self::DIAGNOSTIC_MAX_LINES)
+			{
+				throw new \RuntimeException('SMTP diagnostic response limit exceeded.');
+			}
 			$response[] = $line;
 		}
 		while (!preg_match('/^ \d{3} ( \r\n | \x20 ) /x', $line));
 
 		return $response;
+	}
+
+	private function remainingDiagnosticSeconds(): float
+	{
+		$remaining = ($this->diagnosticDeadline ?? 0) - hrtime(true) / 1e9;
+		if ($remaining <= 0)
+		{
+			throw new \RuntimeException('SMTP diagnostic deadline exceeded.');
+		}
+		return $remaining;
+	}
+
+	private function limitDiagnosticIo(): void
+	{
+		if ($this->diagnosticDeadline === null)
+		{
+			return;
+		}
+		$remaining = $this->remainingDiagnosticSeconds();
+		$seconds = (int)$remaining;
+		$microseconds = max(1, (int)(($remaining - $seconds) * 1e6));
+		stream_set_timeout($this->stream, $seconds, $microseconds);
 	}
 
 	protected function errorMessage($errors, $details = null)
@@ -538,6 +763,13 @@ class Smtp
 			default:
 				return Loc::getMessage('MAIL_SMTP_ERR_DEFAULT');
 		}
+	}
+
+	/** @internal */
+	public function setOAuthAccessToken(string $token): self
+	{
+		$this->oauthAccessToken = $token;
+		return $this;
 	}
 
 	/**

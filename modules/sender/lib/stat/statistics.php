@@ -15,6 +15,7 @@ use Bitrix\Main\Type\Date;
 use Bitrix\Main\UserTable;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Sender\Entity;
+use Bitrix\Sender\Internals\PrettyDate;
 use Bitrix\Sender\MailingChainTable;
 use Bitrix\Sender\MailingSubscriptionTable;
 use Bitrix\Sender\Message;
@@ -738,7 +739,7 @@ class Statistics
 			$dateSentFormatted = '';
 			if ($item['MAX_DATE_SENT'])
 			{
-				$dateSentFormatted = \FormatDate('x', $item['MAX_DATE_SENT']->getTimestamp());
+				$dateSentFormatted = PrettyDate::formatSentDateTime($item['MAX_DATE_SENT']);
 			}
 
 			$list[] = array(

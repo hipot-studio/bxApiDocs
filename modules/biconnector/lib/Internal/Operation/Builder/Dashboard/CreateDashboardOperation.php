@@ -14,6 +14,8 @@ use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\BIConnector\Superset\Logger\AiToolsLogger;
+use Bitrix\BIConnector\Superset\Scope\ScopeService;
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -51,9 +53,10 @@ final class CreateDashboardOperation
 		Actor $actor,
 		bool $resumeNotInstalled = false,
 		?string $description = null,
+		?array $groupIds = null,
 	): Result
 	{
-		$created = $this->create($title, $actor, $resumeNotInstalled);
+		$created = $this->create($title, $actor, $resumeNotInstalled, $groupIds);
 		$dashboardId = (int)($created->getData()['id'] ?? 0);
 		if (
 			$description === null || !$created->isSuccess() || $dashboardId <= 0
@@ -81,7 +84,7 @@ final class CreateDashboardOperation
 		return $created->setData($created->getData() + ['description' => trim($description)]);
 	}
 
-	private function create(string $title, Actor $actor, bool $resumeNotInstalled): Result
+	private function create(string $title, Actor $actor, bool $resumeNotInstalled, ?array $groupIds): Result
 	{
 		$result = new Result();
 		$userId = $actor->userId;
@@ -178,6 +181,15 @@ final class CreateDashboardOperation
 			]);
 		}
 
+		$groups = DashboardGroupService::getDashboardCreateGroupIds($groupIds, $allowedGroups);
+		if ($groups === [])
+		{
+			return Refusal::error(
+				FailureCode::AccessDenied,
+				'Access denied: none of the selected dashboard groups is editable.',
+			);
+		}
+
 		// The local row goes first, so a Superset failure never leaves an orphan dashboard there.
 		$dashboard = SupersetDashboardTable::createObject();
 		$dashboard
@@ -187,22 +199,55 @@ final class CreateDashboardOperation
 			->setCreatedById($userId)
 		;
 
-		$saveResult = $dashboard->save();
-		if (!$saveResult->isSuccess())
+		$db = Application::getConnection();
+		$db->startTransaction();
+		try
 		{
-			return Refusal::unavailableBi(
-				$saveResult->getErrors(),
-				[
-					'stage' => 'create_dashboard.local_save',
-					'user_id' => $userId,
-					'name' => $title,
-				],
+			$saveResult = $dashboard->save();
+			if (!$saveResult->isSuccess())
+			{
+				$db->rollbackTransaction();
+				return Refusal::unavailableBi(
+					$saveResult->getErrors(),
+					[
+						'stage' => 'create_dashboard.local_save',
+						'user_id' => $userId,
+						'name' => $title,
+					],
+				);
+			}
+
+			$dashboardId = (int)$dashboard->getId();
+
+			$bindings = DashboardGroupService::saveDashboardGroupBindings($dashboardId, $groups, useTransaction: false);
+			if (!$bindings->isSuccess())
+			{
+				$db->rollbackTransaction();
+
+				return Refusal::unavailableBi(
+					$bindings->getErrors(),
+					['stage' => 'create_dashboard.groups', 'user_id' => $userId, 'dashboard_id' => $dashboardId],
+				);
+			}
+			$scopes = ScopeService::getInstance()->saveDashboardScopesFromGroups(
+				$dashboardId, $groups, useTransaction: false,
 			);
+			if (!$scopes->isSuccess())
+			{
+				$db->rollbackTransaction();
+
+				return Refusal::unavailableBi(
+					$scopes->getErrors(),
+					['stage' => 'create_dashboard.scopes', 'user_id' => $userId, 'dashboard_id' => $dashboardId],
+				);
+			}
+			$db->commitTransaction();
 		}
-
-		$dashboardId = (int)$dashboard->getId();
-
-		DashboardGroupService::saveDashboardGroupBindings($dashboardId, $allowedGroups);
+		catch (\Throwable $exception)
+		{
+			$db->rollbackTransaction();
+			throw $exception;
+		}
 
 		return $this->createInSuperset($dashboard, $userId);
 	}

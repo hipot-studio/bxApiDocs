@@ -4,6 +4,8 @@ namespace Bitrix\AI\Services;
 
 use Bitrix\AI\Enum\VibePlusLimitState;
 use Bitrix\AI\Facade\Portal;
+use Bitrix\AI\Limiter\Enums\TypeLimit;
+use Bitrix\AI\Public\Features\WestAiTariffPolicy;
 use Bitrix\AI\Services\Dto\VibePlusLimitMessageDto;
 use Bitrix\Main\Localization\Loc;
 use Closure;
@@ -27,17 +29,22 @@ final class VibePlusUpsellService
 {
 	private const TECHNICAL_LIMIT_PROMOTER = 'limit_copilot';
 	private const VIBE_PLUS_TARIFF_PROMOTER = 'limit_why_pay_tariff_vibe';
+	private const VIBE_PLUS_UPGRADE_PROMOTER = 'limit_ai_vibe_upgrade';
 
 	private readonly Closure $vibePlusPolicyActiveProvider;
 	private readonly Closure $onVibePlusProvider;
 	private readonly Closure $currentEditionActiveProvider;
 	private readonly Closure $demoAvailableProvider;
+	private readonly Closure $westPolicyActiveProvider;
+	private readonly Closure $vibePlusTrialProvider;
 
 	public function __construct(
 		?Closure $vibePlusPolicyActiveProvider = null,
 		?Closure $onVibePlusProvider = null,
 		?Closure $currentEditionActiveProvider = null,
 		?Closure $demoAvailableProvider = null,
+		?Closure $westPolicyActiveProvider = null,
+		?Closure $vibePlusTrialProvider = null,
 	)
 	{
 		$this->vibePlusPolicyActiveProvider = $vibePlusPolicyActiveProvider
@@ -46,6 +53,9 @@ final class VibePlusUpsellService
 		$this->currentEditionActiveProvider = $currentEditionActiveProvider
 			?? static fn(): bool => Portal::isCurrentEditionActive();
 		$this->demoAvailableProvider = $demoAvailableProvider ?? static fn(): bool => Portal::isDemoAvailable();
+		$this->westPolicyActiveProvider = $westPolicyActiveProvider
+			?? static fn(): bool => WestAiTariffPolicy::isActive();
+		$this->vibePlusTrialProvider = $vibePlusTrialProvider ?? static fn(): bool => Portal::isVibePlusTrial();
 	}
 
 	/**
@@ -54,12 +64,29 @@ final class VibePlusUpsellService
 	 *
 	 * The west zone is NOT part of this gate: it is checked by the calling embedding points, and a
 	 * new one must do the same - see the class doc.
+	 *
+	 * $reason is the limit that refused the request. Under the West AI tariff policy the exhausted
+	 * shared monthly pool is the quota of the edition: a paid Vibe+ edition is offered the upgrade, and
+	 * a portal that only tries Vibe+ is offered to buy it. Any other refusal keeps the states below.
 	 */
-	public function resolveState(): VibePlusLimitState
+	public function resolveState(?TypeLimit $reason = null): VibePlusLimitState
 	{
 		if (!($this->vibePlusPolicyActiveProvider)())
 		{
 			return VibePlusLimitState::NotApplicable;
+		}
+
+		if ($reason === TypeLimit::SHARED_MONTHLY_POOL && ($this->westPolicyActiveProvider)())
+		{
+			if (($this->vibePlusTrialProvider)())
+			{
+				return VibePlusLimitState::BuyWithoutDemo;
+			}
+
+			if (($this->onVibePlusProvider)() && ($this->currentEditionActiveProvider)())
+			{
+				return VibePlusLimitState::UpgradeVibePlus;
+			}
 		}
 
 		if (($this->onVibePlusProvider)() && ($this->currentEditionActiveProvider)())
@@ -78,10 +105,12 @@ final class VibePlusUpsellService
 	 *
 	 * The phrases live in the lang files of both limit paths, so the key resolves through the
 	 * messages already loaded by the calling path.
+	 *
+	 * $reason is the limit that refused the request, see resolveState().
 	 */
-	public function resolveLimitMessage(): ?VibePlusLimitMessageDto
+	public function resolveLimitMessage(?TypeLimit $reason = null): ?VibePlusLimitMessageDto
 	{
-		$state = $this->resolveState();
+		$state = $this->resolveState($reason);
 
 		[$messageKey, $sliderCode] = match ($state)
 		{
@@ -97,6 +126,10 @@ final class VibePlusUpsellService
 			VibePlusLimitState::BuyWithoutDemo => [
 				'AI_ENGINE_ERROR_LIMIT_VIBE_BUY_WEST',
 				self::VIBE_PLUS_TARIFF_PROMOTER,
+			],
+			VibePlusLimitState::UpgradeVibePlus => [
+				'AI_ENGINE_ERROR_LIMIT_VIBE_UPGRADE_WEST',
+				self::VIBE_PLUS_UPGRADE_PROMOTER,
 			],
 		};
 

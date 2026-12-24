@@ -358,6 +358,7 @@ class CBPStartScriptActivity extends CBPActivity implements NodeFailureReporter,
 
 			return is_array($value) ? CBPHelper::usersArrayToString($value, null, $documentType) : $value;
 		};
+		$startBy['Setter'] = static fn($value): array => ['StartBy' => $value];
 
 		$savedTemplateId = $context['Properties']['TemplateId'] ?? null;
 		$savedParameters = $context['Properties']['TemplateParameters'] ?? [];

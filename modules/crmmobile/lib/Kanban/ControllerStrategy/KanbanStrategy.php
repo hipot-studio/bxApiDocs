@@ -5,6 +5,7 @@ namespace Bitrix\CrmMobile\Kanban\ControllerStrategy;
 use Bitrix\Crm\Integration\OpenLineManager;
 use Bitrix\Crm\Kanban\Entity;
 use Bitrix\Crm\Kanban\EntityBadge;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Display\Field;
 use Bitrix\CrmMobile\Public\Feature\UnifiedFiltersFlag;
 use Bitrix\CrmMobile\Kanban\Client;
@@ -75,8 +76,8 @@ final class KanbanStrategy extends Base
 		$contactDataProvider->addFieldsToSelect(self::CLIENT_FIELDS_TO_SELECT);
 		$companyDataProvider->addFieldsToSelect(self::CLIENT_FIELDS_TO_SELECT);
 
-		$kanban = $this
-			->getKanbanInstance()
+		$kanban = $this->getKanbanInstance();
+		$kanban
 			->setFieldsContext(Field::MOBILE_CONTEXT)
 			->setContactEntityDataProvider($contactDataProvider)
 			->setCompanyEntityDataProvider($companyDataProvider)
@@ -145,6 +146,13 @@ final class KanbanStrategy extends Base
 	protected function prepareItemsResult(array &$items, Kanban $kanban): void
 	{
 		$kanban->getEntity()->appendMultiFieldData($items, $kanban->getAllowedFmTypes());
+
+		if ($this->isMultifieldsCapable())
+		{
+			$this->prepareOwnerAwareCommunications($items, $kanban);
+
+			return;
+		}
 
 		foreach ($items as &$item)
 		{
@@ -229,6 +237,117 @@ final class KanbanStrategy extends Base
 		unset($item);
 	}
 
+	private function isMultifieldsCapable(): bool
+	{
+		return \CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& (Container::getInstance()->getFactory($this->entityTypeId)?->isMultiFieldsEnabled() ?? false);
+	}
+
+	// Values come grouped by holder - own, contact, company - each with its owner and escaped for HTML.
+	// A client the card does not select gets a block of its own, kept out of the client field.
+	private function prepareOwnerAwareCommunications(array &$items, Kanban $kanban): void
+	{
+		$ownType = mb_strtolower($kanban->getEntity()->getTypeName());
+
+		foreach ($items as &$item)
+		{
+			$ownBlock = [
+				'id' => $item['id'],
+				'title' => $item['name'],
+				'type' => $ownType,
+				'hidden' => false,
+			];
+			$hasOwnValues = false;
+			$client = $item['client'] ?? [];
+
+			foreach (['phone', 'email', 'im'] as $type)
+			{
+				$groups = $item[$type] ?? [];
+				if (!is_array($groups))
+				{
+					continue;
+				}
+
+				foreach ($groups['own'] ?? [] as $record)
+				{
+					$ownBlock[$type][] = $this->prepareOwnerAwareRecord($record);
+					$hasOwnValues = true;
+				}
+
+				foreach (['contact', 'company'] as $group)
+				{
+					foreach ($groups[$group] ?? [] as $record)
+					{
+						$this->addClientRecord($client, $group, $type, $this->prepareOwnerAwareRecord($record));
+					}
+				}
+			}
+
+			if ($hasOwnValues)
+			{
+				$client = [$ownType => [$ownBlock]] + $client;
+			}
+
+			if (!empty($client))
+			{
+				$item['client'] = $client;
+			}
+		}
+
+		unset($item);
+	}
+
+	private function prepareOwnerAwareRecord(array $record): array
+	{
+		$value = htmlspecialcharsback((string)$record['value']);
+
+		return [
+			'value' => $value,
+			'complexName' => $record['title'],
+			'title' => OpenLineManager::isImOpenLinesValue($value) ? OpenLineManager::getOpenLineTitle($value) : '',
+			'owner' => $record['owner'],
+		];
+	}
+
+	private function addClientRecord(array &$client, string $group, string $type, array $record): void
+	{
+		$clientId = (int)$record['owner']['id'];
+
+		$blockIndex = null;
+		foreach ($client[$group] ?? [] as $index => $block)
+		{
+			if ((int)($block['id'] ?? 0) === $clientId)
+			{
+				$blockIndex = $index;
+				break;
+			}
+		}
+
+		if ($blockIndex === null)
+		{
+			$client[$group][] = [
+				'id' => $clientId,
+				'type' => $group,
+				'title' => '',
+				'hidden' => false,
+				'hiddenInKanbanFields' => true,
+			];
+			$blockIndex = array_key_last($client[$group]);
+		}
+
+		foreach ($client[$group][$blockIndex][$type] ?? [] as $index => $existingRecord)
+		{
+			if (!isset($existingRecord['owner']) && ($existingRecord['value'] ?? null) === $record['value'])
+			{
+				$client[$group][$blockIndex][$type][$index]['owner'] = $record['owner'];
+
+				return;
+			}
+		}
+
+		$client[$group][$blockIndex][$type][] = $record;
+	}
+
 	protected function prepareItemsBadges(array &$items): void
 	{
 		if (empty($items))
@@ -265,7 +384,14 @@ final class KanbanStrategy extends Base
 		}
 
 		// The kanban select is built from the card settings of the current user and never holds the compact
-		// field set, so its values are loaded and formatted from scratch.
+		// field set, so its values are loaded and formatted from scratch - past the cut of the board, hence
+		// without the fields closed to the reader. An empty set has nothing to cut.
+		if ($compactFieldsNames !== [])
+		{
+			$compactFieldsNames = array_values(
+				array_diff($compactFieldsNames, $this->getUnavailableFieldFilter()->hiddenFieldNames())
+			);
+		}
 		$compactValues = new CompactDisplayValues($this->getFactory($this->getEntityTypeId()));
 
 		return array_merge($params, $compactValues->getItemParams(array_keys($items), $compactFieldsNames));

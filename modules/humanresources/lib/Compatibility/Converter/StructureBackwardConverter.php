@@ -10,10 +10,12 @@ use Bitrix\HumanResources\Compatibility\Adapter\StructureBackwardAdapter;
 use Bitrix\HumanResources\Compatibility\Utils\DepartmentBackwardAccessCode;
 use Bitrix\HumanResources\Enum\LoggerEntityType;
 use Bitrix\HumanResources\Enum\NodeActiveFilter;
+use Bitrix\HumanResources\Internals\Service\Container as InternalContainer;
 use Bitrix\HumanResources\Exception\CompanyStructureNotFoundException;
 use Bitrix\HumanResources\Exception\CreationFailedException;
 use Bitrix\HumanResources\Exception\ElementNotFoundException;
 use Bitrix\HumanResources\Item;
+use Bitrix\HumanResources\Item\Collection\NodeCollection;
 use Bitrix\HumanResources\Item\Node;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\HumanResources\Item\Structure;
@@ -54,6 +56,7 @@ class StructureBackwardConverter
 
 	private const MODULE_NAME = 'humanresources';
 	private const DEPUTY_HEAD_ROLE_NAME = 'DEPUTY_HEAD';
+	private const EMPLOYEE_BATCH = 500;
 
 	public function __construct(
 		?NodeService $nodeService = null,
@@ -474,10 +477,15 @@ class StructureBackwardConverter
 	}
 
 	/**
-	 * @param int $limit
-	 * @param int $offset
+	 * Transfers at most EMPLOYEE_BATCH employees per run, walking departments by a keyset over node ID
+	 * and their employees by a keyset over user ID. A run stops as soon as the employee budget is
+	 * spent, so a single huge department costs the same as a page of small ones.
 	 *
-	 * @return bool
+	 * @param int $limit departments read per run
+	 * @param int $fromNodeId keyset cursor: the department to resume in, or the first one after it
+	 * @param int $lastUserId keyset cursor over employee ID inside that very department
+	 *
+	 * @return array{fromNodeId: int, lastUserId: int}|null next run state, or null when the chain is complete
 	 * @throws \Bitrix\HumanResources\Exception\CompanyStructureNotFoundException
 	 * @throws \Bitrix\HumanResources\Exception\CreationFailedException
 	 * @throws \Bitrix\HumanResources\Exception\ElementNotFoundException
@@ -485,7 +493,7 @@ class StructureBackwardConverter
 	 * @throws \Bitrix\Main\ObjectPropertyException
 	 * @throws \Bitrix\Main\SystemException
 	 */
-	public function moveEmployeesToDepartments(int $limit = 20, int $offset = 0): bool
+	public function moveEmployeesToDepartments(int $limit = 20, int $fromNodeId = 0, int $lastUserId = 0): ?array
 	{
 		$this->disableEvents();
 
@@ -496,76 +504,162 @@ class StructureBackwardConverter
 			throw new CompanyStructureNotFoundException();
 		}
 
-		$nodes = Container::getNodeRepository()->getAllPagedByStructureId($structureId, $limit, $offset);
+		$nodes = $this->findDepartmentsFromId($structureId, $fromNodeId, $limit);
 
 		if ($nodes->empty())
 		{
-			Config\Storage::instance()->setEmployeeTransferred(true);
+			// a chain for departments of a repeated conversion may run beside this one: the transfer is
+			// over only when no other chain is queued, and Config\Storage marks it so if both end at once
+			if (!self::isTransferAgentQueued(except: self::makeMoveEmployeesAgentName($fromNodeId, $lastUserId)))
+			{
+				Config\Storage::instance()->setEmployeeTransferred(true);
+			}
 
-			return false;
+			return null;
 		}
+
+		$budget = self::EMPLOYEE_BATCH;
+		$nextFromNodeId = $fromNodeId;
 
 		foreach ($nodes as $node)
 		{
-			$oldDepartmentId = DepartmentBackwardAccessCode::extractIdFromCode($node->accessCode);
+			$nodeId = (int)$node->id;
 
-			if (!$oldDepartmentId)
+			// the employee cursor belongs to one department: if that one is gone from the structure,
+			// the department taking its place in the page starts from its very first employee
+			$nodeCursor = $nodeId === $fromNodeId ? $lastUserId : 0;
+
+			$page = $this->moveDepartmentEmployees($node, $nodeCursor, $budget);
+			$budget -= $page['fetched'];
+
+			if (!$page['completed'])
 			{
-				continue;
+				return ['fromNodeId' => $nodeId, 'lastUserId' => $page['lastUserId']];
 			}
 
-			$oldDepartment = $this->departmentGet($oldDepartmentId);
-
-			if (!$oldDepartment || !isset($oldDepartment['ID']))
-			{
-				continue;
-			}
-
-			$employees = \CIntranetUtils::getDepartmentEmployees(
-				arDepartments: $oldDepartment['ID'],
-				onlyActive: 'N',
-				arSelect: ['ID', 'ACTIVE'],
-			);
-
-			$ufHead = $oldDepartment['UF_HEAD'] ?? 0;
-
-			while ($employee = $employees->Fetch())
-			{
-				$employeeId = (int)($employee['ID'] ?? 0);
-				if (!$employeeId)
-				{
-					continue;
-				}
-
-				try
-				{
-					$nodeMember = new NodeMember(
-						entityType: MemberEntityType::USER,
-						entityId: $employeeId,
-						nodeId: $node->id,
-						active: $employee['ACTIVE'] === 'Y',
-						role: $this->detectRole((int)$ufHead, $employeeId),
-					);
-
-					$existed = $this->nodeMemberRepository->findByEntityTypeAndEntityIdAndNodeId(
-						$nodeMember->entityType,
-						$nodeMember->entityId,
-						$nodeMember->nodeId,
-					);
-
-					if ($existed)
-					{
-						continue;
-					}
-
- 					$this->nodeMemberRepository->create($nodeMember);
-				}
-				catch (DuplicateEntryException | SqlQueryException)
-				{}
-			}
+			$nextFromNodeId = $nodeId + 1;
 		}
 
-		return true;
+		return ['fromNodeId' => $nextFromNodeId, 'lastUserId' => 0];
+	}
+
+	/**
+	 * Transfers one keyset page of a single department, at most $budget employees of it.
+	 *
+	 * @return array{completed: bool, fetched: int, lastUserId: int} completed tells the department
+	 *         has no employees left after this page
+	 */
+	private function moveDepartmentEmployees(Node $node, int $lastUserId, int $budget): array
+	{
+		$oldDepartmentId = DepartmentBackwardAccessCode::extractIdFromCode($node->accessCode);
+		$oldDepartment = $oldDepartmentId ? $this->departmentGet($oldDepartmentId) : false;
+
+		if (!$oldDepartment || !isset($oldDepartment['ID']))
+		{
+			return ['completed' => true, 'fetched' => 0, 'lastUserId' => 0];
+		}
+
+		$ufHead = (int)($oldDepartment['UF_HEAD'] ?? 0);
+		$employees = $this->getDepartmentEmployeesPaged((int)$oldDepartment['ID'], $lastUserId, $budget);
+
+		$fetched = 0;
+		$maxId = $lastUserId;
+
+		while ($employee = $employees->Fetch())
+		{
+			$fetched++;
+
+			$employeeId = (int)($employee['ID'] ?? 0);
+			if (!$employeeId)
+			{
+				continue;
+			}
+
+			$maxId = max($maxId, $employeeId);
+			$this->moveEmployeeToNode($employeeId, $employee['ACTIVE'] === 'Y', $ufHead, (int)$node->id);
+		}
+
+		return [
+			'completed' => $fetched < $budget,
+			'fetched' => $fetched,
+			'lastUserId' => $maxId,
+		];
+	}
+
+	private function moveEmployeeToNode(int $employeeId, bool $active, int $ufHead, int $nodeId): void
+	{
+		try
+		{
+			$nodeMember = new NodeMember(
+				entityType: MemberEntityType::USER,
+				entityId: $employeeId,
+				nodeId: $nodeId,
+				active: $active,
+				role: $this->detectRole($ufHead, $employeeId),
+			);
+
+			$existed = $this->nodeMemberRepository->findByEntityTypeAndEntityIdAndNodeId(
+				$nodeMember->entityType,
+				$nodeMember->entityId,
+				$nodeMember->nodeId,
+			);
+
+			if ($existed)
+			{
+				return;
+			}
+
+			$this->nodeMemberRepository->create($nodeMember);
+		}
+		catch (DuplicateEntryException | SqlQueryException)
+		{}
+	}
+
+	/**
+	 * Seam over the node repository: the walk reads active departments by keyset, uncached.
+	 */
+	protected function findDepartmentsFromId(int $structureId, int $fromNodeId, int $limit): NodeCollection
+	{
+		return InternalContainer::getNodeRepository()
+			->findDepartmentsFromId($structureId, $fromNodeId, $limit)
+		;
+	}
+
+	/**
+	 * The highest department id of the company structure, 0 while the structure is not created yet.
+	 */
+	protected function findLastDepartmentId(): int
+	{
+		try
+		{
+			$structureId = $this->getCompanyStructureId();
+		}
+		catch (ElementNotFoundException)
+		{
+			return 0;
+		}
+
+		return InternalContainer::getNodeRepository()->findLastDepartmentId($structureId);
+	}
+
+	/**
+	 * Fetches a keyset page of department employees ordered by ID ASC, only ID greater than $lastUserId.
+	 * Inactive users are included (no ACTIVE filter), matching the former onlyActive='N' semantics.
+	 */
+	protected function getDepartmentEmployeesPaged(int $departmentId, int $lastUserId, int $batch): \CDBResult
+	{
+		return \CUser::GetList(
+			'ID',
+			'ASC',
+			[
+				'UF_DEPARTMENT' => $departmentId,
+				'>ID' => $lastUserId,
+			],
+			[
+				'NAV_PARAMS' => ['nTopCount' => $batch],
+				'FIELDS' => ['ID', 'ACTIVE'],
+			],
+		);
 	}
 
 	/**
@@ -639,7 +733,7 @@ class StructureBackwardConverter
 		return true;
 	}
 
-	private function departmentGet(int $departmentId): array | false
+	protected function departmentGet(int $departmentId): array | false
 	{
 		if (Loader::includeModule('iblock') && $departmentId > 0)
 		{
@@ -675,12 +769,24 @@ class StructureBackwardConverter
 			'Bitrix\HumanResources\Compatibility\Converter\StructureBackwardConverter::startDefaultConverting();';
 		try
 		{
-			if (
-				!Container::getStructureBackwardConverter()
-					->convert()
-			)
+			$converter = Container::getStructureBackwardConverter();
+			$lastDepartmentId = $converter->findLastDepartmentId();
+
+			if (!$converter->convert())
 			{
 				return $converterScript;
+			}
+
+			if (!self::isTransferAgentQueued())
+			{
+				return self::makeMoveEmployeesAgentName(0, 0);
+			}
+
+			// the queued chain may be in its last run already and never see the departments added
+			// by this conversion, so they get a transfer of their own
+			if ($converter->findLastDepartmentId() > $lastDepartmentId)
+			{
+				self::addMoveEmployeesAgent($lastDepartmentId + 1, 0);
 			}
 		}
 		catch (\Throwable $e)
@@ -690,31 +796,44 @@ class StructureBackwardConverter
 			return $converterScript;
 		}
 
-		return 'Bitrix\HumanResources\Compatibility\Converter\StructureBackwardConverter::moveEmployees();';
+		return '';
 	}
 
 	/**
-	 * @param int $limit
-	 * @param int $offset
+	 * Entry point of the chains queued before keyset pagination. Their offset counts pages of nodes
+	 * ordered by SORT, while nodes are now walked one by one ordered by ID, so such an offset cannot
+	 * be resumed: it would skip nodes for good. The transfer starts over under the new agent name,
+	 * unless one is already queued, and this chain stops - re-transferring is idempotent.
 	 *
-	 * @return string
+	 * @deprecated use moveEmployeesByKeyset()
+	 * @see moveEmployeesByKeyset()
 	 */
 	public static function moveEmployees(int $limit = 20, int $offset = 0): string
 	{
+		if (!self::isTransferAgentQueued())
+		{
+			self::addMoveEmployeesAgent(0, 0);
+		}
+
+		return '';
+	}
+
+	/**
+	 * @param int $fromNodeId keyset cursor over department ID: the department to resume the walk in
+	 * @param int $lastUserId keyset cursor over employee ID inside that very department
+	 *
+	 * @return string
+	 */
+	public static function moveEmployeesByKeyset(int $fromNodeId = 0, int $lastUserId = 0): string
+	{
 		try
 		{
-			if (
-				Container::getStructureBackwardConverter()
-					->moveEmployeesToDepartments($limit, $offset)
-			)
+			$nextState = Container::getStructureBackwardConverter()
+				->moveEmployeesToDepartments(fromNodeId: $fromNodeId, lastUserId: $lastUserId);
+
+			if ($nextState !== null)
 			{
-				$offset += $limit;
-				\CAgent::AddAgent(
-					name: "Bitrix\\HumanResources\\Compatibility\\Converter\\StructureBackwardConverter::moveEmployees($limit, $offset);",
-					module: self::MODULE_NAME,
-					interval: 60,
-					existError: false,
-				);
+				self::addMoveEmployeesAgent($nextState['fromNodeId'], $nextState['lastUserId']);
 
 				return '';
 			}
@@ -727,12 +846,55 @@ class StructureBackwardConverter
 				'message' => $e->getMessage(),
 			]);
 
-			return "Bitrix\\HumanResources\\Compatibility\\Converter\\StructureBackwardConverter::moveEmployees($limit, $offset);";
+			return self::makeMoveEmployeesAgentName($fromNodeId, $lastUserId);
 		}
 
 		Container::getCacheManager()->cleanDir('');
 
 		return '';
+	}
+
+	private static function addMoveEmployeesAgent(int $fromNodeId, int $lastUserId): void
+	{
+		\CAgent::AddAgent(
+			name: self::makeMoveEmployeesAgentName($fromNodeId, $lastUserId),
+			module: self::MODULE_NAME,
+			interval: 60,
+			existError: false,
+		);
+	}
+
+	/**
+	 * Tells whether a transfer chain is already queued. Its agent is renamed on every run, so two
+	 * chains would be two differently named records walking the structure in parallel: legacy entry
+	 * points check this before starting a chain of their own.
+	 *
+	 * @param string|null $except name of the agent to disregard: a running step is still queued itself
+	 */
+	private static function isTransferAgentQueued(?string $except = null): bool
+	{
+		$agents = \CAgent::GetList(arFilter: ['MODULE_ID' => self::MODULE_NAME]);
+
+		while ($agent = $agents->Fetch())
+		{
+			if (str_contains($agent['NAME'], 'moveEmployeesByKeyset') && $agent['NAME'] !== $except)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The name keeps the moveEmployees prefix on purpose: Config\Storage tells a running transfer
+	 * from a finished one by looking for that substring among the module agents.
+	 *
+	 * @see \Bitrix\HumanResources\Config\Storage::isCompanyStructureConverted()
+	 */
+	private static function makeMoveEmployeesAgentName(int $fromNodeId, int $lastUserId): string
+	{
+		return sprintf('%s::moveEmployeesByKeyset(%d, %d);', self::class, $fromNodeId, $lastUserId);
 	}
 
 	/**

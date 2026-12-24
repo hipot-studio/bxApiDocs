@@ -242,6 +242,7 @@ class Worktime extends Controller
 		$dates[$dateAfter->format('d.m.Y')] = $dateAfter;
 		global $APPLICATION;
 		$result['dayCellsHtml'] = [];
+		$isShiftPlan = $this->getRequest()->get('isShiftplan') === 'true';
 		foreach ($dates as $date)
 		{
 			ob_start();
@@ -252,7 +253,8 @@ class Worktime extends Controller
 					'PARTIAL_ITEM' => 'shiftCell',
 					'DRAWING_TIMESTAMP' => $date->getTimestamp(),
 					'INCLUDE_CSS' => false,
-					'IS_SHIFTPLAN' => $this->getRequest()->get('isShiftplan') === 'true',
+					'IS_SHIFTPLAN' => $isShiftPlan,
+					'SHOW_START_METADATA' => !$isShiftPlan,
 					'USER_ID' => $serviceResult->getWorktimeRecord()->getUserId(),
 				]
 			);

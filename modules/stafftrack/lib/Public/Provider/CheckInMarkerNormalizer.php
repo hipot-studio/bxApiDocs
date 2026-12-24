@@ -2,16 +2,17 @@
 
 namespace Bitrix\StaffTrack\Public\Provider;
 
+use Bitrix\StaffTrack\Internal\Entity\CheckInSource;
 use Bitrix\StaffTrack\Public\Services\CheckInMarkerAggregator;
 
 class CheckInMarkerNormalizer
 {
 	/**
-	 * @param array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int} $marker
+	 * @param array{kind: string, event: array, duration: ?int, observedDuration: ?int, auto: ?array, timestamp: int, sources?: list<int>, divergent?: bool} $marker
 	 * @param array<int, array> $rawRowsById
 	 * @param array $files
 	 * @param int $timezoneOffset
-	 * @return array{id: int, checkInId: int, kind: string, lat: ?float, lon: ?float, address: string, time: int, duration: ?int, observedDuration: ?int, description: string, files: array, auto: ?array, userId: int, entityType: int, dateCreate: string}
+	 * @return array{id: int, checkInId: int, kind: string, lat: ?float, lon: ?float, address: string, time: int, duration: ?int, observedDuration: ?int, description: string, files: array, auto: ?array, userId: int, entityType: int, dateCreate: string, sources: list<'mobile'|'web'>, divergent: bool}
 	 */
 	public static function normalize(array $marker, array $rawRowsById, array $files, int $timezoneOffset): array
 	{
@@ -30,8 +31,8 @@ class CheckInMarkerNormalizer
 			'id' => (int)($reference['id'] ?? 0),
 			'checkInId' => $leadingId,
 			'kind' => $marker['kind'],
-			'lat' => isset($reference['latitude']) && $reference['latitude'] !== null ? (float)$reference['latitude'] : null,
-			'lon' => isset($reference['longitude']) && $reference['longitude'] !== null ? (float)$reference['longitude'] : null,
+			'lat' => isset($reference['latitude']) ? (float)$reference['latitude'] : null,
+			'lon' => isset($reference['longitude']) ? (float)$reference['longitude'] : null,
 			'address' => self::resolveAddress($reference, $event),
 			'time' => $timestamp,
 			'duration' => $marker['duration'],
@@ -45,7 +46,25 @@ class CheckInMarkerNormalizer
 			'userId' => $base['userId'],
 			'entityType' => $base['entityType'],
 			'dateCreate' => CheckInNormalizer::formatDateCreate($timestamp, $referenceRow, $timezoneOffset),
+			'sources' => self::normalizeSources($marker),
+			'divergent' => (bool)($marker['divergent'] ?? false),
 		];
+	}
+
+	/**
+	 * @return list<'mobile'|'web'>
+	 */
+	private static function normalizeSources(array $marker): array
+	{
+		$sources = $marker['kind'] === CheckInMarkerAggregator::KIND_MANUAL
+			? [CheckInSource::MOBILE->value]
+			: $marker['sources'] ?? [(int)($marker['event']['source'] ?? CheckInSource::MOBILE->value)]
+		;
+
+		return array_values(array_map(
+			static fn (int $source): string => $source === CheckInSource::WEB->value ? 'web' : 'mobile',
+			$sources,
+		));
 	}
 
 	/**
@@ -71,7 +90,7 @@ class CheckInMarkerNormalizer
 	}
 
 	/**
-	 * @param ?array{id: int, timestamp: int, latitude: ?float, longitude: ?float, address: string} $auto
+	 * @param ?array $auto
 	 * @return ?array{id: int, time: int, lat: ?float, lon: ?float, address: string}
 	 */
 	private static function normalizeAuto(?array $auto): ?array
@@ -84,8 +103,8 @@ class CheckInMarkerNormalizer
 		return [
 			'id' => (int)($auto['id'] ?? 0),
 			'time' => (int)($auto['timestamp'] ?? 0),
-			'lat' => isset($auto['latitude']) && $auto['latitude'] !== null ? (float)$auto['latitude'] : null,
-			'lon' => isset($auto['longitude']) && $auto['longitude'] !== null ? (float)$auto['longitude'] : null,
+			'lat' => isset($auto['latitude']) ? (float)$auto['latitude'] : null,
+			'lon' => isset($auto['longitude']) ? (float)$auto['longitude'] : null,
 			'address' => (string)($auto['address'] ?? ''),
 		];
 	}

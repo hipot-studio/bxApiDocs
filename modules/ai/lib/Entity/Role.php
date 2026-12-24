@@ -7,6 +7,7 @@ namespace Bitrix\AI\Entity;
 use Bitrix\AI\Container;
 use Bitrix\AI\Enum\RoleAvatarSize;
 use Bitrix\AI\Facade\Bitrix24;
+use Bitrix\AI\Integration\Ui\CopilotWestRenaming;
 use Bitrix\AI\Model\EO_Role;
 use Bitrix\AI\ShareRole\Service\RoleService;
 use Bitrix\Main\Loader;
@@ -27,6 +28,15 @@ class Role extends EO_Role
 	 */
 	public function getName(): string
 	{
+		// the renamed West names the universal role by its brand, as the CIS does
+		if (
+			$this->getCode() === self::UNIVERSAL_ROLE_CODE
+			&& CopilotWestRenaming::getInstance()->isRenamed()
+		)
+		{
+			return CopilotWestRenaming::getInstance()->getNameReplace()['#COPILOT_NAME#'];
+		}
+
 		if (($this->getCode() === self::UNIVERSAL_ROLE_CODE) && Bitrix24::isCisZone())
 		{
 			return self::UNIVERSAL_ROLE_CIS_NAME;

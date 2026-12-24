@@ -8,6 +8,7 @@ use Bitrix\Main\LoaderException;
 use Bitrix\StaffTrack\Internals\Exception\IntranetUserException;
 use Bitrix\StaffTrack\Internals\Exception\UserNotFoundException;
 
+// @phpstan-ignore trait.unused (stafftrackmobile uses it: Controller\Shift)
 trait CurrentUserTrait
 {
 	/**

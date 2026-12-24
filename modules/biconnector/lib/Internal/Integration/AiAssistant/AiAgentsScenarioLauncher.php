@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant;
 
+use Bitrix\BIConnector\Superset\ActionFilter\BIConstructorAccess;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -20,6 +21,7 @@ final class AiAgentsScenarioLauncher
 	public const CHAT_ID_KEY = 'chatId';
 	public const REFUSAL_KEY = 'refusal';
 	public const CARD_ID_KEY = 'cardId';
+	public const RESTRICTION_CODE_KEY = 'restrictionCode';
 
 	/** Refusal codes drive client states; messages are technical diagnostics. */
 	private const REFUSALS = [
@@ -89,7 +91,7 @@ final class AiAgentsScenarioLauncher
 		$availability = AiAgentsScenarioAvailability::check();
 		if (!($availability['available'] ?? false))
 		{
-			return $this->refuse($this->resolveStateRefusal((string)($availability['state'] ?? '')), $card['id']);
+			return $this->refuseByAvailability($availability, $card['id']);
 		}
 
 		$chatResult = $this->chatGate->launch((int)CurrentUser::get()->getId(), $card);
@@ -120,6 +122,27 @@ final class AiAgentsScenarioLauncher
 		return null;
 	}
 
+	/**
+	 * A plan refusal keeps the restriction code of the predicate, so the page offers the plan that is missing.
+	 *
+	 * @param array{available: bool, state: string, restrictionCode?: string} $availability
+	 */
+	private function refuseByAvailability(array $availability, string $cardId): Result
+	{
+		$restrictionCode = (string)($availability['restrictionCode'] ?? '');
+		$message = $restrictionCode === AiAgentsScenarioAvailability::RESTRICTION_CODE_RIGHTS_TARIFF
+			? BIConstructorAccess::getRightsTariffMessage()
+			: null
+		;
+		$result = $this->refuse($this->resolveStateRefusal((string)($availability['state'] ?? '')), $cardId, $message);
+		if ($restrictionCode !== '')
+		{
+			$result->setData([...$result->getData(), self::RESTRICTION_CODE_KEY => $restrictionCode]);
+		}
+
+		return $result;
+	}
+
 	private function resolveStateRefusal(string $state): string
 	{
 		return match ($state)
@@ -143,13 +166,13 @@ final class AiAgentsScenarioLauncher
 		return in_array($refusal, $gateRefusals, true) ? $refusal : self::REFUSAL_CHAT_NOT_CREATED;
 	}
 
-	private function refuse(string $refusal, string $cardId = ''): Result
+	private function refuse(string $refusal, string $cardId = '', ?string $message = null): Result
 	{
 		$row = self::REFUSALS[$refusal];
 
 		return (new Result())
 			->setData([self::REFUSAL_KEY => $refusal, self::CARD_ID_KEY => $cardId])
-			->addError(new Error($row['message'], $row['code']))
+			->addError(new Error($message ?? $row['message'], $row['code']))
 		;
 	}
 }

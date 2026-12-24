@@ -11,7 +11,6 @@ use Bitrix\Bizproc\Api\Response\WorkflowTemplateService\SaveTemplateDraftRespons
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupConstantDeclaration;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnectionCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplateMetadata;
@@ -127,23 +126,21 @@ final class AgentDraftService
 		RequestSource $source,
 		array $setupConstantDeclarations = [],
 		AgentTemplateMetadata $templateMetadata = new AgentTemplateMetadata(),
+		?Draft $converted = null,
 	): Result
 	{
 		$identifier = $subject->toIdentifier();
 		$userId = $subject->userId;
 
-		$draft = $this->draftConverterService->covertFromAgentInput(
-			draftId: $identifier->draftId ?? 0,
-			templateId: $identifier->templateId ?? 0,
-			userId: $userId,
-			blocks: $blocks,
-			connections: $connections,
-			documentType: $identifier->documentDescription->toBizprocComplexType(),
-			source: $source,
-			boundBlocks: $this->resolverService->getBoundBlocks($identifier),
-			// Only the external agent can be handed a pool: the graph of Marta with a pool is refused before this.
-			boundPools: $source === RequestSource::Rest ? $this->resolverService->getBoundPools($identifier) : [],
-		);
+		$isConvertedDraftOfSubject = $converted !== null
+			&& $converted->templateId === (int)($identifier->templateId ?? 0)
+			&& $converted->draftId === (int)($identifier->draftId ?? 0)
+			&& $converted->userId === $userId
+		;
+		$draft = $isConvertedDraftOfSubject
+			? $converted
+			: $this->convert($identifier, $userId, $blocks, $connections, $source)
+		;
 
 		$persistResult = $this->persist(
 			$identifier,
@@ -177,6 +174,28 @@ final class AgentDraftService
 		$this->draftCreatorService->pushDraft($draft, $persistResult->getDraftRevision(), $templateMetadata);
 
 		return $persistResult;
+	}
+
+	public function convert(
+		WorkflowTemplateIdentifier $identifier,
+		int $userId,
+		AgentBlockCollection $blocks,
+		AgentConnectionCollection $connections,
+		RequestSource $source,
+	): Draft
+	{
+		return $this->draftConverterService->covertFromAgentInput(
+			draftId: $identifier->draftId ?? 0,
+			templateId: $identifier->templateId ?? 0,
+			userId: $userId,
+			blocks: $blocks,
+			connections: $connections,
+			documentType: $identifier->documentDescription->toBizprocComplexType(),
+			source: $source,
+			boundBlocks: $this->resolverService->getBoundBlocks($identifier),
+			// Only the external agent can be handed a pool: the graph of Marta with a pool is refused before this.
+			boundPools: $source === RequestSource::Rest ? $this->resolverService->getBoundPools($identifier) : [],
+		);
 	}
 
 	/**
@@ -220,7 +239,7 @@ final class AgentDraftService
 				$userId,
 				self::toChangeRequestSource($source),
 			),
-			useEditConflictGuard: Feature::instance()->isTemplateEditLockAvailable(),
+			useEditConflictGuard: true,
 			fieldsToClaim: $templateMetadata->claimedFields(),
 		);
 

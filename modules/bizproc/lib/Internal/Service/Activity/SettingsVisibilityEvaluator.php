@@ -4,148 +4,105 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\Activity;
 
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingCondition;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingConditionOperator;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingDepends;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingInput;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingInputKind;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingRequiredWhen;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingVisibility;
+use Bitrix\Bizproc\Internal\Entity\Activity\SettingVisibilityState;
+
 final class SettingsVisibilityEvaluator
 {
 	private const MAX_SAFE_ID = 9007199254740991;
 
-	public function evaluate(array $visibility, array $values): string
+	/**
+	 * The state is unknown while any input is held by an expression ({@see SettingInput::holdsExpression()}).
+	 *
+	 * @param array $values Values of the inputs, keyed by the keys of `Inputs`.
+	 */
+	public function evaluate(
+		SettingVisibility|SettingDepends|SettingRequiredWhen $declaration,
+		array $values,
+	): SettingVisibilityState
 	{
-		if (!$this->hasFields($visibility, ['Version', 'Inputs', 'When', 'History'], ['ValueKeys'])
-			|| $visibility['Version'] !== 1 || !is_bool($visibility['History'])
-			|| !is_array($visibility['Inputs']) || $visibility['Inputs'] === []
-			|| count($visibility['Inputs']) > 32)
-		{
-			return 'unknown';
-		}
-		if (array_key_exists('ValueKeys', $visibility))
-		{
-			$keys = $visibility['ValueKeys'];
-			if (!is_array($keys) || !array_is_list($keys) || $keys === [] || count($keys) > 32)
-			{
-				return 'unknown';
-			}
-			$seen = [];
-			foreach ($keys as $key)
-			{
-				if (!$this->isKey($key) || isset($seen[$key]))
-				{
-					return 'unknown';
-				}
-				$seen[$key] = true;
-			}
-		}
 		$normalized = [];
-		foreach ($visibility['Inputs'] as $key => $input)
+		foreach ($declaration->inputs as $key => $input)
 		{
-			if (!$this->isKey($key) || !is_array($input)
-				|| !$this->hasFields($input, ['Kind', 'FieldName'], ['Default', 'Allowed'])
-				|| !in_array($input['Kind'], ['enum', 'id', 'string'], true)
-				|| !is_string($input['FieldName']) || $input['FieldName'] === '')
+			$value = $values[$key] ?? $input->default;
+			if (SettingInput::holdsExpression($value))
 			{
-				return 'unknown';
+				return SettingVisibilityState::Unknown;
 			}
-			if ($input['Kind'] === 'enum')
+			if ($value === null && ($input->kind !== SettingInputKind::Id || !$input->hasDefault))
 			{
-				$allowed = $input['Allowed'] ?? null;
-				if (!is_array($allowed) || !array_is_list($allowed) || $allowed === [])
-				{
-					return 'unknown';
-				}
-				$seen = [];
-				foreach ($allowed as $value)
-				{
-					if (!is_string($value) || $this->isExpression($value) || in_array($value, $seen, true))
-					{
-						return 'unknown';
-					}
-					$seen[] = $value;
-				}
+				return SettingVisibilityState::Unknown;
 			}
-			elseif (array_key_exists('Allowed', $input))
-			{
-				return 'unknown';
-			}
-			if (array_key_exists('Default', $input) && $this->normalize($input['Default'], $input) === null)
-			{
-				return 'unknown';
-			}
-			$value = $values[$key] ?? ($input['Default'] ?? null);
-			if ($value === null && $input['Kind'] !== 'id')
-			{
-				return 'unknown';
-			}
-			if ($value === null && !array_key_exists('Default', $input))
-			{
-				return 'unknown';
-			}
-			$normalized[$key] = $this->normalize($value, $input);
+			$normalized[$key] = $this->normalizeInput($value, $input);
 			if ($normalized[$key] === null)
 			{
-				return 'unknown';
+				return SettingVisibilityState::Unknown;
 			}
 		}
-		$nodes = 0;
-		$result = $this->condition($visibility['When'], $visibility['Inputs'], $normalized, 1, $nodes);
 
-		return $result === null ? 'unknown' : ($result ? 'visible' : 'hidden');
+		return match ($this->condition($declaration->when, $declaration->inputs, $normalized))
+		{
+			null => SettingVisibilityState::Unknown,
+			true => SettingVisibilityState::Visible,
+			false => SettingVisibilityState::Hidden,
+		};
 	}
 
-	private function condition(mixed $when, array $inputs, array $values, int $depth, int &$nodes): ?bool
+	/**
+	 * @param array<string, SettingInput> $inputs
+	 * @param array<string, string|string[]> $values Normalized values of the inputs: a scalar or a list.
+	 */
+	private function condition(SettingCondition $when, array $inputs, array $values): ?bool
 	{
-		if (!is_array($when) || $depth > 8 || ++$nodes > 64)
+		if ($when->operator === SettingConditionOperator::All || $when->operator === SettingConditionOperator::Any)
 		{
-			return null;
-		}
-		foreach (['all', 'any'] as $group)
-		{
-			if (array_key_exists($group, $when))
+			$results = [];
+			foreach ($when->children as $child)
 			{
-				if (!$this->hasFields($when, [$group]) || !is_array($when[$group])
-					|| !array_is_list($when[$group]) || $when[$group] === [])
+				$result = $this->condition($child, $inputs, $values);
+				if ($result === null)
 				{
 					return null;
 				}
-				$results = [];
-				foreach ($when[$group] as $child)
-				{
-					$result = $this->condition($child, $inputs, $values, $depth + 1, $nodes);
-					if ($result === null)
-					{
-						return null;
-					}
-					$results[] = $result;
-				}
-
-				return $group === 'all' ? !in_array(false, $results, true) : in_array(true, $results, true);
+				$results[] = $result;
 			}
-		}
-		$property = $when['Property'] ?? null;
-		$op = $when['Op'] ?? null;
-		if (!$this->isKey($property) || !isset($inputs[$property]))
-		{
-			return null;
-		}
-		$input = $inputs[$property];
-		if ($op === 'selected')
-		{
-			return $this->hasFields($when, ['Property', 'Op']) && $input['Kind'] !== 'enum'
-				? $values[$property] !== '' : null;
-		}
-		if ($op === 'eq' && $this->hasFields($when, ['Property', 'Op', 'Value']))
-		{
-			$expected = $this->normalize($when['Value'], $input);
 
-			return $expected === null ? null : $values[$property] === $expected;
+			return $when->operator === SettingConditionOperator::All
+				? !in_array(false, $results, true)
+				: in_array(true, $results, true)
+			;
 		}
-		if ($op !== 'in' || !$this->hasFields($when, ['Property', 'Op', 'Values'])
-			|| !is_array($when['Values']) || !array_is_list($when['Values']) || $when['Values'] === [])
+
+		$actual = $values[$when->property];
+		if ($when->operator === SettingConditionOperator::Selected)
+		{
+			return $actual !== '' && $actual !== [];
+		}
+		if ($when->operator === SettingConditionOperator::Contains)
+		{
+			$expected = $this->normalize($when->values[0], $inputs[$when->property]);
+			if ($expected === null || $expected === '')
+			{
+				return null;
+			}
+
+			return in_array($expected, is_array($actual) ? $actual : [$actual], true);
+		}
+		if (is_array($actual))
 		{
 			return null;
 		}
+
 		$expectedValues = [];
-		foreach ($when['Values'] as $value)
+		foreach ($when->values as $value)
 		{
-			$expected = $this->normalize($value, $input);
+			$expected = $this->normalize($value, $inputs[$when->property]);
 			if ($expected === null)
 			{
 				return null;
@@ -153,20 +110,53 @@ final class SettingsVisibilityEvaluator
 			$expectedValues[] = $expected;
 		}
 
-		return in_array($values[$property], $expectedValues, true);
+		return in_array($actual, $expectedValues, true);
 	}
 
-	private function normalize(mixed $value, array $input): ?string
+	/**
+	 * Normalizes the value of an input: a scalar to a string, a list to a list of non-empty strings.
+	 *
+	 * @return string|string[]|null Null when the value or any of its items cannot be normalized.
+	 */
+	private function normalizeInput(mixed $value, SettingInput $input): string|array|null
 	{
-		if (is_string($value) && $this->isExpression($value))
+		if (!is_array($value))
+		{
+			return $this->normalize($value, $input);
+		}
+		if (!array_is_list($value))
 		{
 			return null;
 		}
-		if ($input['Kind'] === 'enum')
+
+		$items = [];
+		foreach ($value as $item)
 		{
-			return is_string($value) && in_array($value, $input['Allowed'], true) ? $value : null;
+			if ($item === null || $item === '')
+			{
+				continue;
+			}
+			$normalized = $this->normalize($item, $input);
+			if ($normalized === null)
+			{
+				return null;
+			}
+			if ($normalized !== '')
+			{
+				$items[] = $normalized;
+			}
 		}
-		if ($input['Kind'] === 'string')
+
+		return $items;
+	}
+
+	private function normalize(mixed $value, SettingInput $input): ?string
+	{
+		if ($input->kind === SettingInputKind::Enum)
+		{
+			return is_string($value) && in_array($value, $input->allowed, true) ? $value : null;
+		}
+		if ($input->kind === SettingInputKind::String)
 		{
 			return is_string($value) ? $value : null;
 		}
@@ -188,22 +178,5 @@ final class SettingsVisibilityEvaluator
 		}
 
 		return ltrim($value, '0');
-	}
-
-	private function isExpression(string $value): bool
-	{
-		return str_starts_with($value, '{=') || str_starts_with($value, '{{');
-	}
-
-	private function isKey(mixed $key): bool
-	{
-		return is_string($key) && $key !== '' && !str_contains($key, '.') && !str_contains($key, '/')
-			&& !in_array($key, ['__proto__', 'constructor', 'prototype'], true);
-	}
-
-	private function hasFields(array $value, array $required, array $optional = []): bool
-	{
-		return array_diff($required, array_keys($value)) === []
-			&& array_diff(array_keys($value), array_merge($required, $optional)) === [];
 	}
 }

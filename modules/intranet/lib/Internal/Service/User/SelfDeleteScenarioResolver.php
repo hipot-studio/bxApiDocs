@@ -6,7 +6,7 @@ namespace Bitrix\Intranet\Internal\Service\User;
 
 use Bitrix\Intranet\Contract\Repository\UserRepository as UserRepositoryContract;
 use Bitrix\Intranet\Entity\User;
-use Bitrix\Intranet\Internal\Integration\Bitrix24\License\LicenseService;
+use Bitrix\Intranet\Internal\Integration\Bitrix24\Portal\DeletionStateService;
 use Bitrix\Intranet\Public\Type\User\SelfDeleteScenario;
 use Bitrix\Intranet\Service\ServiceContainer;
 use Bitrix\Intranet\Service\UserService;
@@ -16,7 +16,7 @@ final readonly class SelfDeleteScenarioResolver implements SelfDeleteScenarioRes
 	public function __construct(
 		private ?UserRepositoryContract $userRepository = null,
 		private ?UserService $userService = null,
-		private ?LicenseService $licenseService = null,
+		private ?DeletionStateService $deletionStateService = null,
 		private ?SelfDeleteUserPolicy $userPolicy = null,
 	)
 	{
@@ -53,18 +53,12 @@ final readonly class SelfDeleteScenarioResolver implements SelfDeleteScenarioRes
 
 		if ($this->getActiveAdminCount() <= 1)
 		{
-			return $this->isFreeLicense()
+			return $this->getDeletionStateService()->isAllowedByLicense()
 				? SelfDeleteScenario::LastAdminFreeLicense
 				: SelfDeleteScenario::LastAdminPayedLicense;
 		}
 
 		return null;
-	}
-
-	private function isFreeLicense(): bool
-	{
-		return $this->getLicenseService()->isCloud()
-			&& $this->getLicenseService()->isFree();
 	}
 
 	private function getActiveAdminCount(): int
@@ -93,9 +87,9 @@ final readonly class SelfDeleteScenarioResolver implements SelfDeleteScenarioRes
 		return $this->userService ?? ServiceContainer::getInstance()->getUserService();
 	}
 
-	private function getLicenseService(): LicenseService
+	private function getDeletionStateService(): DeletionStateService
 	{
-		return $this->licenseService ?? new LicenseService();
+		return $this->deletionStateService ?? new DeletionStateService();
 	}
 
 	private function getUserPolicy(): SelfDeleteUserPolicy

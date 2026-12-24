@@ -109,7 +109,7 @@ class HandoffIntentService
 	 * The event comes for the codes of every scenario, and an intent bound to another code is none of
 	 * ours. The handler runs inside the sign-in, so its failures stay here as well.
 	 */
-	public static function onOneTimeHashRemoved($userId, $hash): void
+	public static function onOneTimeHashRemoved(mixed $userId, mixed $hash): void
 	{
 		$hashValue = (string)$hash;
 

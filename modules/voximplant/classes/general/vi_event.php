@@ -97,6 +97,18 @@ class CVoxImplantEvent
 				return !$error;
 			}
 
+			foreach (['WORK_PHONE', 'PERSONAL_PHONE', 'PERSONAL_MOBILE'] as $phoneField)
+			{
+				if (isset($arFields[$phoneField]) && is_array($arFields[$phoneField]) && count($arFields[$phoneField]) === 1)
+				{
+					$phoneValue = reset($arFields[$phoneField]);
+					if (is_string($phoneValue) && $phoneValue !== '')
+					{
+						$arFields[$phoneField] = $phoneValue;
+					}
+				}
+			}
+
 			$arPhones = Array();
 			$arCorrectPhones = Array();
 			$dbViPhone = VI\PhoneTable::getList(Array(
@@ -116,7 +128,9 @@ class CVoxImplantEvent
 			{
 				if ($arFields["WORK_PHONE"] <> '')
 				{
-					$arCorrectPhones["WORK_PHONE"] = CVoxImplantPhone::Normalize($arFields["WORK_PHONE"]);
+					$arCorrectPhones["WORK_PHONE"] = is_array($arFields["WORK_PHONE"])
+						? false
+						: CVoxImplantPhone::Normalize($arFields["WORK_PHONE"]);
 					if (!$arCorrectPhones["WORK_PHONE"])
 					{
 						$APPLICATION->throwException(Loc::getMessage('ERROR_WORK_PHONE').' '.Loc::getMessage('ERROR_NUMBER'));
@@ -132,7 +146,9 @@ class CVoxImplantEvent
 			{
 				if ($arFields["PERSONAL_PHONE"] <> '')
 				{
-					$arCorrectPhones["PERSONAL_PHONE"] = CVoxImplantPhone::Normalize($arFields["PERSONAL_PHONE"]);
+					$arCorrectPhones["PERSONAL_PHONE"] = is_array($arFields["PERSONAL_PHONE"])
+						? false
+						: CVoxImplantPhone::Normalize($arFields["PERSONAL_PHONE"]);
 					if (!$arCorrectPhones["PERSONAL_PHONE"])
 					{
 						$APPLICATION->throwException(Loc::getMessage('ERROR_PERSONAL_PHONE').' '.Loc::getMessage('ERROR_NUMBER'));
@@ -148,7 +164,9 @@ class CVoxImplantEvent
 			{
 				if ($arFields["PERSONAL_MOBILE"] <> '')
 				{
-					$arCorrectPhones["PERSONAL_MOBILE"] = CVoxImplantPhone::Normalize($arFields["PERSONAL_MOBILE"]);
+					$arCorrectPhones["PERSONAL_MOBILE"] = is_array($arFields["PERSONAL_MOBILE"])
+						? false
+						: CVoxImplantPhone::Normalize($arFields["PERSONAL_MOBILE"]);
 					if (!$arCorrectPhones["PERSONAL_MOBILE"])
 					{
 						$APPLICATION->throwException(Loc::getMessage('ERROR_PERSONAL_MOBILE').' '.Loc::getMessage('ERROR_NUMBER'));

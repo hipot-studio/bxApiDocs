@@ -16,13 +16,15 @@ final class PortalAdmissionGate extends BaseAdmissionGate
 {
 	protected function getDenialStrategies(): iterable
 	{
-		yield new InactiveRulesStrategy();
-		yield new AlwaysAvailableMethodStrategy(\CRestServer::instance()?->getMethod());
+		yield AdmissionCheck::InactiveRules => new InactiveRulesStrategy();
+		yield AdmissionCheck::AlwaysAvailableMethod => new AlwaysAvailableMethodStrategy(
+			\CRestServer::instance()?->getMethod(),
+		);
 
 		$tariffAccessService = ServiceContainer::getInstance()->getVibePlusTariffAccessService();
 
-		yield new TariffStrategy($tariffAccessService);
-		yield new MarketSubscriptionStrategy($tariffAccessService);
+		yield AdmissionCheck::Tariff => new TariffStrategy($tariffAccessService);
+		yield AdmissionCheck::MarketSubscription => new MarketSubscriptionStrategy($tariffAccessService);
 	}
 
 	protected function getGrantingStrategies(): iterable

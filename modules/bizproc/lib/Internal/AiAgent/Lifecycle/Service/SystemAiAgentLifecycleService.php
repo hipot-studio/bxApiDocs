@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service;
 
+use Bitrix\Bizproc\Api\Data\WorkflowTemplateHistoryService\TemplateChangeAttribution;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Infrastructure\Agent\ManagedSystemAiAgentCleanupAgent;
 use Bitrix\Bizproc\Integration\ImBot\BizprocBot;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Cleanup\ManagedResourceCleanupBudget;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Cleanup\ManagedResourceCleanupInterface;
@@ -1210,6 +1212,8 @@ final class SystemAiAgentLifecycleService
 			return $this->continueExisting($identity, $userId, $activation, $stored);
 		}
 
+		ManagedSystemAiAgentCleanupAgent::wakeUp();
+
 		try
 		{
 			$instance = $this->prepareCopy($identity, $instance, $source, $configuration);
@@ -1293,6 +1297,7 @@ final class SystemAiAgentLifecycleService
 				$templateId,
 				$configuration[SystemAiAgentConfigurationResolver::DATA_FIELDS],
 				systemImport: true,
+				changeAttribution: TemplateChangeAttribution::forSystem(),
 			);
 
 			$this->registerResource($templateId, ManagedAgentResourceType::StorageScope, (string)$templateId);
@@ -1593,6 +1598,8 @@ final class SystemAiAgentLifecycleService
 			);
 		}
 
+		ManagedSystemAiAgentCleanupAgent::wakeUp();
+
 		// The reread instance carries the deleting state the participants expect, and the closed barrier of the
 		// registry now refuses every direct creation of a resource of this instance.
 		$instance = $this->instanceRepository->getById($instanceId) ?? $instance;
@@ -1832,7 +1839,12 @@ final class SystemAiAgentLifecycleService
 
 			if (is_array($row) && $row['ACTIVE'] !== 'N')
 			{
-				\CBPWorkflowTemplateLoader::update($templateId, ['ACTIVE' => 'N'], systemImport: true);
+				\CBPWorkflowTemplateLoader::update(
+					$templateId,
+					['ACTIVE' => 'N'],
+					systemImport: true,
+					changeAttribution: TemplateChangeAttribution::forSystem(),
+				);
 			}
 		}
 		catch (\Throwable)
@@ -1990,6 +2002,8 @@ final class SystemAiAgentLifecycleService
 				$instanceId,
 			);
 		}
+
+		ManagedSystemAiAgentCleanupAgent::wakeUp();
 
 		return $this->terminal(
 			$operation,

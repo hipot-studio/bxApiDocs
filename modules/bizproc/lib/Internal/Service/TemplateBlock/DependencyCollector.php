@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\TemplateBlock;
 
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockOutputService;
 use Bitrix\Bizproc\Public\Service\Template\ExpressionReferenceScanner;
 use Bitrix\Bizproc\Public\Service\Template\TemplateBlockMetadataPolicy;
 use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
@@ -26,14 +27,25 @@ final class DependencyCollector
 					$references[] = array_replace($reference, ['fieldId' => $id]);
 				}
 			}
-			foreach ($definition['Contract']['Outputs'] ?? [] as $outputId => $descriptor)
+			$contract = $definition['Contract'] ?? [];
+			foreach ($contract['ControlOutputs'] ?? [] as $port)
 			{
-				foreach ($this->referencePaths($descriptor['Source'] ?? null, TemplateBlockDefinition::INPUT_OBJECT,
-					$id, 'Outputs.' . $outputId . '.Source') as $parameter)
+				$prefix = array_key_exists('Outputs', $port) ? 'ControlOutputs.' . $port['Id'] . '.' : '';
+				foreach (TemplateBlockOutputService::forPort($contract, $port['Id']) as $outputId => $descriptor)
 				{
-					$references[] = ['fieldId' => $id, 'parameter' => $parameter];
+					foreach ($this->referencePaths($descriptor['Source'] ?? null, TemplateBlockDefinition::INPUT_OBJECT,
+						$id, $prefix . 'Outputs.' . $outputId . '.Source') as $parameter)
+					{
+						$references[] = ['fieldId' => $id, 'parameter' => $parameter];
+					}
 				}
 			}
+			$unique = [];
+			foreach ($references as $reference)
+			{
+				$unique[serialize($reference)] = $reference;
+			}
+			$references = array_values($unique);
 			$dependencies = [];
 			foreach (ActivityUsageAnalyzer::collectTemplateActivities($template) as $usage)
 			{
@@ -97,7 +109,29 @@ final class DependencyCollector
 	/** @return list<array{activityName: string, fieldId: string, parameter: string}> */
 	public function collectInputReferences(array $activities): array
 	{
-		$references = [];
+		return $this->collectObjectReferences($activities, TemplateBlockDefinition::INPUT_OBJECT);
+	}
+
+	/** @return list<array{activityName: string, fieldId: string, parameter: string}> */
+	public function collectObjectReferences(array $activities, string $referenceObject): array
+	{
+		return $this->collectObjectsReferences($activities, [$referenceObject])[$referenceObject];
+	}
+
+	/**
+	 * Collects the references to several objects in one pass over the activities.
+	 *
+	 * @param list<string> $referenceObjects
+	 * @return array<string, list<array{activityName: string, fieldId: string, parameter: string}>>
+	 */
+	public function collectObjectsReferences(array $activities, array $referenceObjects): array
+	{
+		$requested = [];
+		foreach ($referenceObjects as $referenceObject)
+		{
+			$requested[strtolower($referenceObject)][] = $referenceObject;
+		}
+		$references = array_fill_keys($referenceObjects, []);
 		foreach (ActivityUsageAnalyzer::collectTemplateActivities($activities) as $activity)
 		{
 			foreach ($activity['Properties'] ?? [] as $property => $value)
@@ -106,7 +140,8 @@ final class DependencyCollector
 				[$fields, $index] = $this->propertyReferences($value, $path, (string)$property);
 				foreach ($fields as [$object, $field])
 				{
-					if (strcasecmp($object, TemplateBlockDefinition::INPUT_OBJECT) !== 0)
+					$owners = $requested[strtolower($object)] ?? [];
+					if ($owners === [])
 					{
 						continue;
 					}
@@ -115,13 +150,16 @@ final class DependencyCollector
 					{
 						$reference = ['activityName' => $activity['Name'] ?? '', 'fieldId' => $field,
 							'parameter' => $parameter];
-						$references[serialize($reference)] = $reference;
+						foreach ($owners as $owner)
+						{
+							$references[$owner][serialize($reference)] = $reference;
+						}
 					}
 				}
 			}
 		}
 
-		return array_values($references);
+		return array_map('array_values', $references);
 	}
 
 	private function referencePaths(mixed $value, string $object, string $field, string $path): array

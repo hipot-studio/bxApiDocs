@@ -479,7 +479,7 @@ HTML;
 
 	public static function validateValueSingle($value, FieldType $fieldType)
 	{
-		$value = static::toSingleValue($fieldType, $value);
+		$value = static::toSingleValue($fieldType, static::expandUserIterators($value));
 
 		$value = trim($value);
 
@@ -512,10 +512,44 @@ HTML;
 
 	public static function validateValueMultiple($value, FieldType $fieldType): array
 	{
-		$value = parent::validateValueMultiple($value, $fieldType);
+		$value = parent::validateValueMultiple(static::expandUserIterators($value), $fieldType);
 		$value = array_filter($value, static fn($v) => ($v !== null));
 
 		return array_values(array_unique($value));
+	}
+
+	/**
+	 * Unfolds a chain of employees into the employees of all its steps, read without issuing any step.
+	 */
+	private static function expandUserIterators(mixed $value): mixed
+	{
+		if ($value instanceof Value\UserIterator)
+		{
+			return array_map(static fn(int $userId): string => 'user_' . $userId, $value->allUserIds());
+		}
+
+		$hasIterator = is_array($value)
+			&& array_filter($value, static fn($item) => $item instanceof Value\UserIterator)
+		;
+		if (!$hasIterator)
+		{
+			return $value;
+		}
+
+		$result = [];
+		foreach ($value as $item)
+		{
+			if ($item instanceof Value\UserIterator)
+			{
+				array_push($result, ...static::expandUserIterators($item));
+			}
+			else
+			{
+				$result[] = $item;
+			}
+		}
+
+		return $result;
 	}
 
 	public static function convertPropertyToView(FieldType $fieldType, int $viewMode, array $property): array

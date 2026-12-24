@@ -3,6 +3,7 @@
 namespace Bitrix\Mobile\Internal\Onboarding\Region\Regions;
 
 use Bitrix\Mobile\Internal\Onboarding\PushType;
+use Bitrix\Mobile\Internal\Onboarding\Region\AgentName;
 use Bitrix\Mobile\Internal\Onboarding\Region\DayConfig;
 use Bitrix\Mobile\Internal\Onboarding\Region\RegionConfig;
 
@@ -36,7 +37,7 @@ class ByRegion
 
 		$cfg->onDay(9, function (DayConfig $day): void {
 			$day->setType(PushType::COPILOT)
-				->setTitle('CoPilot печатает...')
+				->setTitle(strtr('#AGENT_NAME# печатает...', ['#AGENT_NAME#' => AgentName::get()]))
 				->setText('Используйте персонального AI-помощника в Битрикс24 →')
 			;
 		});

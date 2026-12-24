@@ -1,9 +1,9 @@
 <?php
 
-use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Bitrix\Main\Web\HttpClient;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -101,12 +101,6 @@ class CSocServTwitter extends CSocServAuth
 				$arFields["PERSONAL_WWW"] = "https://twitter.com/".$arResult["screen_name"];
 				if(SITE_ID <> '')
 					$arFields["SITE_ID"] = SITE_ID;
-				if(COption::GetOptionString('socialservices','last_twit_id','1') == 1)
-				{
-					if(isset($twUser["status"]["id_str"]))
-						COption::SetOptionString('socialservices', 'last_twit_id', $twUser["status"]["id_str"]);
-				}
-
 				$authError = $this->AuthorizeUser($arFields);
 				$bSuccess = $authError === true;
 			}
@@ -142,31 +136,6 @@ class CSocServTwitter extends CSocServAuth
 
 		}
 	}
-
-	public function GetUserMessage($socServUserArray, $sinceId = '1')
-	{
-		$result = array();
-		$token = false;
-		$secret = false;
-		if(!empty($socServUserArray))
-		{
-			$hash = COption::GetOptionString("socialservices", "twitter_search_hash", "#b24");
-			$appID = trim(self::GetOption("twitter_key"));
-			$appSecret = trim(self::GetOption("twitter_secret"));
-			if(is_array($socServUserArray[1]) && $arToken = $socServUserArray[1])
-			{
-				$key = array_rand($arToken, 1);
-				$token = $arToken[$key];
-				if(is_array($socServUserArray[2]))
-					$secret = $socServUserArray[2][$key];
-			}
-
-			$tw = new CTwitterInterface($appID, $appSecret, $token, false, $secret);
-			$result = $tw->SearchByHash($hash, $socServUserArray, $sinceId);
-		}
-		return $result;
-	}
-
 
 	public function setUser($userId)
 	{
@@ -262,7 +231,6 @@ class CTwitterInterface
 	const TOKEN_URL = "https://api.twitter.com/oauth/access_token";
 	const API_URL = "https://api.twitter.com/1.1/users/show.json";
 	const POST_URL = "https://api.twitter.com/1.1/statuses/update.json";
-	const SEARCH_URL = "https://api.twitter.com/1.1/search/tweets.json";
 	const FRIENDS_URL = "https://api.twitter.com/1.1/friends/list.json";
 	const MESSAGE_URL = "https://api.twitter.com/1.1/direct_messages/new.json";
 
@@ -325,14 +293,20 @@ class CTwitterInterface
 
 	public function GetRequestToken($callback)
 	{
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
 		$arParams = array_merge($this->GetDefParams(), array(
 			"oauth_callback" => $callback,
 		));
 
 		$arParams["oauth_signature"] = $this->BuildSignature($this->GetSignatureString($arParams, self::REQUEST_URL));
 
-		$result = CHTTP::sPostHeader(self::REQUEST_URL, $arParams, array(), $this->httpTimeout);
+		$result = $http->post(self::REQUEST_URL, $arParams);
+
 		parse_str($result, $arResult);
+
 		if(isset($arResult["oauth_token"]) && $arResult["oauth_token"] <> '')
 		{
 			$this->token = $arResult["oauth_token"];
@@ -362,14 +336,21 @@ class CTwitterInterface
 			return false;
 		}
 
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+		;
+
 		$arParams = array_merge($this->GetDefParams(), array(
 			"oauth_token" => $this->token,
 			"oauth_verifier" => $this->tokenVerifier,
 		));
 
 		$arParams["oauth_signature"] = $this->BuildSignature($this->GetSignatureString($arParams, self::TOKEN_URL));
-		$result = CHTTP::sPostHeader(self::TOKEN_URL, $arParams, array(), $this->httpTimeout);
+
+		$result = $http->post(self::TOKEN_URL, $arParams);
+
 		parse_str($result, $arResult);
+
 		if(isset($arResult["oauth_token"]) && $arResult["oauth_token"] <> '')
 		{
 			$this->token = $arResult["oauth_token"];
@@ -398,7 +379,12 @@ class CTwitterInterface
 			"Content-type" => "application/x-www-form-urlencoded",
 		);
 
-		$result = CHTTP::sGetHeader(self::API_URL.'?user_id='.$user_id, $arHeaders, $this->httpTimeout);
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+			->setHeaders($arHeaders)
+		;
+
+		$result = $http->get(self::API_URL.'?user_id='.$user_id);
 
 		$parsed = CUtil::JsObjectToPhp($result);
 		if (!is_array($parsed) || isset($parsed['errors']))
@@ -446,7 +432,13 @@ class CTwitterInterface
 			"Authorization" => 'OAuth oauth_consumer_key="'.$arParams["oauth_consumer_key"].'", oauth_nonce="'.$arParams["oauth_nonce"].'", oauth_signature="'.$arParams["oauth_signature"].'", oauth_signature_method="HMAC-SHA1", oauth_timestamp="'.$arParams["oauth_timestamp"].'", oauth_token="'.$this->token.'", oauth_version="1.0"',
 			"Content-type" => "application/x-www-form-urlencoded",
 		);
-		$result = CHTTP::sGetHeader($url, $arHeaders, $this->httpTimeout);
+
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+			->setHeaders($arHeaders)
+		;
+
+		$result = $http->get($url);
 
 		$res = CUtil::JsObjectToPhp($result);
 
@@ -483,7 +475,7 @@ class CTwitterInterface
 			"text" => $message,
 		);
 
-		$ob = new \Bitrix\Main\Web\HttpClient();
+		$ob = new HttpClient();
 		foreach($arHeaders as $header => $value)
 		{
 			$ob->setHeader($header, $value);
@@ -506,79 +498,6 @@ class CTwitterInterface
 		if(!$this->token || !$this->tokenSecret)
 			return false;
 		return true;
-	}
-
-	public function SearchByHash($hash, $socServUserArray, $sinceId)
-	{
-		$arParams = array_merge(array("count" => 100, "include_entities" => "false"), $this->GetDefParams());
-		$arParams = array_merge($arParams, array(
-			"oauth_token" => $this->token,
-			"q" => $hash,
-			"since_id" => $sinceId,
-		));
-		$arParams["oauth_signature"] = urlencode($this->BuildSignature($this->GetSignatureString($arParams, self::SEARCH_URL)));
-		$arHeaders = array(
-			"Authorization" => 'OAuth oauth_consumer_key="'.$arParams["oauth_consumer_key"].'", oauth_nonce="'.$arParams["oauth_nonce"].'", oauth_signature="'.$arParams["oauth_signature"].'", oauth_signature_method="HMAC-SHA1", oauth_timestamp="'.$arParams["oauth_timestamp"].'", oauth_token="'.$this->token.'", oauth_version="1.0"',
-			"Content-type" => "application/x-www-form-urlencoded",
-		);
-		$result = @CHTTP::sGetHeader(self::SEARCH_URL."?count=100&include_entities=false&q=".urlencode($hash)."&since_id=".$sinceId, $arHeaders, $this->httpTimeout);
-		if($result)
-		{
-			$arResult = Json::decode($result);
-			if (empty($arResult) || !is_array($arResult))
-			{
-				return false;
-			}
-
-			if(is_array($arResult["statuses"]))
-				foreach($arResult["statuses"] as $key => $value)
-				{
-					if(!$find = array_search($value["user"]["id_str"], $socServUserArray[0]))
-						unset($arResult["statuses"][$key]);
-					else
-					{
-						$arResult["statuses"][$key]["kp_user_id"] = $find;
-						$arResult["statuses"][$key]["user_perms"] = self::GetUserPerms($value["user"]["id_str"]);
-					}
-				}
-			return $arResult;
-		}
-		return false;
-	}
-
-	private function GetAllPages($arResult)
-	{
-		static $arTwits = array();
-		if(!isset($arResult["search_metadata"]["next_results"]))
-			return $arTwits;
-		parse_str(preg_replace("|\?|", '', $arResult["search_metadata"]["next_results"]), $searchMetaData);
-		$arParams = array_merge(array("count" => $searchMetaData["count"], "include_entities" => $searchMetaData["include_entities"], "max_id" => $searchMetaData["max_id"]), $this->GetDefParams());
-		$arParams = array_merge($arParams, array(
-			"oauth_token" => $this->token,
-			"q" => $searchMetaData["q"],
-		));
-		$arParams["oauth_signature"] = urlencode($this->BuildSignature($this->GetSignatureString($arParams, self::SEARCH_URL)));
-		$arHeaders = array(
-			"Authorization" => 'OAuth oauth_consumer_key="'.$arParams["oauth_consumer_key"].'", oauth_nonce="'.$arParams["oauth_nonce"].'", oauth_signature="'.$arParams["oauth_signature"].'", oauth_signature_method="HMAC-SHA1", oauth_timestamp="'.$arParams["oauth_timestamp"].'", oauth_token="'.$this->token.'", oauth_version="1.0"',
-			"Content-type" => "application/x-www-form-urlencoded",
-		);
-		$result = CHTTP::sGetHeader(self::SEARCH_URL."?count=".$searchMetaData["count"]."&include_entities=".$searchMetaData["include_entities"]."&max_id=".$searchMetaData["max_id"]."&q=".urlencode($searchMetaData["q"]), $arHeaders, $this->httpTimeout);
-
-		$arResult = CUtil::JsObjectToPhp($result);
-		if(is_array($arResult["statuses"]))
-			$arTwits = array_merge($arTwits, $arResult["statuses"]);
-		return self::GetAllPages($arResult);
-	}
-
-	private function GetAllPagesNotAuth($arResult)
-	{
-		static $arTwits = array();
-		if(!isset($arResult["next_page"]) || $arResult["page"] == 15 || intval($arResult["page"]) < 1)
-			return $arTwits;
-		$result = CHTTP::sGet(self::SEARCH_URL.$arResult["next_page"]);
-		$arResult = CUtil::JsObjectToPhp($result);
-		$arTwits = array_merge($arTwits, $arResult["results"]);
-		return self::GetAllPages($arResult);
 	}
 
 	public function SendTwit($socServUserId, $message, $messageId)
@@ -605,39 +524,21 @@ class CTwitterInterface
 		$arHeaders = array(
 			"Authorization" => 'OAuth oauth_consumer_key="'.$arParams["oauth_consumer_key"].'", oauth_nonce="'.$arParams["oauth_nonce"].'", oauth_signature="'.$arParams["oauth_signature"].'", oauth_signature_method="HMAC-SHA1", oauth_timestamp="'.$arParams["oauth_timestamp"].'", oauth_token="'.$this->token.'", oauth_version="1.0"',
 		);
+
+		$http = (new HttpClient())
+			->setTimeout($this->httpTimeout)
+			->setHeaders($arHeaders)
+		;
+
 		$arPost = array("status"=> $message);
-		$result = @CHTTP::sPostHeader($this::POST_URL, $arPost, $arHeaders, $this->httpTimeout);
+
+		$result = $http->post($this::POST_URL, $arPost);
+
 		if($result !== false)
 		{
 			return CUtil::JsObjectToPhp($result);
 		}
-		else
-			return false;
-
-	}
-
-	private function GetUserPerms($userXmlId)
-	{
-		$arUserPermis = array();
-		$dbSocUser = \Bitrix\Socialservices\UserTable::getList([
-			'filter' => [
-				'=EXTERNAL_AUTH_ID'=>'Twitter',
-				'=XML_ID'=>$userXmlId
-			],
-			'select' => ["PERMISSIONS"]
-		]);
-		while($arSocUser = $dbSocUser->fetch())
-		{
-			$arUserPermis = unserialize($arSocUser["PERMISSIONS"], ['allowed_classes' => false]);
-			if(is_array($arUserPermis))
-				foreach($arUserPermis as $key=>$value)
-					if($value == "UA")
-						$arUserPermis[$key] = "G2";
-		}
-		if(!empty($arUserPermis))
-			return $arUserPermis;
-		else
-			return array("UA" => array("UA"));
+		return false;
 	}
 
 	protected function urlencode($mixParams)
@@ -653,7 +554,7 @@ class CTwitterInterface
 	protected function GetSignatureString($arParams, $url)
 	{
 		$typeRequest = "POST";
-		if($url === self::API_URL || $url === self::SEARCH_URL || $url == self::FRIENDS_URL)
+		if($url === self::API_URL || $url == self::FRIENDS_URL)
 			$typeRequest = "GET";
 		if(array_key_exists('oauth_signature', $arParams))
 			unset($arParams['oauth_signature']);

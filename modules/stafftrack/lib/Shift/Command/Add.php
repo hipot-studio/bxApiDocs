@@ -31,6 +31,7 @@ class Add extends AbstractCommand
 			return $result->addErrors($createResult->getErrors());
 		}
 
+		// @phpstan-ignore method.notFound (save() of a new object gives an AddResult)
 		$this->shiftDto->id = $createResult->getId();
 		try
 		{

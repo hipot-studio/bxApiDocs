@@ -608,8 +608,7 @@ class MailUserSignatureListComponent extends CBitrixComponent
 	protected function getListVisibilityFilter(): array
 	{
 		return $this->listVisibilityFilter ??= $this->getSignatureService()->buildListVisibilityFilter(
-			(int)$this->arParams['USER_ID'],
-			$this->isSharedSignatureInterfaceEnabled()
+			(int)$this->arParams['USER_ID']
 		);
 	}
 
@@ -704,19 +703,9 @@ class MailUserSignatureListComponent extends CBitrixComponent
 		return ($targetType !== null && $targetId > 0) ? [$targetType, $targetId] : null;
 	}
 
-	/**
-	 * The single gate over everything the shared signatures bring to this screen: their rows, the
-	 * type column and the service columns next to it. P8.T2 makes it read the module option, and
-	 * the places it is applied stay the same whatever the source of the value turns out to be.
-	 */
-	protected function isSharedSignatureInterfaceEnabled(): bool
-	{
-		return SharedSignatureService::isSharedInterfaceEnabled();
-	}
-
 	protected function areServiceColumnsVisible(): bool
 	{
-		return $this->isSharedSignatureInterfaceEnabled() && $this->canManageSharedScope();
+		return $this->canManageSharedScope();
 	}
 
 	protected function canManageSharedScope(): bool

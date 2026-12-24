@@ -186,6 +186,11 @@ final class SaveService
 						false,
 						[
 							'commentAttachedObjects' => false,
+							'editorSessionAudit' => [
+								'editor' => 'html',
+								'session' => (string)$session->getId(),
+								'authorId' => $userId,
+							],
 							WriteOperationContext::OPTION_KEY => WriteOperationContext::EditingSession,
 							WriteOperationContext::OPTION_KEY_EDITING_SESSION_STARTED_AT =>
 								$session->getCreateTime()->getTimestamp(),

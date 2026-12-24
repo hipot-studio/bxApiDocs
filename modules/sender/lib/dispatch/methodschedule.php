@@ -7,16 +7,26 @@
  */
 namespace Bitrix\Sender\Dispatch;
 
+use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
-
 use Bitrix\Main\NotImplementedException;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sender\Entity;
+use Bitrix\Sender\Internals\Model\LetterTable;
+use Bitrix\Sender\MailingChainTable;
 
 Loc::loadMessages(__FILE__);
 
 class MethodSchedule implements iMethod
 {
+	public const REVOKED_FIELDS = [
+		'MONTHS_OF_YEAR' => null,
+		'DAYS_OF_MONTH' => null,
+		'DAYS_OF_WEEK' => null,
+		'TIMES_OF_DAY' => null,
+		'REITERATE' => 'N',
+	];
+
 	/** @var integer[] $monthsOfYear Months. */
 	protected $monthsOfYear = array();
 
@@ -34,6 +44,8 @@ class MethodSchedule implements iMethod
 
 	/** @var Entity\Letter $letter Letter. */
 	private $letter;
+
+	private ?ScheduleClock $clock = null;
 
 	/**
 	 * Constructor.
@@ -95,30 +107,103 @@ class MethodSchedule implements iMethod
 		return $this;
 	}
 
-	private function getDateTimeByData(array $months = [], array $days = [])
+	/**
+	 * Set offset of the schedule author time zone from the server one.
+	 *
+	 * @param int $seconds Offset in seconds.
+	 * @return $this
+	 */
+	public function setTimeOffset(int $seconds)
 	{
-		if (empty($months))
+		return $this->setClock(ScheduleClock::createByOffset($seconds));
+	}
+
+	/**
+	 * Set clock of the schedule author.
+	 *
+	 * @param ScheduleClock $clock Clock.
+	 * @return $this
+	 */
+	public function setClock(ScheduleClock $clock)
+	{
+		$this->clock = $clock;
+		return $this;
+	}
+
+	/**
+	 * Get offset of the user time zone from the server one, the schedule time is entered in it.
+	 *
+	 * @param int|null $userId User ID.
+	 * @param DateTime|null $date Moment to take the offset for, now by default.
+	 * @return int
+	 */
+	public static function getUserTimeOffset(?int $userId, ?DateTime $date = null): int
+	{
+		if (!$userId)
 		{
-			for ($i = 1; $i <= 12; $i++)
+			return 0;
+		}
+
+		return ScheduleClock::createForUser($userId)->getOffset($date ? $date->getTimestamp() : time());
+	}
+
+	protected function getCurrentTimestamp(): int
+	{
+		return time();
+	}
+
+	private function getClock(): ScheduleClock
+	{
+		if ($this->clock === null)
+		{
+			$authorId = (int)$this->letter->get('CREATED_BY');
+			$this->clock = $authorId ? ScheduleClock::createForUser($authorId) : ScheduleClock::createByOffset(0);
+		}
+
+		return $this->clock;
+	}
+
+	private function getSearchStart(): \DateTime
+	{
+		$clock = $this->getClock();
+		$now = $clock->getWallClock($this->getCurrentTimestamp());
+		$lastExecuted = $this->letter->get('LAST_EXECUTED');
+		if ($lastExecuted instanceof DateTime)
+		{
+			// The agent runs a recurring letter at most once per calendar day of its author.
+			$lastDayEnd = $clock->getWallClock($lastExecuted->getTimestamp())->setTime(23, 59, 59);
+			if ($lastDayEnd > $now)
 			{
-				$months[] = $i;
+				return $lastDayEnd;
 			}
 		}
-		if (empty($days))
-		{
-			for ($i = 1; $i <= 31; $i++)
-			{
-				$days[] = $i;
-			}
-		}
-		foreach ([false, true] as $nextYear)
+
+		return $now;
+	}
+
+	private function getDateTimeByData(array $months = [], array $days = []): ?\DateTime
+	{
+		$months = $months ? array_intersect(range(1, 12), $months) : range(1, 12);
+		$days = $days ? array_intersect(range(1, 31), $days) : range(1, 31);
+		$weekDays = array_fill_keys($this->daysOfWeek, true);
+
+		$now = $this->getSearchStart();
+		$year = (int)$now->format('Y');
+		$date = (clone $now)->setTime((int)$this->hours, (int)$this->minutes);
+		// The Gregorian calendar repeats after 400 years, including leap days and weekdays.
+		for ($lastYear = $year + 400; $year <= $lastYear; $year++)
 		{
 			foreach ($months as $month)
 			{
 				foreach ($days as $day)
 				{
-					$date = $this->getDateTime($month, $day, $nextYear);
-					if ($this->checkDateTime($date))
+					if (!checkdate($month, $day, $year))
+					{
+						continue;
+					}
+
+					$date->setDate($year, $month, $day);
+					if ($date > $now && (!$weekDays || isset($weekDays[(int)$date->format('N')])))
 					{
 						return $date;
 					}
@@ -127,38 +212,6 @@ class MethodSchedule implements iMethod
 		}
 
 		return null;
-	}
-
-	private function checkDateTime(DateTime $date = null)
-	{
-		static $current = null;
-		if ($current === null)
-		{
-			$current = time();
-		}
-
-		if (!$date)
-		{
-			return false;
-		}
-
-		return $current < $date->getTimestamp();
-	}
-
-	private function getDateTime($month = null, $day = null, $nextYear = false)
-	{
-		if ($month === null && $day === null)
-		{
-			$date = new DateTime();
-		}
-		else
-		{
-			$date = DateTime::createFromTimestamp(
-				mktime(0, 0, 0, $month, $day, date('Y') + ($nextYear ? 1 : 0))
-			);
-		}
-
-		return $date->setTime((int) $this->hours, (int) $this->minutes);
 	}
 
 	/**
@@ -180,21 +233,22 @@ class MethodSchedule implements iMethod
 		}
 		else
 		{
-			$date = $this->getDateTime();
-			for($i = 0; $i < 7; $i++)
+			$now = $this->getSearchStart();
+			$date = (clone $now)->setTime((int)$this->hours, (int)$this->minutes);
+			// today's slot may have passed: the same week day a week later is the eighth candidate
+			for($i = 0; $i <= 7; $i++)
 			{
 				if ($i > 0)
 				{
-					$date->add("+1 days");
+					$date->modify('+1 day');
 				}
 
-				if (!$this->checkDateTime($date))
+				if ($date <= $now)
 				{
 					continue;
 				}
 
-				$day = (int) date('w', $date->getTimestamp());
-				$day = $day === 0 ? 7 : $day;
+				$day = (int) $date->format('N');
 				if (in_array($day, $this->daysOfWeek))
 				{
 					break;
@@ -202,7 +256,12 @@ class MethodSchedule implements iMethod
 			}
 		}
 
-		return $date;
+		if (!$date)
+		{
+			return null;
+		}
+
+		return DateTime::createFromTimestamp($this->getClock()->getTimestamp($date));
 	}
 
 	/**
@@ -217,10 +276,60 @@ class MethodSchedule implements iMethod
 		$this->letter->set('DAYS_OF_WEEK', implode(',', $this->daysOfWeek));
 		$this->letter->set('TIMES_OF_DAY', $this->hours ? ($this->hours . ':' . $this->minutes) : null);
 		$this->letter->set('REITERATE', 'Y');
+		$state = $this->letter->getState();
+		if (!$this->letter->isTrigger() && ($state->isWaiting() || $state->isSending() || $state->isPaused()))
+		{
+			$this->updateReiteratedSchedule();
+			return;
+		}
+
 		$this->letter->set('AUTO_SEND_TIME', $this->getNextDate());
 		$this->letter->save();
 		$this->letter->getState()->wait($this);
+	}
 
+	private function updateReiteratedSchedule(): void
+	{
+		$id = $this->letter->getId();
+		$statuses = [LetterTable::STATUS_WAIT, LetterTable::STATUS_SEND, LetterTable::STATUS_PAUSE];
+		$saved = MailingChainTable::updateReiteratedSchedule($id, $statuses, function (array $row) use ($id) {
+			$fields = array_intersect_key($this->letter->getData(), self::REVOKED_FIELDS);
+			if ($row['STATUS'] === LetterTable::STATUS_WAIT)
+			{
+				$this->letter->set('LAST_EXECUTED', $row['LAST_EXECUTED']);
+				$fields['AUTO_SEND_TIME'] = $this->getNextDate();
+			}
+			if ($updatedBy = $this->letter->get('UPDATED_BY'))
+			{
+				$fields['UPDATED_BY'] = $updatedBy;
+			}
+
+			\CTimeZone::disable();
+			try
+			{
+				$result = LetterTable::update($id, $fields);
+			}
+			finally
+			{
+				\CTimeZone::enable();
+			}
+			if (!$result->isSuccess())
+			{
+				$this->letter->getErrorCollection()->add($result->getErrors());
+			}
+			elseif (array_key_exists('AUTO_SEND_TIME', $fields))
+			{
+				$this->letter->set('AUTO_SEND_TIME', $fields['AUTO_SEND_TIME']);
+			}
+
+			return $result->isSuccess();
+		});
+		if ($saved === null)
+		{
+			$name = $this->letter->getState()->getName();
+			$message = Loc::getMessage('SENDER_DISPATCH_STATE_ERROR_CHANGE', ['%old%' => $name, '%new%' => $name]);
+			$this->letter->getErrorCollection()->setError(new Error($message));
+		}
 	}
 
 	/**
@@ -230,11 +339,10 @@ class MethodSchedule implements iMethod
 	 */
 	public function revoke()
 	{
-		$this->letter->set('MONTHS_OF_YEAR', null);
-		$this->letter->set('DAYS_OF_MONTH', null);
-		$this->letter->set('DAYS_OF_WEEK', null);
-		$this->letter->set('TIMES_OF_DAY', null);
-		$this->letter->set('REITERATE', 'N');
+		foreach (self::REVOKED_FIELDS as $field => $value)
+		{
+			$this->letter->set($field, $value);
+		}
 	}
 
 	/**

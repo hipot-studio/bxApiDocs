@@ -206,6 +206,7 @@ final class RecordProvider
 			includeShift: $includeShift,
 			offset: $params->getOffset(),
 			limit: $params->getLimit(),
+			filterGroup: $params->filter->getFilterGroup()?->prepareFilter(),
 		);
 
 		return $this->dtoMapper->mapToDtoCollection(

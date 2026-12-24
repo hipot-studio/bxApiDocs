@@ -39,9 +39,14 @@ final class UploadOwner
 			return false;
 		}
 
+		if ($folder === null || (!$folder->isLink() && (string)$folder->getUniqueCode() !== ''))
+		{
+			return true;
+		}
+
 		$request ??= $this->getCurrentRequest();
 
-		// A view by unified link stays with the legacy uploader: the docked one knows nothing of the link token.
+		// The docked uploader needs the exact folder code for a unified-link upload.
 		return $request === null || !$this->isViewByUnifiedLink($folder, $request);
 	}
 

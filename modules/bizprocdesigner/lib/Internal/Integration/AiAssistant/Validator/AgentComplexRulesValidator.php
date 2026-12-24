@@ -2,7 +2,10 @@
 
 namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator;
 
+use Bitrix\Bizproc\Activity\Dto\Complex\ActionObject;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterMetadataProvider;
+use Bitrix\Bizproc\Workflow\Template\SourceType;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Internal\Command\Activity\Complex\ValidateSingleRuleCommand;
 use Bitrix\BizprocDesigner\Internal\Entity\ComplexBlockDetail;
 use Bitrix\BizprocDesigner\Internal\Entity\ComplexNodeAction;
@@ -13,9 +16,12 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexR
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexRules;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\GraphErrorCode;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Error\GraphError;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Graph\AncestorIndex;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AgentSettingValueCanonicalizer;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\RestrictedSettingRegistry;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ActionDocumentValue;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
 use Bitrix\BizprocDesigner\Internal\Service\Container;
 use Bitrix\Main\Result;
@@ -78,6 +84,13 @@ final class AgentComplexRulesValidator
 	public const LOOP_CONDITIONS_MAX = 20;
 	private const LOOP_LIMIT_MIN = 1;
 
+	private const BASE_SETTINGS_FOREIGN_TYPES = [
+		AgentComplexConstruction::TYPE_CONDITION,
+		AgentComplexConstruction::TYPE_ACTION,
+		AgentComplexConstruction::TYPE_OUTPUT,
+		AgentComplexConstruction::TYPE_LOOP,
+	];
+
 	private ?AgentComplexRules $validRules = null;
 
 	private readonly ?ValidationContext $context;
@@ -98,6 +111,8 @@ final class AgentComplexRulesValidator
 
 	/** The host node's type, for the baseline the condition barrier is lifted against; null leaves it closed. */
 	private ?string $blockType = null;
+
+	private ?string $blockId = null;
 
 	/**
 	 * The document type the sub-steps of this run are described for - the host node's effective one, resolved per
@@ -120,6 +135,7 @@ final class AgentComplexRulesValidator
 		?ValidationContext $context = null,
 		?RestrictedSettingRegistry $restrictedSettings = null,
 		?SubActionDescriber $subActionDescriber = null,
+		private readonly ?AncestorIndex $ancestorIndex = null,
 	) {
 		$this->context = $context;
 		$this->restrictedSettings = $restrictedSettings ?? new RestrictedSettingRegistry();
@@ -142,11 +158,13 @@ final class AgentComplexRulesValidator
 		string $path = '',
 		?DocumentDescription $documentType = null,
 		?string $blockType = null,
+		?string $blockId = null,
 	): Result
 	{
 		$this->validRules = null;
 		$this->documentType = $documentType ?? $this->context?->documentType;
 		$this->blockType = $blockType;
+		$this->blockId = $blockId;
 		$this->nestedDocumentType = Container::getNodeFilterAvailability()->resolveEffectiveDocumentType(
 			$complexDetail->fixedDocumentType,
 			$this->documentType?->toBizprocComplexType() ?? [],
@@ -166,6 +184,7 @@ final class AgentComplexRulesValidator
 		$allowedActivityCodes = $this->collectAllowedActivityCodes($complexDetail);
 
 		$portRules = [];
+		$inputsWithBaseSettings = [];
 		foreach ($rules as $portId => $portRuleList)
 		{
 			$portPath = "{$path}.{$portId}";
@@ -201,12 +220,20 @@ final class AgentComplexRulesValidator
 					$complexDetail,
 					$allowedActivityCodes,
 					$result,
+					$portId,
 				);
 				if ($rule !== null)
 				{
 					$rulesForPort[] = $rule;
 				}
 			}
+
+			$inputNumber = (int)substr($portId, 1);
+			$isBaseSettingsSeen = $inputsWithBaseSettings[$inputNumber] ?? false;
+			$result->addErrors(
+				$this->validateBaseSettingsPerInput($portRuleList, $portPath, $isBaseSettingsSeen)->getErrors(),
+			);
+			$inputsWithBaseSettings[$inputNumber] = $isBaseSettingsSeen;
 
 			if ($rulesForPort !== [])
 			{
@@ -233,6 +260,7 @@ final class AgentComplexRulesValidator
 		ComplexBlockDetail $complexDetail,
 		array $allowedActivityCodes,
 		Result $result,
+		string $portId,
 	): ?AgentComplexRule
 	{
 		if (!is_array($rawRule))
@@ -283,6 +311,9 @@ final class AgentComplexRulesValidator
 		}
 
 		$result->addErrors($this->validateLoopPlacement($constructions, "{$path}.constructions")->getErrors());
+		$result->addErrors(
+			$this->validateBaseSettingsPlacement($constructions, "{$path}.constructions", $portId, $id)->getErrors(),
+		);
 
 		if (!is_string($id) || $id === '' || $validConstructions === [])
 		{
@@ -290,6 +321,160 @@ final class AgentComplexRulesValidator
 		}
 
 		return new AgentComplexRule($id, $validConstructions);
+	}
+
+	private function validateBaseSettingsPlacement(
+		array $constructions,
+		string $path,
+		string $portId,
+		mixed $ruleId,
+	): Result
+	{
+		$result = new Result();
+
+		$types = array_map(
+			static fn(mixed $construction): mixed => is_array($construction) ? ($construction['type'] ?? null) : null,
+			array_values($constructions),
+		);
+		if (!in_array(AgentComplexConstruction::TYPE_BASE_SETTINGS, $types, true))
+		{
+			return $result;
+		}
+
+		foreach ($types as $key => $type)
+		{
+			if ($key > 0 && $type === AgentComplexConstruction::TYPE_BASE_SETTINGS)
+			{
+				$baseSettingsPath = "{$path}.{$key}." . AgentComplexConstruction::TYPE_BASE_SETTINGS;
+				$result->addError(GraphError::at(
+					$baseSettingsPath,
+					"{$baseSettingsPath} must be the first construction of its rule",
+					GraphErrorCode::GraphElementInvalid,
+				));
+			}
+		}
+
+		foreach ($types as $key => $type)
+		{
+			if (!in_array($type, self::BASE_SETTINGS_FOREIGN_TYPES, true))
+			{
+				continue;
+			}
+
+			if (!$this->isBaselineMixedBaseSettingsRule($portId, $ruleId, $constructions))
+			{
+				$mixedPath = "{$path}.{$key}";
+				$result->addError(GraphError::at(
+					$mixedPath,
+					"{$mixedPath}: put conditions, actions and outputs into a separate rule;"
+					. ' base-settings rule may hold only filters',
+					GraphErrorCode::GraphElementInvalid,
+				));
+			}
+
+			break;
+		}
+
+		return $result;
+	}
+
+	private function isBaselineMixedBaseSettingsRule(string $portId, mixed $ruleId, array $constructions): bool
+	{
+		if (!is_string($ruleId) || $ruleId === '')
+		{
+			return false;
+		}
+
+		$published = $this->context?->baseline->match($this->blockId, $this->blockType);
+		foreach ($published?->rules?->portRules[$portId] ?? [] as $rule)
+		{
+			if ($rule->id !== $ruleId)
+			{
+				continue;
+			}
+
+			$hasBaseSettings = false;
+			$hasForeign = false;
+			foreach ($rule->constructions as $construction)
+			{
+				$hasBaseSettings = $hasBaseSettings
+					|| $construction->type === AgentComplexConstruction::TYPE_BASE_SETTINGS
+				;
+				$hasForeign = $hasForeign || in_array($construction->type, self::BASE_SETTINGS_FOREIGN_TYPES, true);
+			}
+
+			if (!$hasBaseSettings || !$hasForeign)
+			{
+				return false;
+			}
+
+			$publishedConstructions = array_map(
+				static fn(AgentComplexConstruction $construction): array => $construction->toArray(),
+				$rule->constructions,
+			);
+
+			return self::canonicalizeMixedRuleConstructions($constructions)
+				=== self::canonicalizeMixedRuleConstructions($publishedConstructions)
+			;
+		}
+
+		return false;
+	}
+
+	private static function canonicalizeMixedRuleConstructions(array $constructions): array
+	{
+		$normalized = [];
+		foreach ($constructions as $construction)
+		{
+			$type = is_array($construction) ? ($construction['type'] ?? null) : null;
+			if (!is_string($type))
+			{
+				$normalized[] = $construction;
+				continue;
+			}
+
+			$expression = $construction[$type] ?? null;
+			if ($type === AgentComplexConstruction::TYPE_OUTPUT && is_array($expression))
+			{
+				unset($expression['title']);
+			}
+
+			$normalized[] = ['type' => $type, $type => $expression];
+		}
+
+		return AgentSettingValueCanonicalizer::canonicalize($normalized, false);
+	}
+
+	private function validateBaseSettingsPerInput(array $portRuleList, string $portPath, bool &$isSeen): Result
+	{
+		$result = new Result();
+
+		foreach (array_values($portRuleList) as $ruleKey => $rule)
+		{
+			$constructions = is_array($rule) && is_array($rule['constructions'] ?? null) ? $rule['constructions'] : [];
+			foreach (array_values($constructions) as $key => $construction)
+			{
+				$type = is_array($construction) ? ($construction['type'] ?? null) : null;
+				if ($type !== AgentComplexConstruction::TYPE_BASE_SETTINGS)
+				{
+					continue;
+				}
+
+				if ($isSeen)
+				{
+					$baseSettingsPath = "{$portPath}.{$ruleKey}.constructions.{$key}.{$type}";
+					$result->addError(GraphError::at(
+						$baseSettingsPath,
+						"{$baseSettingsPath}: only one base-settings is allowed per input",
+						GraphErrorCode::GraphElementNotAllowed,
+					));
+				}
+
+				$isSeen = true;
+			}
+		}
+
+		return $result;
 	}
 
 	/**
@@ -412,6 +597,8 @@ final class AgentComplexRulesValidator
 			AgentComplexConstruction::TYPE_FILTER => $this->validateFilter($expression, $expressionPath, $complexDetail),
 			AgentComplexConstruction::TYPE_OUTPUT => $this->validateOutput($expression, $expressionPath),
 			AgentComplexConstruction::TYPE_LOOP => $this->validateLoop($expression, $expressionPath, $complexDetail),
+			AgentComplexConstruction::TYPE_BASE_SETTINGS =>
+				$this->validateBaseSettings($expression, $expressionPath, $complexDetail, $allowedActivityCodes),
 		};
 
 		$result->addErrors($expressionResult->getErrors());
@@ -655,6 +842,13 @@ final class AgentComplexRulesValidator
 		return $result;
 	}
 
+	private static function isReservedSourceName(string $name): bool
+	{
+		$source = SourceType::getObjectSourceType($name, '');
+
+		return $source !== null && $source[0] !== SourceType::Activity;
+	}
+
 	private static function isValidLoopLimit(mixed $limit): bool
 	{
 		if (is_string($limit) && preg_match('/^\d+$/D', $limit) === 1)
@@ -755,6 +949,37 @@ final class AgentComplexRulesValidator
 			));
 		}
 
+		$name = $action['name'] ?? null;
+		if (is_string($name) && self::isReservedSourceName($name))
+		{
+			$result->addError(GraphError::at(
+				"{$path}.name",
+				"{$path}.name is reserved: it names a system source of expressions, choose another name",
+				GraphErrorCode::GraphElementInvalid,
+			));
+		}
+		elseif (
+			$name !== null
+			&& (
+				!BlockIdGrammar::isAccepted($name)
+				|| (
+					$this->ancestorIndex !== null
+					&& (
+						$this->ancestorIndex->hasBlock($name)
+						|| count($this->ancestorIndex->ruleNameOwners($name)) > 1
+					)
+				)
+			)
+		)
+		{
+			$result->addError(GraphError::at(
+				"{$path}.name",
+				"{$path}.name is not accepted: keep the name of an existing action,"
+				. ' choose a unique one for a new action or omit it',
+				GraphErrorCode::GraphElementInvalid,
+			));
+		}
+
 		$result->addErrors($this->validateNestedSettingsShape($action, $path)->getErrors());
 		$result->addErrors($this->authorizeRestrictedSettings($action, $activityCode, $path)->getErrors());
 
@@ -768,6 +993,133 @@ final class AgentComplexRulesValidator
 		}
 
 		$result->addErrors($this->validateActionDocument($action, $path, $nodeAction)->getErrors());
+		$result->addErrors($this->validateActionClassification($action, $path, $nodeAction)->getErrors());
+
+		return $result;
+	}
+
+	private function validateBaseSettings(
+		array $baseSettings,
+		string $path,
+		ComplexBlockDetail $complexDetail,
+		array $allowedActivityCodes,
+	): Result
+	{
+		$result = new Result();
+
+		if (!$complexDetail->baseSettingsSupported && !$this->isBaselineBlockType())
+		{
+			return $result->addError(GraphError::at(
+				$path,
+				"{$path}: general settings are not available for this node;"
+				. ' put the unconditional action into a rule without a condition',
+				GraphErrorCode::GraphElementNotAllowed,
+			));
+		}
+
+		$actionResult = $this->validateAction($baseSettings, $path, $complexDetail, $allowedActivityCodes);
+		if (!$actionResult->isSuccess())
+		{
+			return $actionResult;
+		}
+
+		$nodeAction = $this->findNodeActionByCode($complexDetail, (string)$baseSettings['activityCode']);
+		if ($nodeAction === null)
+		{
+			return $result;
+		}
+
+		$settings = $baseSettings['settings'] ?? null;
+		$document = $baseSettings['document'] ?? null;
+		$isFormEmpty = BaseSettingsPayload::isFormEmpty(new BaseSettingsExpressionDto(
+			rawActivityData: null,
+			activityData: [
+				'Type' => $nodeAction->activityCode,
+				'Properties' => is_array($settings) ? $settings : [],
+			],
+			actionId: $nodeAction->activityCode,
+			document: is_string($document) ? $document : null,
+		));
+		if ($isFormEmpty)
+		{
+			$result->addError(GraphError::at(
+				$path,
+				"{$path}: general settings would be empty and never run; fill the settings of the action"
+				. ' or bind a document to an action without parameters',
+				GraphErrorCode::GraphElementInvalid,
+			));
+		}
+
+		return $result;
+	}
+
+	private function validateActionClassification(array $action, string $path, ?ComplexNodeAction $nodeAction): Result
+	{
+		$result = new Result();
+		if ($nodeAction === null)
+		{
+			return $result;
+		}
+
+		$classification = $nodeAction->classification;
+		$areaPath = "{$path}.area";
+		$area = $action['area'] ?? null;
+
+		if ($classification === null && $area !== null)
+		{
+			$result->addError(GraphError::at(
+				$areaPath,
+				"{$areaPath} is not accepted: this sub-action has no area, omit it",
+				GraphErrorCode::SubActionAreaInvalid,
+				['allowedValues' => []],
+			));
+		}
+		elseif ($classification !== null && $area !== $classification->area->value)
+		{
+			$areaId = $classification->area->value;
+			$problem = $area === null ? 'is required for this sub-action' : 'is not the area of this sub-action';
+			$result->addError(GraphError::at(
+				$areaPath,
+				"{$areaPath} {$problem}: set area to '{$areaId}'",
+				GraphErrorCode::SubActionAreaInvalid,
+				['allowedValues' => [$areaId]],
+			));
+		}
+
+		$objectIds = array_map(
+			static fn(ActionObject $object): string => $object->id,
+			$classification?->objects ?? [],
+		);
+		$objectPath = "{$path}.object";
+		$object = $action['object'] ?? null;
+
+		if ($object === null && count($objectIds) >= 2)
+		{
+			$result->addError(GraphError::at(
+				$objectPath,
+				"{$objectPath} is required for this sub-action: set object to one of: " . implode(', ', $objectIds),
+				GraphErrorCode::SubActionObjectInvalid,
+				['allowedValues' => $objectIds],
+			));
+		}
+		elseif ($object !== null && $objectIds === [])
+		{
+			$result->addError(GraphError::at(
+				$objectPath,
+				"{$objectPath} is not accepted: this sub-action has no object, omit it",
+				GraphErrorCode::SubActionObjectInvalid,
+				['allowedValues' => []],
+			));
+		}
+		elseif ($object !== null && !in_array($object, $objectIds, true))
+		{
+			$result->addError(GraphError::at(
+				$objectPath,
+				"{$objectPath} is not an object of this sub-action: set object to one of: " . implode(', ', $objectIds),
+				GraphErrorCode::SubActionObjectInvalid,
+				['allowedValues' => $objectIds],
+			));
+		}
 
 		return $result;
 	}
@@ -1073,17 +1425,6 @@ final class AgentComplexRulesValidator
 				$portIdPath,
 				"{$portIdPath} is not a valid output port id (expected 'oN')",
 				GraphErrorCode::PortInvalid,
-			));
-		}
-
-		$titlePath = "{$path}.title";
-		$title = $output['title'] ?? null;
-		if (!is_string($title) || $title === '')
-		{
-			$result->addError(GraphError::at(
-				$titlePath,
-				"{$titlePath} should be not empty string",
-				GraphErrorCode::GraphElementInvalid,
 			));
 		}
 

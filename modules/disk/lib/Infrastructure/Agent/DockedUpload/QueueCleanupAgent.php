@@ -9,9 +9,11 @@ use Bitrix\Disk\Infrastructure\Agent\RunResult;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItem;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItemCollection;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
+use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
 use Bitrix\Disk\Internal\Model\DockedUploadQueueTable;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadQueueRepository;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
 use Bitrix\Disk\Internal\Service\DockedUpload\CommitReconciler;
 use Bitrix\Disk\Internal\Service\DockedUpload\FileCommitService;
 use Bitrix\Disk\Internal\Service\DockedUpload\TempPresenceProbe;
@@ -201,7 +203,7 @@ class QueueCleanupAgent extends BaseDiskAgent
 				$queueId = (int)$row['ID'];
 				try
 				{
-					$this->cleanupQueue($queueId, (int)$row['USER_ID']);
+					$this->cleanupQueue($queueId, (int)$row['USER_ID'], QueueStatus::tryFrom($row['STATUS']));
 					$progressed = true;
 				}
 				catch (Throwable $exception)
@@ -305,7 +307,7 @@ class QueueCleanupAgent extends BaseDiskAgent
 	{
 		$now = new DateTime();
 		$query = DockedUploadQueueTable::query()
-			->setSelect(['ID', 'USER_ID'])
+			->setSelect(['ID', 'USER_ID', 'STATUS'])
 			->where('EXPIRES_AT', '<', $now)
 			->where(
 				Query::filter()
@@ -358,14 +360,14 @@ class QueueCleanupAgent extends BaseDiskAgent
 		}
 	}
 
-	private function cleanupQueue(int $queueId, int $userId): void
+	private function cleanupQueue(int $queueId, int $userId, ?QueueStatus $status): void
 	{
 		$items = $this->itemRepository->getByQueue($queueId, $userId);
 
 		// B3: reconcile the crash window BEFORE dropping the rows - a durable object left
 		// by a domain write that never reached its atomic commit is finalized (exactly
 		// once) so its side effects fire instead of being lost with the intent-token row.
-		$this->reconcileDurableItems($items);
+		$this->commitService->reconcileExpiringQueue($queueId, fn() => $this->reconcileDurableItems($items));
 
 		// One temp release batch, then one DELETE for the whole queue's items. The tokens are
 		// proven to be the QUEUE OWNER's live bytes first: remove() deletes a temp row by the
@@ -375,9 +377,19 @@ class QueueCleanupAgent extends BaseDiskAgent
 		$this->releaseTemp(
 			$this->tempPresenceProbe->filterOwnPresent($this->collectTempTokens($items), $userId)
 		);
-		$this->itemRepository->deleteByQueue($queueId);
+		// An empty item set may be left behind by a previous partial cleanup.
+		$auditMessage = $status?->isRestorable() && !$items->isEmpty()
+			? AuditUploadQueueRecorder::prepareFinished($queueId, $userId, 'expired')
+			: null
+		;
+
+		if (!$this->itemRepository->deleteByQueue($queueId, new DateTime()))
+		{
+			return;
+		}
 
 		$this->queueRepository->delete($queueId);
+		AuditUploadQueueRecorder::publish($auditMessage);
 
 		$this->logger->info('docked queue expired and cleaned', [
 			'queueId' => $queueId,

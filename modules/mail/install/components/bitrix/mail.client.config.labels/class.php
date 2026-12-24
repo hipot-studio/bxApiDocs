@@ -81,31 +81,36 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 
 	private function prepareForm(int $userId, int $editId): void
 	{
+		$this->arResult['LIST_URL'] = $this->getListUrl();
+		$editLabel = $editId > 0 ? $this->findLabel($userId, $editId) : null;
+		if ($editId > 0 && $editLabel === null)
+		{
+			$this->arResult['LABEL_NOT_FOUND'] = true;
+			$this->arResult['TITLE'] = Loc::getMessage('MAIL_CLIENT_CONFIG_LABELS_TITLE');
+
+			return;
+		}
+
 		$mailboxOptions = $this->getMailboxOptions($userId);
 		$mailboxNames = $this->mailboxNamesFromOptions($mailboxOptions);
+		$requestedMailbox = Context::getCurrent()->getRequest()->getQuery('mailboxId');
+		$requestedMailboxId = (int)$requestedMailbox;
+		$defaultMailboxId = $requestedMailbox === '0' || isset($mailboxNames[$requestedMailboxId])
+			? $requestedMailboxId
+			: (int)($mailboxOptions[0]['id'] ?? 0)
+		;
 
-		$editLabel = $editId > 0 ? $this->findLabel($userId, $editId) : null;
 		$isEdit = $editLabel !== null;
-		$mailboxId = $isEdit ? (int)($editLabel['mailboxId'] ?? 0) : 0;
-
-		// What the quick popup already asked for travels here, so opening the full form keeps the
-		// name and the color the user has typed instead of starting over.
-		$request = Context::getCurrent()->getRequest();
-		$draftName = trim((string)$request->getQuery('name'));
-		$draftColor = trim((string)$request->getQuery('color'));
-		$draftMailboxId = (int)$request->getQuery('mailboxId');
+		$mailboxId = $isEdit ? (int)($editLabel['mailboxId'] ?? 0) : $defaultMailboxId;
 
 		$this->arResult['EDIT_ID'] = $isEdit ? $editId : 0;
-		$this->arResult['EDIT_NAME'] = $isEdit ? (string)$editLabel['name'] : $draftName;
-		// A new label carries no color of its own: the widget starts from the default one of the
-		// client registry unless the popup has handed one over.
-		$this->arResult['EDIT_COLOR'] = $isEdit ? (string)($editLabel['color'] ?? '') : $draftColor;
+		$this->arResult['EDIT_NAME'] = $isEdit ? (string)$editLabel['name'] : '';
+		// A new label carries no color: the widget starts from the default one of the client registry.
+		$this->arResult['EDIT_COLOR'] = $isEdit ? (string)($editLabel['color'] ?? '') : '';
 		$this->arResult['MAILBOXES'] = $mailboxOptions;
-		$this->arResult['EDIT_MAILBOX_ID'] = $isEdit ? $mailboxId : $draftMailboxId;
-		$this->arResult['EDIT_MAILBOX_NAME'] = $this->mailboxDisplayName(
-			$this->arResult['EDIT_MAILBOX_ID'],
-			$mailboxNames,
-		);
+		$this->arResult['ALL_MAILBOXES_NAME'] = Loc::getMessage('MAIL_LABEL_CONFIG_MAILBOX_ALL');
+		$this->arResult['EDIT_MAILBOX_ID'] = $mailboxId;
+		$this->arResult['EDIT_MAILBOX_NAME'] = $this->mailboxDisplayName($mailboxId, $mailboxNames);
 		$this->arResult['TITLE'] = Loc::getMessage(
 			$isEdit ? 'MAIL_LABEL_CONFIG_FORM_TITLE_EDIT' : 'MAIL_LABEL_CONFIG_FORM_TITLE_CREATE'
 		);
@@ -199,11 +204,14 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 
 	/**
 	 * @param array<int, array{id: int, name: string}> $mailboxOptions
-	 * @return array<string, string>
+	 * @return array<string|int, string>
 	 */
 	private function buildMailboxFilterItems(array $mailboxOptions): array
 	{
-		$items = ['0' => (string)Loc::getMessage('MAIL_LABEL_CONFIG_FILTER_MAILBOX_GLOBAL')];
+		$items = [
+			'' => '',
+			'0' => (string)Loc::getMessage('MAIL_LABEL_CONFIG_FILTER_MAILBOX_GLOBAL'),
+		];
 		foreach ($mailboxOptions as $option)
 		{
 			$items[(string)(int)$option['id']] = (string)$option['name'];
@@ -300,16 +308,29 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 		return (string)($mailbox['EMAIL'] ?? '');
 	}
 
-	private function getFormUrl(): string
+	private function getListUrl(): string
 	{
 		$labelsUrl = (string)($this->arParams['PATH_TO_MAIL_LABELS'] ?? '');
-		if ($labelsUrl === '')
+		if ($labelsUrl !== '')
 		{
-			$labelsUrl = Context::getCurrent()->getRequest()->getRequestUri();
+			return $labelsUrl;
 		}
 
-		$uri = new Uri($labelsUrl);
+		$uri = new Uri(Context::getCurrent()->getRequest()->getRequestUri());
+		$uri->deleteParams(['form', 'id']);
+
+		return $uri->getPathQuery();
+	}
+
+	private function getFormUrl(): string
+	{
+		$uri = new Uri($this->getListUrl());
 		$uri->addParams(['form' => 'y']);
+		$mailboxId = (int)Context::getCurrent()->getRequest()->getQuery('mailboxId');
+		if ($mailboxId > 0)
+		{
+			$uri->addParams(['mailboxId' => $mailboxId]);
+		}
 
 		return $uri->getUri();
 	}
@@ -368,6 +389,8 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 				],
 			],
 			'ROWS' => $rows,
+			'TOTAL_ROWS_COUNT' => count($rows),
+			'SHOW_SELECTED_COUNTER' => false,
 			'AJAX_MODE' => 'Y',
 			'AJAX_OPTION_HISTORY' => 'N',
 			'AJAX_OPTION_JUMP' => 'N',
@@ -404,6 +427,7 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 		// The name is the shortest way into the settings of a label: the row menu keeps the same
 		// action for keyboard and for the rest of the row.
 		$html .= '<button type="button" class="mail-label-config__name" data-testid="mail-label-config-name"'
+			. ' title="' . $escapedName . '"'
 			. ' aria-label="' . $editLabel . '"'
 			. ' onclick="BX.Mail.Label.Config.List.openForm(' . $labelId . ')">'
 			. $escapedName

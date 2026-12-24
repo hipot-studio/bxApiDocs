@@ -186,6 +186,7 @@ class AiPromptLibraryComponentGrid extends CBitrixComponent
 					'name' => $gridPrompt->getAuthor(),
 					'photo' => $gridPrompt->getAuthorPhoto(),
 				],
+				'AUTHOR_ID' => $gridPrompt->getAuthorId(),
 				'EDITOR' => [
 					'name' => $gridPrompt->getEditor(),
 					'photo' => $gridPrompt->getEditorPhoto(),

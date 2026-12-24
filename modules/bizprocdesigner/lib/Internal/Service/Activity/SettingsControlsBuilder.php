@@ -12,6 +12,7 @@ use Bitrix\Bizproc\Public\Activity\ActivityControlsProjectContext;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\SavedPanelProperties;
 use Bitrix\BizprocDesigner\Internal\Trait\ActivitySettingsDecoder;
 use Bitrix\BizprocDesigner\Public\Document\DocumentFieldsResolver;
 use Bitrix\BizprocDesigner\Public\Service\Activity\TriggerUpgradeResolver;
@@ -91,11 +92,15 @@ class SettingsControlsBuilder
 		{
 			return $result;
 		}
-		$configuratorContext = [
+		$configuratorContext = SavedPanelProperties::getConfiguratorContext() + [
 			'Template' => $workflowTemplate,
 			// Site of the page the editor is opened on, for the maps whose data depends on it; empty when the
 			// kernel did not resolve it. The rights are decided without it.
 			'SiteId' => (string)Context::getCurrent()->getSite(),
+			// The declarations of the template, decoded once above, for the maps whose editors list them.
+			'TemplateParameters' => $workflowParameters,
+			'TemplateVariables' => $workflowVariables,
+			'TemplateConstants' => $workflowConstants,
 		];
 		if (array_key_exists('workflowDocumentType', $options))
 		{
@@ -213,6 +218,16 @@ class SettingsControlsBuilder
 		{
 			$controlsBuilder = $controlsBuilder->withUserPrintables($documentType);
 		}
+		// The framework draws an entityselector field from the titles of its selected values; with the flag off
+		// the server rendering loads them itself. A bizproc without the method is updated separately, and the
+		// server renders the field as well.
+		if (
+			Feature::instance()->isFieldsFrameworkAvailable()
+			&& $this->canRequestEntitySelectorItems($controlsBuilder)
+		)
+		{
+			$controlsBuilder = $controlsBuilder->withEntitySelectorItems($documentType);
+		}
 		$controls = $controlsBuilder->build();
 
 		if ($hiddenDefaultControls)
@@ -231,6 +246,11 @@ class SettingsControlsBuilder
 		$result['brokenLinks'] = $brokenLinks;
 
 		return $result;
+	}
+
+	protected function canRequestEntitySelectorItems(ActivityControlsBuilder $builder): bool
+	{
+		return method_exists($builder, 'withEntitySelectorItems');
 	}
 
 	private function isSetupTemplateActivity(mixed $activityType): bool

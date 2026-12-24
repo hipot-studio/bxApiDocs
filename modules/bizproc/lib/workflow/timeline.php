@@ -3,6 +3,7 @@
 namespace Bitrix\Bizproc\Workflow;
 
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
+use Bitrix\Bizproc\Public\Provider\Approval\AutoDecisionProvider;
 use Bitrix\Bizproc\Public\Service\Task\UnArchiveTaskService;
 use Bitrix\Bizproc\UI\Helpers\DurationFormatter;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
@@ -18,6 +19,11 @@ class Timeline implements \JsonSerializable
 {
 	private ?int $userId = null;
 	private WorkflowState $workflow;
+	private bool $withAutoDecisions = false;
+	/** @var Task[]|null */
+	private ?array $loadedTasks = null;
+	/** @var array<int, array<int, 'yes'|'no'>>|null */
+	private ?array $autoDecisions = null;
 
 	public static function createByWorkflowId(string $workflowId): ?static
 	{
@@ -44,6 +50,7 @@ class Timeline implements \JsonSerializable
 				'TASKS.TASK_USERS.USER_ID',
 				'TASKS.TASK_USERS.STATUS',
 				'TASKS.TASK_USERS.DATE_UPDATE',
+				'TASKS.TASK_USERS.ORIGINAL_USER_ID',
 				'TASKS_ARCHIVE.TASKS_DATA',
 			])
 			->setOrder(['TASKS.ID' => 'ASC'])
@@ -63,6 +70,16 @@ class Timeline implements \JsonSerializable
 	public function setUserId(int $userId): static
 	{
 		$this->userId = $userId;
+
+		return $this;
+	}
+
+	/**
+	 * Adds the decisions of the approval automation to the performers of the tasks.
+	 */
+	public function withAutoDecisions(): static
+	{
+		$this->withAutoDecisions = true;
 
 		return $this;
 	}
@@ -108,8 +125,8 @@ class Timeline implements \JsonSerializable
 	 */
 	public function getTasks(): array
 	{
-		$archiveTasks = $this->getTasksFromArchive();
-		$tasks = $archiveTasks ?: $this->workflow->getTasks();
+		$tasks = $this->loadTasks();
+		$autoDecisions = $this->withAutoDecisions ? $this->getAutoDecisions($tasks) : null;
 
 		$timelineTasks = [];
 		foreach ($tasks as $task)
@@ -119,11 +136,55 @@ class Timeline implements \JsonSerializable
 			{
 				$timelineTask->setUserId($this->userId);
 			}
+			if ($autoDecisions !== null)
+			{
+				$timelineTask->setAutoDecisions($autoDecisions[(int)$task->getId()] ?? []);
+			}
 
 			$timelineTasks[] = $timelineTask;
 		}
 
 		return $timelineTasks;
+	}
+
+	/**
+	 * @return Task[]
+	 */
+	private function loadTasks(): array
+	{
+		if ($this->loadedTasks === null)
+		{
+			$archiveTasks = $this->getTasksFromArchive();
+			$tasks = $archiveTasks ?: $this->workflow->getTasks();
+
+			$this->loadedTasks = [];
+			foreach ($tasks as $task)
+			{
+				$this->loadedTasks[] = $task;
+			}
+		}
+
+		return $this->loadedTasks;
+	}
+
+	/**
+	 * @param Task[] $tasks
+	 * @return array<int, array<int, 'yes'|'no'>>
+	 */
+	private function getAutoDecisions(array $tasks): array
+	{
+		if ($this->autoDecisions === null)
+		{
+			$taskIds = [];
+			foreach ($tasks as $task)
+			{
+				$taskIds[] = (int)$task->getId();
+			}
+
+			$this->autoDecisions = $taskIds ? (new AutoDecisionProvider())->getByTaskIds($taskIds) : [];
+		}
+
+		return $this->autoDecisions;
 	}
 
 	private function getTasksFromArchive(): array

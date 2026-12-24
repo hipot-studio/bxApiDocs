@@ -108,7 +108,8 @@ final class TemplateBlockEditService
 		catch (ArgumentException $exception)
 		{
 			if (method_exists($exception, 'getErrors')
-				&& ($exception->getErrors()[0]['code'] ?? '') === 'TemplateBlockInputAmbiguous')
+				&& in_array($exception->getErrors()[0]['code'] ?? '',
+					['TemplateBlockInputAmbiguous', 'TemplateBlockOutputAmbiguous'], true))
 			{
 				foreach ($exception->getErrors() as $issue)
 				{

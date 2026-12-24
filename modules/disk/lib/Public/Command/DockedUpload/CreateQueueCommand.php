@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Public\Command\DockedUpload;
 
+use Bitrix\Disk\File;
+use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Dto\DockedUpload\QueueDto;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItem;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItemCollection;
@@ -12,14 +14,18 @@ use Bitrix\Disk\Internal\Enum\DockedUpload\ConflictPolicy;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemStatus;
 use Bitrix\Disk\Internal\Enum\DockedUpload\ItemType;
 use Bitrix\Disk\Internal\Enum\DockedUpload\QueueStatus;
+use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Model\DockedUploadItemTable;
 use Bitrix\Disk\Internal\Repository\DockedUpload\DockedUploadItemRepository;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
+use Bitrix\Disk\Internal\Service\Audit\AuditUploadQueueRecorder;
+use Bitrix\Disk\Internal\Service\DockedUpload\BizProcParameterDescriptorProvider;
 use Bitrix\Disk\Internal\Service\DockedUpload\DisplayStatusResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderResolverService;
 use Bitrix\Disk\Internal\Service\DockedUpload\QueueTargetNameResolver;
 use Bitrix\Disk\Internal\Service\DockedUpload\UnexpectedErrorReporter;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Storage;
 use Bitrix\Main\Application;
 use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\DI\ServiceLocator;
@@ -36,7 +42,8 @@ use Throwable;
  * PRD section 3 - with the code the display layer renders it by:
  * - an empty file, which the commit would refuse anyway (docked_file_empty);
  * - the AC-055/056 access gates over the resolved target (restriction /
- *   common_storage_blocked / permission_fail).
+ *   common_storage_blocked / permission_fail);
+ * - a forbidden name on a new upload (docked_format_restricted).
  *
  * Every rejection is item-level: the rest of the batch is enqueued and runs (AC-035).
  * The queue keeps its stored status - it is DISPLAYED as requiring action by the
@@ -66,6 +73,7 @@ class CreateQueueCommand extends AbstractCommand
 		private readonly ?int $userMaxActiveItems = null,
 		private readonly ?FolderResolverService $folderResolver = null,
 		private readonly ?int $userMaxRetainedItems = null,
+		private readonly ?string $folderUniqueCode = null,
 	)
 	{
 	}
@@ -80,19 +88,31 @@ class CreateQueueCommand extends AbstractCommand
 		$resolver = $this->resolver
 			?? ServiceLocator::getInstance()->get('disk.dockedUpload.displayStatusResolver');
 
-		$targetError = $this->validateItemTargets();
-		if ($targetError !== null)
+		if ($this->folderUniqueCode === null)
 		{
-			return $result->addError($targetError);
+			$targetError = $this->validateItemTargets();
+			if ($targetError !== null)
+			{
+				return $result->addError($targetError);
+			}
 		}
 
 		// The per-user ceilings must hold against the same user racing several sessions,
 		// so the COUNTs and the insert run inside one per-user connection lock (Q-6): a
 		// bare COUNT before the insert would let two concurrent creates both pass the
 		// check and both insert. Direct callers pass no limit and skip the lock.
-		return $this->withUserCeilingLock(
-			fn(): Result => $this->createUnderCeiling($result, $itemRepository, $queueRepository, $resolver),
+		$linkedStorage = null;
+		$result = $this->withUserCeilingLock(
+			function () use ($result, $itemRepository, $queueRepository, $resolver, &$linkedStorage): Result {
+				return $this->createUnderCeiling($result, $itemRepository, $queueRepository, $resolver, $linkedStorage);
+			},
 		);
+		if ($result->isSuccess() && $linkedStorage !== null)
+		{
+			$this->appendBizProcRequirements($result, $linkedStorage);
+		}
+
+		return $result;
 	}
 
 	private function createUnderCeiling(
@@ -100,6 +120,7 @@ class CreateQueueCommand extends AbstractCommand
 		DockedUploadItemRepository $itemRepository,
 		DockedUploadQueueRepositoryInterface $queueRepository,
 		DisplayStatusResolver $resolver,
+		?Storage &$linkedStorage,
 	): Result
 	{
 		$limitError = $this->enforceUserItemCeiling($itemRepository);
@@ -108,13 +129,23 @@ class CreateQueueCommand extends AbstractCommand
 			return $result->addError($limitError);
 		}
 
-		// Resolved once for the whole batch, before the transaction: it is a pure read and
-		// the queue is formally heterogeneous (targets are per-element), so the storage is
-		// stamped per element rather than assumed for the queue.
-		$storageIdByObjectId = $this->resolveTargetStorages();
-		// AC-055/056: the access pre-check rides the very same batch resolution, over the
-		// UNIQUE targets - a hundred files going into one folder ask about that folder once.
-		$blockByObjectId = $this->classifyTargetAccess($storageIdByObjectId);
+		$unifiedLinkFolderId = null;
+		if ($this->folderUniqueCode === null)
+		{
+			$rawItems = $this->items;
+			$storageIdByObjectId = $this->resolveTargetStorages();
+			$blockByObjectId = $this->classifyTargetAccess($storageIdByObjectId);
+		}
+		else
+		{
+			$target = $this->prepareUnifiedLinkTarget($this->folderUniqueCode);
+			if ($target === null)
+			{
+				return $result->addError(new Error('Access denied', DisplayStatusResolver::ERROR_PERMISSION));
+			}
+
+			[$rawItems, $storageIdByObjectId, $blockByObjectId, $unifiedLinkFolderId, $linkedStorage] = $target;
+		}
 
 		$connection = Application::getConnection();
 		$connection->startTransaction();
@@ -128,6 +159,7 @@ class CreateQueueCommand extends AbstractCommand
 				->setUserId($this->userId)
 				->setStatus(QueueStatus::Pending)
 				->setExpiresAt(DateTime::createFromTimestamp(time() + self::QUEUE_TTL_SECONDS))
+				->setUnifiedLinkFolderId($unifiedLinkFolderId)
 			;
 			$queueRepository->save($queue);
 
@@ -137,7 +169,7 @@ class CreateQueueCommand extends AbstractCommand
 			// parentClientId) so the PARENT_ITEM_ID links can be materialized once
 			// the parents own a server id.
 			$built = [];
-			foreach ($this->items as $raw)
+			foreach ($rawItems as $raw)
 			{
 				$built[] = $this->buildItem($queueId, $raw, $storageIdByObjectId, $blockByObjectId);
 			}
@@ -163,6 +195,8 @@ class CreateQueueCommand extends AbstractCommand
 			return $result;
 		}
 
+		AuditUploadQueueRecorder::recordQueued($queueId, (int)$queue->getUserId());
+
 		$items = $itemRepository->getByQueue((int)$queue->getId(), $this->userId);
 		$clientIdByItemId = $this->buildClientIdEchoMap($built, $items);
 		// The destination names ride the access verdicts this request has already taken over
@@ -182,6 +216,107 @@ class CreateQueueCommand extends AbstractCommand
 		$result->setData($dto->toArray());
 
 		return $result;
+	}
+
+	private function appendBizProcRequirements(Result $result, Storage $storage): void
+	{
+		// The queue has committed and the ceiling lock has been released. The hint is optional.
+		try
+		{
+			/** @var BizProcParameterDescriptorProvider $provider */
+			$provider = ServiceLocator::getInstance()->get('disk.dockedUpload.bizProcParameterDescriptorProvider');
+			$required = $provider->requiresCreateParameters((int)$storage->getId(), (bool)$storage->isEnabledBizProc());
+			if ($required !== null)
+			{
+				$result->setData($result->getData() + ['bizProcParametersRequired' => $required]);
+			}
+		}
+		catch (Throwable $exception)
+		{
+			UnexpectedErrorReporter::report($exception, 'read queue bizproc requirements');
+		}
+	}
+
+	/**
+	 * @return array{array<int, array<string, mixed>>, array<int, int>, array<int, string>, ?int, ?Storage}|null
+	 */
+	private function prepareUnifiedLinkTarget(string $folderUniqueCode): ?array
+	{
+		if (!preg_match('/\A[a-zA-Z0-9]{1,64}\z/', $folderUniqueCode))
+		{
+			return null;
+		}
+
+		$folder = Folder::loadByUniqueCode($folderUniqueCode);
+		// Folder links delegate writes to another object.
+		if ($folder === null || $folder->getUniqueCode() !== $folderUniqueCode || $folder->isDeleted() || $folder->isLink())
+		{
+			return null;
+		}
+
+		$folderId = (int)$folder->getId();
+		$items = $this->bindItemsToFolder($folderId);
+		$storage = $folder->getStorage();
+		if ($items === null || $storage === null)
+		{
+			return null;
+		}
+
+		$folderResolver = $this->folderResolver
+			?? ServiceLocator::getInstance()->get('disk.dockedUpload.folderResolver');
+		$hasDirectAccess = $folderResolver->canAddToFolder($folder, $storage, $this->userId);
+		if (!$hasDirectAccess && !$folderResolver->canAddToUnifiedLinkFolder($folder, $this->userId, $folderId))
+		{
+			return null;
+		}
+
+		$blockByObjectId = [];
+		if ($folderResolver->isAccessRestricted($this->userId))
+		{
+			$blockByObjectId[$folderId] = DisplayStatusResolver::ERROR_RESTRICTION;
+		}
+		elseif ($folderResolver->isCommonStorageBlocked($storage))
+		{
+			$blockByObjectId[$folderId] = DisplayStatusResolver::ERROR_COMMON_STORAGE_BLOCKED;
+		}
+
+		return [
+			$items,
+			[$folderId => (int)$storage->getId()],
+			$blockByObjectId,
+			$hasDirectAccess ? null : $folderId,
+			$blockByObjectId === [] ? $storage : null,
+		];
+	}
+
+	/** @return array<int, array<string, mixed>>|null */
+	private function bindItemsToFolder(int $folderId): ?array
+	{
+		$items = [];
+		foreach ($this->items as $raw)
+		{
+			if (
+				!is_array($raw)
+				|| ($raw['type'] ?? ItemType::File->value) !== ItemType::File->value
+				|| isset($raw['targetFileId'])
+				|| isset($raw['parentClientId'])
+				|| ($raw['relativePath'] ?? '') !== ''
+			)
+			{
+				return null;
+			}
+
+			$targetFolderId = array_key_exists('targetFolderId', $raw) ? $raw['targetFolderId'] : $folderId;
+			if ($targetFolderId !== $folderId && $targetFolderId !== (string)$folderId)
+			{
+				return null;
+			}
+
+			$raw['targetFolderId'] = $folderId;
+			$items[] = $raw;
+		}
+
+		return $items === [] ? null : $items;
 	}
 
 	/**
@@ -459,12 +594,13 @@ class CreateQueueCommand extends AbstractCommand
 	{
 		$type = ItemType::tryFrom((string)($raw['type'] ?? '')) ?? ItemType::File;
 		$size = isset($raw['size']) ? (int)$raw['size'] : null;
+		$name = (string)($raw['name'] ?? '');
 
 		$item = (new DockedUploadItem())
 			->setQueueId($queueId)
 			->setItemType($type)
 			->setStatus(ItemStatus::Pending)
-			->setName((string)($raw['name'] ?? ''))
+			->setName($name)
 			->setSize($size)
 			->setTargetFolderId(isset($raw['targetFolderId']) ? (int)$raw['targetFolderId'] : null)
 			->setStorageId(self::resolveItemStorageId($raw, $storageIdByObjectId))
@@ -494,6 +630,17 @@ class CreateQueueCommand extends AbstractCommand
 			?? $accessBlock
 			?? $pathRejection
 		;
+		if (
+			$rejection === null
+			&& $type === ItemType::File
+			&& ($item->getTargetFileId() ?? 0) <= 0
+			&& $item->getTempToken() === null
+			&& !File::getFormatPolicyService()->isAllowed($name, WriteOperationContext::UserUpload, $this->userId)
+				->isSuccess()
+		)
+		{
+			$rejection = DisplayStatusResolver::ERROR_FORMAT_RESTRICTED;
+		}
 		if ($rejection !== null)
 		{
 			$item->setStatus(ItemStatus::Failed)->setErrorCode($rejection);

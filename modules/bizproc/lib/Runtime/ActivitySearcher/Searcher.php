@@ -27,6 +27,7 @@ class Searcher
 	private const AI_DESCRIPTION_FILE_NAME = '.ai.php';
 	private const LOGGER_ID = 'bizproc.runtime.activity_searcher';
 	private const MODULE_ACTIVITY_DIR = '/install/activities/bitrix/';
+	private const MAX_REMEMBERED_DOCUMENT_TYPES = 8;
 
 	/** Lower-cased: matched against a normalized activity code. {@see self::isNamedAsTrigger()} */
 	private const LEGACY_TRIGGER_CODE_SUFFIX = 'trigger';
@@ -50,20 +51,23 @@ class Searcher
 	/** @var array<string, string|null> */
 	private array $ownerModuleIds = [];
 
-	/** The document type the descriptions of searchByType() are remembered for. {@see self::$typeSearchDescriptions} */
+	/** The document type of the last searchByType(), the one {@see self::$typeSearchDescriptions} belongs to. */
 	private ?array $typeSearchDocumentType = null;
 
 	/**
-	 * Descriptions included by searchByType(), as `.description.php` returned them, by the full path of the
-	 * activity folder. One document type at a time: a search for another one forgets them all, because the file
-	 * reads $documentType. A throwing file and a file returning no description are not remembered - they are
-	 * included on every search. An edit of an included file shows on a new instance or after the document type
-	 * changes; until then a description keeps the options and feature flags its file read when included.
+	 * Descriptions included by searchByType() for the document type of the last search, as `.description.php`
+	 * returned them, by the full path of the activity folder. The instance keeps such a set per document type,
+	 * because the file reads $documentType, and no more than 8 document types: the least recently searched one
+	 * is forgotten first. A throwing file and a file returning no description are not remembered - they are
+	 * included on every search. An edit of an included file, a feature flag or an option shows on a new instance
+	 * or after its document type is forgotten; until then a description keeps what its file read when included.
 	 * Searches work on a shallow copy, with the caveat of copyOfFileDescription().
 	 *
 	 * @var array<string, ActivityDescription>
 	 */
 	private array $typeSearchDescriptions = [];
+
+	private array $typeSearchDescriptionsByDocumentType = [];
 
 	private ?LoggerInterface $logger = null;
 
@@ -72,17 +76,28 @@ class Searcher
 	public function __construct(?UnifiedPanelDescriptorProvider $unifiedPanelDescriptorProvider = null)
 	{
 		$this->unifiedPanelDescriptorProvider = $unifiedPanelDescriptorProvider;
+		$this->folders = $this->getFolders();
 
+		Loader::requireModule('ui');
+	}
+
+	/**
+	 * Folders holding activities, read once by the constructor. An activity of an earlier folder hides
+	 * the activity of the same code in a later one.
+	 *
+	 * @return string[]
+	 */
+	protected function getFolders(): array
+	{
 		$root = $_SERVER['DOCUMENT_ROOT'];
-		$this->folders = [
+
+		return [
 			$root . '/local/activities',
 			$root . '/local/activities/custom',
 			$root . BX_ROOT . '/activities/custom',
 			$root . BX_ROOT . '/activities/bitrix',
 			$root . BX_ROOT . '/modules/bizproc/activities',
 		];
-
-		Loader::requireModule('ui');
 	}
 
 	private function getLogger(): LoggerInterface
@@ -112,11 +127,7 @@ class Searcher
 			\CBPHelper::flatten($type),
 		);
 
-		if ($documentType !== $this->typeSearchDocumentType)
-		{
-			$this->typeSearchDescriptions = [];
-			$this->typeSearchDocumentType = $documentType;
-		}
+		$this->selectTypeSearchDocumentType($documentType);
 
 		$activities = new Activities();
 		foreach ($this->folders as $folder)
@@ -184,6 +195,32 @@ class Searcher
 		}
 
 		return $activities;
+	}
+
+	private function selectTypeSearchDocumentType(?array $documentType): void
+	{
+		$key = serialize($documentType);
+		$previousKey = serialize($this->typeSearchDocumentType);
+		if ($key === $previousKey && array_key_exists($key, $this->typeSearchDescriptionsByDocumentType))
+		{
+			return;
+		}
+
+		if (array_key_exists($previousKey, $this->typeSearchDescriptionsByDocumentType))
+		{
+			$this->typeSearchDescriptionsByDocumentType[$previousKey] = $this->typeSearchDescriptions;
+		}
+
+		$this->typeSearchDescriptions = $this->typeSearchDescriptionsByDocumentType[$key] ?? [];
+		$this->typeSearchDocumentType = $documentType;
+
+		unset($this->typeSearchDescriptionsByDocumentType[$key]);
+		$this->typeSearchDescriptionsByDocumentType[$key] = [];
+		if (count($this->typeSearchDescriptionsByDocumentType) > self::MAX_REMEMBERED_DOCUMENT_TYPES)
+		{
+			$leastRecentKey = array_key_first($this->typeSearchDescriptionsByDocumentType);
+			unset($this->typeSearchDescriptionsByDocumentType[$leastRecentKey]);
+		}
 	}
 
 	private function copyOfTypeSearchDescription(
@@ -683,7 +720,7 @@ class Searcher
 			return true;
 		}
 
-		$this->loadLocalization($dirPath, static::AI_DESCRIPTION_FILE_NAME);
+		$this->loadLocalization($dirPath, self::AI_DESCRIPTION_FILE_NAME);
 		include_once($filePath);
 
 		return true;
@@ -767,7 +804,7 @@ class Searcher
 	{
 		foreach ($this->folders as $folder)
 		{
-			$fileName = $folder . '/' . $code . '/' . static::AI_DESCRIPTION_FILE_NAME;
+			$fileName = $folder . '/' . $code . '/' . self::AI_DESCRIPTION_FILE_NAME;
 			if (IO\File::isFileExists($fileName))
 			{
 				return [$fileName, $folder . '/' . $code];

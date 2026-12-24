@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Grid\WorkflowTemplates\Filter;
 
+use Bitrix\Bizproc\Internal\Grid\Filter\EmployeeSelectorEntities;
 use Bitrix\Main\Localization\Loc;
 
 class WorkflowTemplateListFilter
@@ -58,15 +59,7 @@ class WorkflowTemplateListFilter
 					'multiple' => 'N',
 					'dialogOptions' => [
 						'context' => 'filter',
-						'entities' => [
-							[
-								'id' => 'user',
-								'options' => [
-									'intranetUsersOnly' => true,
-									'inviteEmployeeLink' => false,
-								],
-							],
-						],
+						'entities' => EmployeeSelectorEntities::get(),
 					],
 				],
 			],

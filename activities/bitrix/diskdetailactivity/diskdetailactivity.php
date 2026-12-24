@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Disk\Driver;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -9,7 +10,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPDiskDetailActivity extends CBPActivity
+class CBPDiskDetailActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	public function __construct($name)
 	{
@@ -178,6 +179,12 @@ class CBPDiskDetailActivity extends CBPActivity
 			}
 		}
 
+		// The node form saves a list; the legacy dialog holds one object and shows the first of the list.
+		if (is_array($currentValues['source_id'] ?? null))
+		{
+			$currentValues['source_id'] = array_values($currentValues['source_id'])[0] ?? '';
+		}
+
 		if (
 			empty($currentValues['source_id'])
 			&& isset($currentValues['source_id_x'])
@@ -209,15 +216,28 @@ class CBPDiskDetailActivity extends CBPActivity
 	{
 		$arErrors = [];
 
-		$properties = ['SourceId' => $currentValues['source_id']];
-
-		if (
-			empty($properties['SourceId'])
-			&& isset($currentValues['source_id_x'])
-			&& CBPDocument::isExpression($currentValues['source_id_x'])
-		)
+		if (self::isMapForm($currentValues))
 		{
-			$properties['SourceId'] = $currentValues['source_id_x'];
+			$properties = ['SourceId' => self::extractMapSourceId($documentType, $currentValues, $arErrors)];
+			if (count($arErrors) > 0)
+			{
+				return false;
+			}
+		}
+		else
+		{
+			$sourceId = $currentValues['source_id'] ?? null;
+
+			if (
+				empty($sourceId)
+				&& isset($currentValues['source_id_x'])
+				&& CBPDocument::isExpression($currentValues['source_id_x'])
+			)
+			{
+				$sourceId = $currentValues['source_id_x'];
+			}
+
+			$properties = ['SourceId' => self::keepRestOfSavedList($arWorkflowTemplate, $activityName, $sourceId)];
 		}
 
 		$arErrors = self::validateProperties(
@@ -234,5 +254,83 @@ class CBPDiskDetailActivity extends CBPActivity
 		$arCurrentActivity['Properties'] = $properties;
 
 		return true;
+	}
+
+	public static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		return [
+			'SourceId' => [
+				'Name' => Loc::getMessage('BPDD_PD_SOURCE_ID') ?? '',
+				'Description' => Loc::getMessage('BPDD_PD_SOURCE_ID_DESCR') ?? '',
+				'FieldName' => 'source_id',
+				'Type' => FieldType::INT,
+				'Required' => true,
+				'Multiple' => true,
+				'AllowSelection' => true,
+			],
+		];
+	}
+
+	/**
+	 * The node form posts the map field: a list of identifiers and the expression of the selector apart
+	 * (source_id_text). The legacy dialog posts one identifier and the expression in source_id_x.
+	 */
+	private static function isMapForm(array $currentValues): bool
+	{
+		return is_array($currentValues['source_id'] ?? null) || array_key_exists('source_id_text', $currentValues);
+	}
+
+	/**
+	 * The legacy dialog edits the first object of a list saved by the node form; the rest of the list is kept.
+	 */
+	private static function keepRestOfSavedList(array $template, string $activityName, mixed $sourceId): mixed
+	{
+		$activity = CBPWorkflowTemplateLoader::findActivityByName($template, $activityName);
+		$saved = $activity['Properties']['SourceId'] ?? null;
+		if (empty($sourceId) || !is_array($saved) || count($saved) < 2)
+		{
+			return $sourceId;
+		}
+
+		return array_merge([$sourceId], array_slice(array_values($saved), 1));
+	}
+
+	private static function extractMapSourceId(array $documentType, array $currentValues, array &$errors): array
+	{
+		$property = static::getPropertiesMap($documentType)['SourceId'];
+		$fieldType = CBPRuntime::getRuntime()
+			->getService('DocumentService')
+			->getFieldTypeObject($documentType, $property)
+		;
+		if (!$fieldType)
+		{
+			return [];
+		}
+
+		// The int field turns "12-5" into 12 and "-5" into an identifier no object has: check what was typed.
+		foreach ((array)($currentValues[$property['FieldName']] ?? []) as $typedId)
+		{
+			$typedId = is_scalar($typedId) ? trim((string)$typedId) : '';
+			if ($typedId !== '' && !CBPDocument::isExpression($typedId) && !preg_match('/\A0*[1-9]\d*\z/', $typedId))
+			{
+				$errors[] = [
+					'code' => 'ErrorValue',
+					'parameter' => 'SourceId',
+					'message' => Loc::getMessage('BPDD_SOURCE_ID_ERROR'),
+				];
+
+				return [];
+			}
+		}
+
+		$value = $fieldType->extractValue(['Field' => $property['FieldName']], $currentValues, $errors);
+
+		// Empty rows of the multiple field.
+		return array_values(array_filter(
+			is_array($value) ? $value : [],
+			static fn($id): bool => CBPDocument::isExpression($id) || (is_int($id) && $id > 0),
+		));
 	}
 }

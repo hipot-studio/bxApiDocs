@@ -76,7 +76,7 @@ class Invitation extends Controller
 	public function getAutoWiredParameters(): array
 	{
 		return [
-			$this->createDepartmentCollectionParameter(),
+			$this->createDepartmentCollectionParameter(allowTeams: true),
 			new ExactParameter(
 				InvitationCollection::class,
 				'invitations',

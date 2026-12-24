@@ -7,17 +7,20 @@ use Bitrix\Disk\Document;
 use Bitrix\Disk\Document\Models;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientFactory;
+use Bitrix\Disk\Document\OnlyOffice\OnlyOfficeHandler;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\DocumentChannelReporter;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\DocumentSaveService;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\KeptDocumentRecovery;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\RevokedOnKeyCheck;
+use Bitrix\Disk\Internal\Service\OnlyOffice\Save\TerminatedSessionCleaner;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SaveFailureCategory;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SaveTimingConfig;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SavingMarker;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SessionReportBuilder;
 use Bitrix\Disk\Internal\Service\Rights\RightsRevokeSessionTerminator;
+use Bitrix\Disk\Internal\Service\Trash\TrashSessionTerminator;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internal\Service\DocumentHeader\RenameService;
@@ -46,6 +49,7 @@ use Bitrix\Main\Request;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\Web\Uri;
 use Bitrix\Ui;
 use Psr\Log\LoggerInterface;
 
@@ -118,6 +122,7 @@ final class OnlyOffice extends Engine\Controller
 	/** @var array */
 	protected $documentSessions;
 	private $addExtendedErrorInfo = false;
+	private ?array $signedCallbackFields = null;
 	/**
 	 * A save the callback asked for left no new version behind: the write node refused it, or the
 	 * document could not be downloaded. Neither the answer nor the stored state may report such a
@@ -160,33 +165,48 @@ final class OnlyOffice extends Engine\Controller
 			new ExactParameter(
 				DocumentSession::class,
 				'documentSession',
-				function($className, $documentSessionHash) {
-					$liveSession = DocumentSession::load([
+				function($className, $documentSessionHash, $documentSessionId = null) {
+					// A request naming its session by id (the view of a participant going to edit) gets only
+					// that row; the callback of the editor server names none and works on the key as a whole.
+					$liveSession = DocumentSession::load(DocumentSession::narrowFilterToRequestedId([
 						'=EXTERNAL_HASH' => $documentSessionHash,
 						'!@STATUS' => Models\DocumentSessionTable::TERMINAL_STATUSES,
-					]);
+					], $documentSessionId));
 					if ($liveSession)
 					{
 						return $liveSession;
 					}
 
 					// A session waiting for its drop after a revoke of rights neither saves nor downloads the document,
-					// and while one is on the key, nothing else stands for it.
-					$hasDropPendingSession = Models\DocumentSessionTable::getCount([
+					// and while one is on the key, nothing else stands for it, whether the file is in the trash or not.
+					$dropPendingSession = DocumentSession::load(DocumentSession::narrowFilterToRequestedId([
 						'=EXTERNAL_HASH' => $documentSessionHash,
 						'=STATUS' => DocumentSession::STATUS_DROP_PENDING,
-					]) > 0;
-					if ($hasDropPendingSession)
+					], $documentSessionId));
+					if ($dropPendingSession)
 					{
 						return null;
 					}
 
 					// A terminated session stands for the key only when nothing else is left on it:
 					// the final callback of the editor server has to find it.
-					return DocumentSession::load([
+					$terminatedSession = DocumentSession::load(DocumentSession::narrowFilterToRequestedId([
 						'=EXTERNAL_HASH' => $documentSessionHash,
 						'=STATUS' => DocumentSession::STATUS_TERMINATED,
-					]);
+					], $documentSessionId));
+
+					// The editors of a file the trash ended keep the right to save: the final save of the key is written
+					// while its drop waits as well.
+					$endedSession = $terminatedSession ?? DocumentSession::load(
+						DocumentSession::narrowFilterToRequestedId([
+							'=EXTERNAL_HASH' => $documentSessionHash,
+							'=STATUS' => DocumentSession::STATUS_DROP_PENDING_KEEPS_SAVE,
+						], $documentSessionId),
+					);
+
+					// An ended record may outlive its file deleted for good: a failed drop brings it back while the
+					// open transaction of the deletion has already taken the sessions of the file.
+					return $endedSession?->getFile() !== null ? $endedSession : null;
 				}
 			),
 			new ExactParameter(
@@ -210,27 +230,29 @@ final class OnlyOffice extends Engine\Controller
 
 	public function configureActions()
 	{
+		$openDocumentFilters = [
+			'-prefilters' => [Csrf::class, Document\OnlyOffice\Filters\OnlyOfficeEnabled::class],
+			'+prefilters' => [new Document\OnlyOffice\Filters\OnlyOfficeEnabled(allowVibeofficeOpen: true)],
+		];
+
 		return [
 			'handleEndOfTrialFeature' => [
 				'+prefilters' => [
 					new CloseSession(),
 				],
 			],
-			'loadDocumentEditor' => [
-				'-prefilters' => [Csrf::class],
-			],
+			'loadDocumentEditor' => $openDocumentFilters,
 			'loadCreateDocumentEditor' => [
 				'-prefilters' => [Csrf::class],
 			],
 			'createDocument' => [
 				'-prefilters' => [Csrf::class],
 			],
-			'loadDocumentViewer' => [
-				'-prefilters' => [Csrf::class],
-			],
+			'loadDocumentViewer' => $openDocumentFilters,
 			'loadDocumentEditorByViewSession' => [
-				'-prefilters' => [Csrf::class],
+				'-prefilters' => $openDocumentFilters['-prefilters'],
 				'+prefilters' => [
+					new Document\OnlyOffice\Filters\OnlyOfficeEnabled(allowVibeofficeOpen: true),
 					(new Document\OnlyOffice\Filters\DocumentSessionCheck())
 						->enableOwnerCheck()
 						->enableHashCheck(function(){
@@ -306,7 +328,10 @@ final class OnlyOffice extends Engine\Controller
 					new Document\OnlyOffice\Filters\OnlyOfficeEnabled(),
 					new ContentType([ContentType::JSON]),
 					new Document\OnlyOffice\Filters\Authorization(
-						ServiceLocator::getInstance()->get('disk.onlyofficeConfiguration')->getSecretKey()
+						ServiceLocator::getInstance()->get('disk.onlyofficeConfiguration')->getSecretKey(),
+						receiveSignedCallbackFields: function (array $fields): void {
+							$this->signedCallbackFields = $fields;
+						},
 					),
 				],
 			],
@@ -436,7 +461,7 @@ final class OnlyOffice extends Engine\Controller
 			return null;
 		}
 
-		if ($this->isRevokedOnKey($session))
+		if ($this->isRevokedOnKey($session) || $this->isEditingOfFileInTrash($session))
 		{
 			return null;
 		}
@@ -451,7 +476,7 @@ final class OnlyOffice extends Engine\Controller
 
 		// A key kept after a rejected save or an interrupted session is exactly the key the user comes
 		// back to with a broken file: the editing behind it is over, but the document is still its own.
-		if ($documentInfo->isFinished() && !$this->keepsDocumentKey($documentInfo))
+		if ($documentInfo->isFinished() && !$documentInfo->keepsOnlyOfficeEditorContent())
 		{
 			$this->addError(new Error("Session {$session->getId()} is already finished."));
 
@@ -461,13 +486,8 @@ final class OnlyOffice extends Engine\Controller
 		$session->setAsBroken();
 		Models\DocumentSessionTable::markAsBrokenByHash($session->getExternalHash());
 
-		$restoreDocumentInteractionUrl = UrlManager::getInstance()->createByController(new DocumentService(), 'restoreDocumentInteraction', [
-			'documentSessionHash' => $session->getExternalHash(),
-			'documentSessionId' => $session->getId(),
-		]);
-
 		return [
-			'link' => $restoreDocumentInteractionUrl,
+			'link' => $this->getRestoreLink($session),
 		];
 	}
 
@@ -480,7 +500,7 @@ final class OnlyOffice extends Engine\Controller
 			return null;
 		}
 
-		if ($this->isRevokedOnKey($session))
+		if ($this->isRevokedOnKey($session) || $this->isEditingOfFileInTrash($session))
 		{
 			return null;
 		}
@@ -504,9 +524,22 @@ final class OnlyOffice extends Engine\Controller
 		// key it knows. A new key would open the copy Disk holds - the one without the lost editing.
 		// Both of those statuses are finished ones, so the order against $force decides nothing: $force
 		// only lets an unfinished session through, and an unfinished session has no kept key to come back to.
-		if ($this->keepsDocumentKey($documentInfo))
+		if ($documentInfo->keepsOnlyOfficeEditorContent())
 		{
 			return $this->makeSessionAnswer($session);
+		}
+
+		$file = $session->getFile();
+		if ($file && Driver::getInstance()->getDocumentHandlersManager()->shouldOpenOnlyOfficeFileInVibeoffice($file))
+		{
+			if (!$documentInfo->isFinished())
+			{
+				$this->addError(new Error("Session {$session->getId()} in status {$documentInfo->getContentStatus()}"));
+
+				return null;
+			}
+
+			return $this->makeSessionAnswer($session, $this->getRestoreLink($session));
 		}
 
 		$newSession = $session->cloneWithNewHash($session->getUserId());
@@ -542,25 +575,44 @@ final class OnlyOffice extends Engine\Controller
 	}
 
 	/**
-	 * Whether the document behind the session is still the one the editor server holds, so the next
-	 * opening has to come back to the same key instead of starting over on the copy Disk has.
+	 * Refuses the editing of a file in the trash can by a session of it: the owner and the editors keep their rights
+	 * on such a file, so the rights alone would open again the editing the deletion ended.
 	 */
-	private function keepsDocumentKey(Models\DocumentInfo $documentInfo): bool
+	private function isEditingOfFileInTrash(Models\DocumentSession $session): bool
 	{
-		return in_array(
-			$documentInfo->getContentStatus(),
-			[
-				Models\DocumentInfo::CONTENT_STATUS_SAVE_REJECTED,
-				Models\DocumentInfo::CONTENT_STATUS_INTERRUPTED,
-			],
-			true,
-		);
+		$isInTrash = $session->isEdit() && $this->isInTrash($session->getFile());
+		if ($isInTrash)
+		{
+			$this->addError(new Error("Session {$session->getId()} belongs to a file in the trash can."));
+		}
+
+		return $isInTrash;
 	}
 
-	private function makeSessionAnswer(Models\DocumentSession $session): array
+	/**
+	 * The trash can keeps the rights of the owner and of the editors, so a check of the rights does not tell a file
+	 * in it from a live one. A link is judged by its original: the editor opens the original.
+	 */
+	private function isInTrash(?Disk\File $file): bool
+	{
+		$realObject = $file?->getRealObject();
+
+		return $realObject instanceof Disk\BaseObject && $realObject->isDeleted();
+	}
+
+
+	private function getRestoreLink(Models\DocumentSession $session): Uri
+	{
+		return (new DocumentService())->getActionUri('restoreDocumentInteraction', [
+			'documentSessionHash' => $session->getExternalHash(),
+			'documentSessionId' => $session->getId(),
+		]);
+	}
+
+	private function makeSessionAnswer(Models\DocumentSession $session, ?Uri $link = null): array
 	{
 		/** @see \DiskFileEditorOnlyOfficeController::getSliderContentAction */
-		$link = UrlManager::getInstance()->create('getSliderContent', [
+		$link ??= UrlManager::getInstance()->create('getSliderContent', [
 			'c' => 'bitrix:disk.file.editor-onlyoffice',
 			'mode' => Router::COMPONENT_MODE_AJAX,
 			'documentSessionId' => $session->getId(),
@@ -701,6 +753,8 @@ final class OnlyOffice extends Engine\Controller
 
 		$payloadData = $payload->getData();
 		$status = $payloadData['status'];
+		$signedCallbackFields = $this->signedCallbackFields;
+		$this->signedCallbackFields = null;
 
 		$this->processRestrictionLogs($status, $payloadData);
 
@@ -733,6 +787,7 @@ final class OnlyOffice extends Engine\Controller
 
 			case self::STATUS_IS_READY_FOR_SAVE:
 			case self::STATUS_ERROR_WHILE_SAVING:
+				$this->terminateSessionsOfEditorsWithoutTheRight($documentSession, $payloadData);
 				$this->sendDocumentClosedWithChangesAnalytics($documentSession);
 				$documentInfo = $documentSession->getInfo();
 				$saveResult = $this->saveFinalDocument(
@@ -740,6 +795,7 @@ final class OnlyOffice extends Engine\Controller
 					$payloadData,
 					$processingStartedAt,
 					$documentInfo,
+					$signedCallbackFields,
 				);
 				$channelReport = $reportBuilder->buildSessionEndReport(
 					$documentSession,
@@ -760,10 +816,16 @@ final class OnlyOffice extends Engine\Controller
 
 			case self::STATUS_FORCE_SAVE:
 			case self::STATUS_ERROR_WHILE_FORCE_SAVING:
+				$this->terminateSessionsOfEditorsWithoutTheRight($documentSession, $payloadData);
 				// No mark of a save in progress here: an intermediate save is written while the people are
 				// still in the document, and a key with users in it never looks abandoned to a second opening.
 				$documentInfo = $documentSession->getInfo();
-				$saveResult = $this->saveDocument($documentSession, $payloadData, $processingStartedAt);
+				$saveResult = $this->saveDocument(
+					$documentSession,
+					$payloadData,
+					$processingStartedAt,
+					signedCallbackFields: $signedCallbackFields,
+				);
 				$this->markIntermediateSave($documentInfo, $saveResult->isSuccess());
 				$channelReport = $reportBuilder->buildIntermediateSaveReport(
 					$documentSession,
@@ -780,7 +842,44 @@ final class OnlyOffice extends Engine\Controller
 			$this->sendEventToDocumentChannel($documentSession, $channelCommand, $channelReport);
 		}
 
+		$isFinalCallback = in_array(
+			(int)$status,
+			[self::STATUS_IS_READY_FOR_SAVE, self::STATUS_ERROR_WHILE_SAVING, self::STATUS_CLOSE_WITHOUT_CHANGES],
+			true,
+		);
+		if ($isFinalCallback && !$this->asksForTheSaveAgain())
+		{
+			$this->removeTerminatedSessionsOfTheKey($documentSession);
+		}
+
 		return $this->makeCallbackResponse();
+	}
+
+	/**
+	 * The editor server closed the key: its terminated sessions, kept for this callback, are not needed any more,
+	 * see {@see TerminatedSessionCleaner}. The check of the rights reaches into the storage and the connectors of
+	 * other modules; whatever it throws, the callback is answered as it would be without it.
+	 */
+	private function removeTerminatedSessionsOfTheKey(Models\DocumentSession $documentSession): void
+	{
+		try
+		{
+			(new TerminatedSessionCleaner(ServiceLocator::getInstance()->get(RevokedOnKeyCheck::class)))
+				->removeAfterFinalCallback($documentSession->getExternalHash())
+			;
+		}
+		catch (\Throwable $exception)
+		{
+			// The key of the document is a secret of the session and never reaches the log.
+			$this->getSaveLogger()->error(
+				'Could not remove the terminated sessions of the key of the session {sessionId}: {message}',
+				[
+					'sessionId' => (int)$documentSession->getId(),
+					'objectId' => $documentSession->getObjectId(),
+					'message' => $exception->getMessage(),
+				],
+			);
+		}
 	}
 
 	/**
@@ -801,11 +900,14 @@ final class OnlyOffice extends Engine\Controller
 	 */
 	private function makeCallbackResponse(): Response\Json
 	{
-		$askAgain = $this->saveFailed && !$this->retryIsPointless;
-
 		return new Response\Json([
-			'error' => $askAgain ? self::CALLBACK_ERROR_SAVE_FAILED : self::CALLBACK_ERROR_NONE,
+			'error' => $this->asksForTheSaveAgain() ? self::CALLBACK_ERROR_SAVE_FAILED : self::CALLBACK_ERROR_NONE,
 		]);
+	}
+
+	private function asksForTheSaveAgain(): bool
+	{
+		return $this->saveFailed && !$this->retryIsPointless;
 	}
 
 	/**
@@ -908,7 +1010,7 @@ final class OnlyOffice extends Engine\Controller
 		if ($documentInfo)
 		{
 			// Read before the state is written over: it is the only trace of a document the editor server kept.
-			$wasDocumentKept = $this->keepsDocumentKey($documentInfo);
+			$wasDocumentKept = $documentInfo->keepsOnlyOfficeEditorContent();
 
 			$documentInfo->markAsEditing();
 			$documentInfo->setUserCount(count($onlineUsers));
@@ -920,7 +1022,11 @@ final class OnlyOffice extends Engine\Controller
 		}
 
 		$revokedOnKeyCheck = ServiceLocator::getInstance()->get(RevokedOnKeyCheck::class);
+		// The owner and the editors of a file in the trash can keep their rights on it: a person coming back to its
+		// key is judged by the deletion, not by the rights. The final save after the drop is written as before.
+		$isInTrash = $this->isInTrash($documentSession->getFile());
 		$connectedUsers = [];
+		$usersToDropFromTrash = [];
 		$hasReturnWithoutRight = false;
 		foreach ($actions as $action)
 		{
@@ -940,19 +1046,32 @@ final class OnlyOffice extends Engine\Controller
 
 			// The rights are asked only on a connect: of a person with an ended session on the key, and of one
 			// whose inactive session becomes active again below. The former may have no other session on the
-			// key, so he is judged before the one he is bound to.
+			// key, so he is judged before the one he is bound to. On a file in the trash a connect of an editor is a
+			// return without the right, while a viewer keeps the view; an inactive session the termination of the
+			// trash left alone is ended below, with the rest of the document.
 			$isRevoked =
 				$type === self::ACTION_TYPE_CONNECT
-				&& $revokedOnKeyCheck->isRevokedAmong(
-					$this->terminatedSessionsByUser[$userId] ?? [],
-					$this->liveSessionsByUser[$userId] ?? [],
+				&& (
+					($isInTrash && !$userSession?->isNonActive() && !$this->isOnlyViewerOnKey($userId))
+					|| $revokedOnKeyCheck->isRevokedAmong(
+						$this->terminatedSessionsByUser[$userId] ?? [],
+						$this->liveSessionsByUser[$userId] ?? [],
+					)
 				)
 			;
 
 			if ($isRevoked)
 			{
-				// A person whose editing was taken away came back with an old config of the editor.
-				$this->dropUserFromDocument($documentSession, $userId);
+				// A person whose editing was taken away came back with an old config of the editor. The people
+				// of a file in the trash go with one drop of the key.
+				if ($isInTrash)
+				{
+					$usersToDropFromTrash[$userId] = $userId;
+				}
+				else
+				{
+					$this->dropUsersFromDocument($documentSession, [$userId]);
+				}
 
 				continue;
 			}
@@ -975,16 +1094,74 @@ final class OnlyOffice extends Engine\Controller
 				// Coming back without the right - by every session of his on the key - he is ended the way a
 				// revoke ends him: by the termination of the sessions of the document, once a callback. The right
 				// is asked before the session is active again, so that a check which fails leaves it inactive.
-				$isReturnWithoutRight = $revokedOnKeyCheck->isRevoked(
+				$isReturnWithoutRight = ($isInTrash && $userSession->isEdit()) || $revokedOnKeyCheck->isRevoked(
 					$this->liveSessionsByUser[$userId] ?? [$userSession],
 				);
 				$userSession->setAsActive();
 				if ($isReturnWithoutRight && !$hasReturnWithoutRight)
 				{
 					$hasReturnWithoutRight = true;
-					$this->terminateSessionsAfterReturn($documentSession);
+					if ($isInTrash)
+					{
+						$this->terminateAllSessionsOfTheDocument($documentSession);
+					}
+					else
+					{
+						$this->terminateSessionsOfTheDocument($documentSession);
+					}
 				}
 			}
+		}
+
+		if ($usersToDropFromTrash !== [])
+		{
+			$this->dropUsersFromDocument($documentSession, array_values($usersToDropFromTrash));
+		}
+	}
+
+	/**
+	 * A save of a key with an editor whose session is open while he has lost the right: the pass of the revoke has
+	 * not reached the document yet - the rest of a large subtree waits for an agent. The edits of a save cannot be
+	 * told apart by the time they were made, so the save is written, as the final save after a drop is, and the
+	 * sessions of the document are ended right after the response, apart from the queue of the revoke: the editor
+	 * takes no more edits (Bitrix24 task 794050). A save of a key already ended is the one the drop left.
+	 *
+	 * The check reaches into the rights of the storage and the connectors of other modules. Whatever it throws, the
+	 * save is still written: a failed callback is handed over again, and a failure that repeats would cost the edits.
+	 */
+	private function terminateSessionsOfEditorsWithoutTheRight(
+		Models\DocumentSession $documentSession,
+		array $payloadData,
+	): void
+	{
+		if ($documentSession->isTerminal())
+		{
+			return;
+		}
+
+		$userIds = array_values(array_unique(array_filter(array_map('intval', (array)($payloadData['users'] ?? [])))));
+		try
+		{
+			$hasEditorWithoutTheRight = ServiceLocator::getInstance()
+				->get(RevokedOnKeyCheck::class)
+				->hasLiveEditorWithoutTheRight($documentSession->getExternalHash(), $userIds)
+			;
+			if ($hasEditorWithoutTheRight)
+			{
+				$this->terminateSessionsOfTheDocument($documentSession);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			// The key of the document is a secret of the session and never reaches the log.
+			$this->getSaveLogger()->error(
+				'Could not check the rights of the editors of the session {sessionId} before its save: {message}',
+				[
+					'sessionId' => (int)$documentSession->getId(),
+					'objectId' => $documentSession->getObjectId(),
+					'message' => $exception->getMessage(),
+				],
+			);
 		}
 	}
 
@@ -992,7 +1169,7 @@ final class OnlyOffice extends Engine\Controller
 	 * The sessions of the document are gone over after the response, as after a revoke, once a callback: the first
 	 * drop of an editor keeps the final save of the key, and a drop the server does not take is repeated.
 	 */
-	private function terminateSessionsAfterReturn(Models\DocumentSession $documentSession): void
+	private function terminateSessionsOfTheDocument(Models\DocumentSession $documentSession): void
 	{
 		$file = $documentSession->getFile();
 		if ($file instanceof Disk\BaseObject)
@@ -1002,6 +1179,45 @@ final class OnlyOffice extends Engine\Controller
 				(int)$documentSession->getUserId(),
 			);
 		}
+	}
+
+	/**
+	 * The editing sessions of a file in the trash are ended whatever the rights are, after the response, once a
+	 * callback, by the terminator of the trash: the rights of the owner and of the editors survive the deletion, so
+	 * the termination of a revoke would end none of them. The views are left alone: the viewing of a file in the
+	 * trash is allowed. Whether the file is still in the trash is asked when it runs.
+	 */
+	private function terminateAllSessionsOfTheDocument(Models\DocumentSession $documentSession): void
+	{
+		$realObject = $documentSession->getFile()?->getRealObject();
+		if ($realObject instanceof Disk\File)
+		{
+			ServiceLocator::getInstance()->get(TrashSessionTerminator::class)->scheduleEditingFor(
+				$realObject,
+				(int)$documentSession->getUserId(),
+			);
+		}
+	}
+
+	/**
+	 * Whether all the rows of the person on the key of the callback are viewing ones. A person with no row at all is
+	 * not a viewer: nothing lets him into the key.
+	 */
+	private function isOnlyViewerOnKey(int $userId): bool
+	{
+		$sessions = array_merge(
+			$this->terminatedSessionsByUser[$userId] ?? [],
+			$this->liveSessionsByUser[$userId] ?? [],
+		);
+		foreach ($sessions as $session)
+		{
+			if ($session->isEdit())
+			{
+				return false;
+			}
+		}
+
+		return $sessions !== [];
 	}
 
 	private function hasConnectedUser(array $actions): bool
@@ -1046,22 +1262,25 @@ final class OnlyOffice extends Engine\Controller
 		return $byUser;
 	}
 
-	private function dropUserFromDocument(DocumentSession $documentSession, int $userId): void
+	/**
+	 * @param int[] $userIds
+	 */
+	private function dropUsersFromDocument(DocumentSession $documentSession, array $userIds): void
 	{
 		try
 		{
 			CommandServiceClientFactory::createCommandServiceClient()->drop(
 				$documentSession->getExternalHash(),
-				[(string)$userId],
+				array_map('strval', $userIds),
 			);
 		}
 		catch (\Throwable $exception)
 		{
 			// The key of the document is a secret of the session and never reaches the log.
 			$this->getSaveLogger()->error(
-				'Could not drop the user {userId} from the document of the session {sessionId}: {message}',
+				'Could not drop the users {userId} from the document of the session {sessionId}: {message}',
 				[
-					'userId' => $userId,
+					'userId' => implode(', ', $userIds),
 					'sessionId' => (int)$documentSession->getId(),
 					'objectId' => $documentSession->getObjectId(),
 					'message' => $exception->getMessage(),
@@ -1133,6 +1352,7 @@ final class OnlyOffice extends Engine\Controller
 		array $payloadData,
 		float $processingStartedAt,
 		?Models\DocumentInfo $documentInfo,
+		?array $signedCallbackFields,
 	): Result
 	{
 		$this->warnAboutFinalCallbackOfFinishedKey($documentSession, $documentInfo);
@@ -1154,6 +1374,7 @@ final class OnlyOffice extends Engine\Controller
 				$payloadData,
 				$processingStartedAt,
 				$renewMarkBeforeWrite,
+				$signedCallbackFields,
 			);
 			if ($saveResult->isSuccess())
 			{
@@ -1229,6 +1450,7 @@ final class OnlyOffice extends Engine\Controller
 		array $payloadData,
 		float $processingStartedAt,
 		?\Closure $beforeWrite = null,
+		?array $signedCallbackFields = null,
 	): Result
 	{
 		$serviceLocator = ServiceLocator::getInstance();
@@ -1242,6 +1464,7 @@ final class OnlyOffice extends Engine\Controller
 				$processingStartedAt,
 				$beforeWrite,
 				$this->buildEditingSessionWriteOptions($documentSession),
+				$signedCallbackFields,
 			)
 		;
 
@@ -1481,6 +1704,42 @@ final class OnlyOffice extends Engine\Controller
 			return null;
 		}
 
+		// The owner of a file in the trash can keeps the right to edit it.
+		if ($this->isInTrash($documentSession->getFile()))
+		{
+			return $this->showNotFoundPageAction();
+		}
+
+		$file = $documentSession->getFile();
+		if ($file && Driver::getInstance()->getDocumentHandlersManager()->shouldOpenOnlyOfficeFileInVibeoffice($file))
+		{
+			$context = $documentSession->getContextRaw() !== null ? $documentSession->getContext() : null;
+			if (
+				$context?->getExternalLinkId() !== null
+				|| $documentSession->getExternalLinkId() !== null
+				|| ($context?->getAttachedObjectId() !== null && $context->getAttachedObject() === null)
+				|| ($documentSession->isVersion() && $documentSession->getVersion() === null)
+			)
+			{
+				return $this->showNotFoundPageAction();
+			}
+
+			$action = $documentSession->isVersion() ? 'loadDocumentViewer' : 'loadDocumentEditor';
+			$url = UrlManager::getInstance()->create('disk.api.vibeoffice.' . $action, [
+				'objectId' => $file->getId(),
+				'versionId' => $documentSession->getVersionId(),
+				'attachedObjectId' => $context?->getAttachedObjectId(),
+				'requireAttachment' => $context?->getAttachedObjectId() !== null,
+			]);
+
+			return $this->redirectTo($url);
+		}
+
+		if (!OnlyOfficeHandler::isEnabled())
+		{
+			return $this->showNotFoundPageAction();
+		}
+
 		$createdSession = $documentSession->createEditSession();
 		if (!$createdSession)
 		{
@@ -1542,12 +1801,13 @@ final class OnlyOffice extends Engine\Controller
 			}
 		}
 
-		if (!$canEdit)
+		$file = $object ?? $attachedObject?->getFile();
+		// The owner and the editors of a file in the trash can keep their rights on it.
+		if (!$canEdit || $this->isInTrash($file))
 		{
 			return $this->showNotFoundPageAction();
 		}
 
-		$file = $object ?? $attachedObject?->getFile();
 		$lock = Disk\Configuration::isEnabledObjectLock() ? $file?->getLock() : null;
 		$sessionType = $lock && $lock->isExclusive() && !$lock->canUnlock(User::resolveUserId($this->getCurrentUser()))
 			? DocumentSession::TYPE_VIEW
@@ -1586,6 +1846,11 @@ final class OnlyOffice extends Engine\Controller
 		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL
 	): ?HttpResponse
 	{
+		if ($version === null && (int)$this->getRequest()->get('versionId') > 0)
+		{
+			return $this->showNotFoundPageAction();
+		}
+
 		if ($object && $version && $object->getId() != $version->getObjectId())
 		{
 			$object = null;
@@ -1679,7 +1944,43 @@ final class OnlyOffice extends Engine\Controller
 			return null;
 		}
 
-		$trackedObjectManager = Driver::getInstance()->getTrackedObjectManager();
+		$driver = Driver::getInstance();
+		if ($driver->getDocumentHandlersManager()->shouldOpenOnlyOfficeFileInVibeoffice($file))
+		{
+			$view = $type === DocumentSession::TYPE_VIEW;
+			if ($uls !== null)
+			{
+				$options = [
+					'attachedId' => $attachedObject?->getId(),
+					'exactMode' => true,
+					'additionalQueryParams' => $this->unifiedLinkUrl->addUlsToParams([], $uls),
+				];
+				$urlManager = $driver->getUrlManager();
+				$url = $view
+					? $urlManager->getUnifiedLink($file, $options)
+					: $urlManager->getUnifiedEditLink($file, $options);
+
+				return $this->redirectTo($url);
+			}
+
+			$action = $view ? 'loadDocumentViewer' : 'loadDocumentEditor';
+			$url = UrlManager::getInstance()->create('disk.api.vibeoffice.' . $action, [
+				'objectId' => $object?->getId(),
+				'versionId' => $version?->getId(),
+				'attachedObjectId' => $attachedObject?->getId(),
+				'editorMode' => $editorMode,
+				'requireAttachment' => $attachedObject !== null,
+			]);
+
+			return $this->redirectTo($url);
+		}
+
+		if (!OnlyOfficeHandler::isEnabled())
+		{
+			return $this->showNotFoundPageAction();
+		}
+
+		$trackedObjectManager = $driver->getTrackedObjectManager();
 		if ($attachedObject)
 		{
 			$trackedObjectManager->pushAttachedObject($this->getCurrentUser()->getId(), $attachedObject, true);

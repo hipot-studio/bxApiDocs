@@ -8,11 +8,7 @@ use Bitrix\StaffTrack\Internal\Geo\Distance;
 use Bitrix\StaffTrack\Internal\Repository\Delivery\StopRepository;
 
 /**
- * The order of the stops of a driver's list (AC-043): the stops with a window go by its start, the identifier on a
- * tie; the stops without a window follow, each next one the nearest to the stop before; the stops without a window
- * and without coordinates close the list by identifier. Overlapping windows are not checked.
- *
- * @phpstan-import-type StoredStop from StopRepository
+ * @phpstan-import-type SheetStop from StopRepository
  */
 class ListOrder
 {
@@ -22,10 +18,102 @@ class ListOrder
 	/**
 	 * Returns the stops in the order of the list.
 	 *
-	 * @param list<StoredStop> $stops
-	 * @return list<StoredStop>
+	 * @template T of SheetStop
+	 * @param list<T> $stops
+	 * @return list<T>
 	 */
-	public function sort(array $stops): array
+	public function sort(array $stops, bool $keepsManualOrder = true): array
+	{
+		$positioned = [];
+		$issuedByIssue = [];
+		$notIssued = [];
+		foreach ($stops as $stop)
+		{
+			$issueId = $stop['issueId'];
+			if ($keepsManualOrder && $this->hasManualPosition($stop))
+			{
+				$positioned[] = $stop;
+			}
+			elseif ($issueId === null)
+			{
+				$notIssued[] = $stop;
+			}
+			else
+			{
+				$issuedByIssue[$issueId][] = $stop;
+			}
+		}
+		ksort($issuedByIssue);
+
+		$sorted = $this->sortByPosition($positioned);
+		foreach ([...array_values($issuedByIssue), $notIssued] as $part)
+		{
+			array_push($sorted, ...$this->sortPart($part, $keepsManualOrder));
+		}
+
+		return $sorted;
+	}
+
+	/**
+	 * @param SheetStop $stop
+	 */
+	private function hasManualPosition(array $stop): bool
+	{
+		return $stop['sort'] !== null && $stop['sortSource'] !== StopRepository::SORT_SOURCE_ROUTE;
+	}
+
+	/**
+	 * @template T of SheetStop
+	 * @param list<T> $stops
+	 * @return list<T>
+	 */
+	private function sortPart(array $stops, bool $keepsManualOrder): array
+	{
+		if (!$keepsManualOrder)
+		{
+			return $this->sortByRule($stops);
+		}
+
+		$positioned = [];
+		$rest = [];
+		foreach ($stops as $stop)
+		{
+			$sort = $stop['sort'];
+			if ($sort !== null)
+			{
+				$positioned[] = $stop;
+			}
+			else
+			{
+				$rest[] = $stop;
+			}
+		}
+
+		return [...$this->sortByPosition($positioned), ...$this->sortByRule($rest)];
+	}
+
+	/**
+	 * @template T of SheetStop
+	 * @param list<T> $stops
+	 * @return list<T>
+	 */
+	private function sortByPosition(array $stops): array
+	{
+		usort(
+			$stops,
+			static fn (array $left, array $right): int
+				=> [$left['sort'], $left['id']] <=> [$right['sort'], $right['id']],
+		);
+
+		return $stops;
+	}
+
+	/**
+	 * @template T of SheetStop
+	 * @param list<T> $stops
+	 * @return list<T>
+	 */
+	private function sortByRule(array $stops): array
 	{
 		usort($stops, static fn (array $left, array $right): int => $left['id'] <=> $right['id']);
 
@@ -34,13 +122,15 @@ class ListOrder
 		$unlocated = [];
 		foreach ($stops as $stop)
 		{
-			if ($stop['windowFrom'] !== null || $stop['windowTo'] !== null)
+			$latitude = $stop['latitude'];
+			$longitude = $stop['longitude'];
+			if ($this->hasWindow($stop))
 			{
 				$withWindow[] = $stop;
 			}
-			elseif ($stop['latitude'] !== null && $stop['longitude'] !== null)
+			elseif ($latitude !== null && $longitude !== null)
 			{
-				$located[] = [$stop, $stop['latitude'], $stop['longitude']];
+				$located[] = [$stop, $latitude, $longitude];
 			}
 			else
 			{
@@ -57,7 +147,15 @@ class ListOrder
 	}
 
 	/**
-	 * @param StoredStop $stop
+	 * @param SheetStop $stop
+	 */
+	private function hasWindow(array $stop): bool
+	{
+		return $stop['windowFrom'] !== null || $stop['windowTo'] !== null;
+	}
+
+	/**
+	 * @param SheetStop $stop
 	 * @return array{int, int}
 	 */
 	private static function windowKey(array $stop): array
@@ -66,9 +164,10 @@ class ListOrder
 	}
 
 	/**
-	 * @param list<array{StoredStop, float, float}> $located stops with their coordinates, by identifier
+	 * @template T of SheetStop
+	 * @param list<array{T, float, float}> $located stops with their coordinates, by identifier
 	 * @param array{float, float}|null $start the point the chain starts from; the first stop starts it when null
-	 * @return list<StoredStop>
+	 * @return list<T>
 	 */
 	private function chainByProximity(array $located, ?array $start): array
 	{
@@ -88,7 +187,7 @@ class ListOrder
 	}
 
 	/**
-	 * @param non-empty-array<int, array{StoredStop, float, float}> $located
+	 * @param non-empty-array<int, array{SheetStop, float, float}> $located
 	 * @param array{float, float} $point
 	 * @return int the key of the nearest stop, the first one on a tie
 	 */
@@ -110,7 +209,7 @@ class ListOrder
 	}
 
 	/**
-	 * @param list<StoredStop> $stops
+	 * @param list<SheetStop> $stops
 	 * @return array{float, float}|null the point of the last stop that has coordinates
 	 */
 	private function lastPointOf(array $stops): ?array

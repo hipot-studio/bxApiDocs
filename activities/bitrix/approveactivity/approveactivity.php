@@ -13,11 +13,13 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\Activity\Mixins\ErrorHandling;
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\UI\Helpers\TaskTextDecoder;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Bizproc\Public\Activity\Interface\HistorySettingTitlesProvider;
 
 class CBPApproveActivity extends CBPCompositeActivity implements
-	IBPEventActivity, IBPActivityExternalEventListener
+	IBPEventActivity, IBPActivityExternalEventListener, HistorySettingTitlesProvider
 {
 	use ErrorHandling;
 
@@ -124,6 +126,55 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 				'Type' => 'int',
 			],
 		]);
+	}
+
+	public static function getHistorySettingTitles(): array
+	{
+		Loc::loadMessages(__DIR__ . '/properties_dialog.php');
+
+		$bool = static fn(string $phrase): array => [
+			'Name' => Loc::getMessage($phrase) ?? '',
+			'Type' => FieldType::BOOL,
+		];
+		$select = static fn(string $phrase, array $options): array => [
+			'Name' => Loc::getMessage($phrase) ?? '',
+			'Type' => FieldType::SELECT,
+			'Options' => $options,
+		];
+
+		return [
+			'Users' => ['Name' => Loc::getMessage('BPAA_PD_APPROVERS') ?? '', 'Type' => FieldType::USER],
+			'ApproveType' => $select('BPAA_PD_TYPE', [
+				'all' => Loc::getMessage('BPAA_PD_TYPE_ALL') ?? '',
+				'any' => Loc::getMessage('BPAA_PD_TYPE_ANY') ?? '',
+				'vote' => Loc::getMessage('BPAA_PD_TYPE_VOTE') ?? '',
+			]),
+			'ApproveMinPercent' => Loc::getMessage('BPAA_PD_PERCENT') ?? '',
+			'ApproveWaitForAll' => $bool('BPAA_PD_WAIT'),
+			'Name' => Loc::getMessage('BPAA_PD_NAME') ?? '',
+			'Description' => Loc::getMessage('BPAA_PD_DESCR') ?? '',
+			'StatusMessage' => Loc::getMessage('BPAA_PD_STATUS_MESSAGE') ?? '',
+			'SetStatusMessage' => $bool('BPAA_PD_SET_STATUS_MESSAGE'),
+			'TimeoutDuration' => Loc::getMessage('BPAA_PD_TIMEOUT_DURATION') ?? '',
+			'TimeoutDurationType' => $select('BPAA_PD_TIMEOUT_DURATION', [
+				's' => Loc::getMessage('BPAA_PD_TIME_S') ?? '',
+				'm' => Loc::getMessage('BPAA_PD_TIME_M') ?? '',
+				'h' => Loc::getMessage('BPAA_PD_TIME_H') ?? '',
+				'd' => Loc::getMessage('BPAA_PD_TIME_D') ?? '',
+			]),
+			'TaskButton1Message' => Loc::getMessage('BPAR_PD_TASK_BUTTON1_MESSAGE') ?? '',
+			'TaskButton2Message' => Loc::getMessage('BPAR_PD_TASK_BUTTON2_MESSAGE') ?? '',
+			'CommentLabelMessage' => Loc::getMessage('BPAR_PD_COMMENT_LABEL_MESSAGE_1') ?? '',
+			'ShowComment' => $bool('BPAR_PD_SHOW_COMMENT_1'),
+			'CommentRequired' => $select('BPAR_PD_COMMENT_REQUIRED_1', [
+				'N' => Loc::getMessage('BPAA_PD_NO') ?? '',
+				'Y' => Loc::getMessage('BPAA_PD_YES') ?? '',
+				'YA' => Loc::getMessage('BPAR_PD_COMMENT_REQUIRED_YA_1') ?? '',
+				'YR' => Loc::getMessage('BPAR_PD_COMMENT_REQUIRED_YR_1') ?? '',
+			]),
+			'AccessControl' => $bool('BPAR_PD_ACCESS_CONTROL'),
+			'DelegationType' => $select('BPAR_PD_DELEGATION_TYPE', CBPTaskDelegationType::getSelectList()),
+		];
 	}
 
 	public function execute()

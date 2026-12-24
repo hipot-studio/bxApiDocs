@@ -5,6 +5,8 @@ namespace Bitrix\Disk;
 
 
 use Bitrix\Disk\Internal\Service\Quota\StorageUsageCounter;
+use Bitrix\Disk\Internal\Service\SyncConflict\SyncConflictMark;
+use Bitrix\Disk\Public\Enum\ContentEncryptionState;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
@@ -25,6 +27,7 @@ final class Version extends Internals\Model
 {
 	public const ERROR_COULD_NOT_CREATE_NEW_FILE = 'DISK_VERSION_22002';
 	public const ERROR_COULD_NOT_DELETE_ONLY_VERSION = 'DISK_VERSION_22003';
+	public const SYNC_CONFLICT_MISC_KEY = 'syncConflict';
 
 	/** @var int */
 	protected $objectId;
@@ -64,6 +67,8 @@ final class Version extends Internals\Model
 	protected $createUser;
 	/** @var int */
 	protected $viewId;
+	/** @var int|null */
+	protected $encryptionState;
 	/** @var View\Base */
 	protected $view;
 
@@ -292,6 +297,31 @@ final class Version extends Internals\Model
 	}
 
 	/**
+	 * Whether the content is an Office document encrypted with a password; null while it is not checked.
+	 */
+	public function getContentEncryptionState(): ?ContentEncryptionState
+	{
+		return $this->encryptionState === null ? null : ContentEncryptionState::tryFrom((int)$this->encryptionState);
+	}
+
+	/**
+	 * True only for content checked and found encrypted with a password.
+	 */
+	public function isPasswordProtected(): bool
+	{
+		return $this->getContentEncryptionState() === ContentEncryptionState::Encrypted;
+	}
+
+	/**
+	 * Takes the state just written for the content into the loaded model.
+	 * @internal
+	 */
+	public function rememberContentEncryptionState(ContentEncryptionState $state): void
+	{
+		$this->encryptionState = $state->value;
+	}
+
+	/**
 	 * @return array
 	 */
 	public function getUnserializeMiscData()
@@ -321,6 +351,16 @@ final class Version extends Internals\Model
 		}
 
 		return isset($this->unserializeData[$key])? $this->unserializeData[$key] : null;
+	}
+
+	/**
+	 * The mark of a sync conflict: this version overwrote another one; null if the version carries none.
+	 */
+	public function getSyncConflictMark(): ?SyncConflictMark
+	{
+		$data = $this->getMiscDataByKey(self::SYNC_CONFLICT_MISC_KEY);
+
+		return is_array($data) ? SyncConflictMark::fromArray($data) : null;
 	}
 
 	/**
@@ -392,6 +432,8 @@ final class Version extends Internals\Model
 			'OBJECT_UPDATE_TIME'=> true,
 
 			'VIEW_ID' => true,
+
+			'ENCRYPTION_STATE' => true,
 		)));
 
 		if(!$success)
@@ -446,7 +488,7 @@ final class Version extends Internals\Model
 	 * @param int $deletedBy Id of user.
 	 * @return bool
 	 */
-	public function delete($deletedBy)
+	public function delete($deletedBy, bool $isDockedUpload = false)
 	{
 		$this->errorCollection->clear();
 		$file = $this->getObject();
@@ -456,10 +498,10 @@ final class Version extends Internals\Model
 			|| $file->getCurrentState() === $file::STATE_DELETE_PROCESS
 		)
 		{
-			return $this->deleteInsideTransaction($deletedBy);
+			return $this->deleteInsideTransaction($deletedBy, isDockedUpload: $isDockedUpload);
 		}
 
-		return (bool)AuditTransaction::run(function (AuditTransaction $transaction) use ($deletedBy): bool {
+		return (bool)AuditTransaction::run(function (AuditTransaction $transaction) use ($deletedBy, $isDockedUpload): bool {
 			$objectId = (int)$this->objectId;
 			$table = ObjectTable::getTableName();
 			Application::getConnection()->queryExecute("SELECT ID FROM {$table} WHERE ID = {$objectId} FOR UPDATE");
@@ -476,7 +518,7 @@ final class Version extends Internals\Model
 			}
 			$this->object = File::loadById($objectId);
 
-			return $this->deleteInsideTransaction($deletedBy, $transaction, $aiLock !== null);
+			return $this->deleteInsideTransaction($deletedBy, $transaction, $aiLock !== null, $isDockedUpload);
 		});
 	}
 
@@ -484,6 +526,7 @@ final class Version extends Internals\Model
 		int $deletedBy,
 		?AuditTransaction $transaction = null,
 		bool $aiLocked = false,
+		bool $isDockedUpload = false,
 	): bool
 	{
 		$size = (int)$this->size;
@@ -511,7 +554,7 @@ final class Version extends Internals\Model
 				return false;
 			}
 
-			if(!$file->switchToContentOfVersion($previous, $deletedBy))
+			if (!$file->switchToContentOfVersion($previous, $deletedBy, $isDockedUpload))
 			{
 				$this->errorCollection->add($file->getErrors());
 
@@ -622,6 +665,7 @@ final class Version extends Internals\Model
 			'CREATED_BY' => 'createdBy',
 			'CREATE_USER' => 'createUser',
 			'VIEW_ID' => 'viewId',
+			'ENCRYPTION_STATE' => 'encryptionState',
 		);
 	}
 

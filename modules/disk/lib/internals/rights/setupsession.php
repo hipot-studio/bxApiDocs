@@ -177,28 +177,39 @@ final class SetupSession extends Internals\Entity\Model
 	 * @throws NotImplementedException
 	 * @throws Throwable
 	 */
-	public function finish()
+	public function finish(bool $manageTransaction = true): void
 	{
+		if (!$manageTransaction)
+		{
+			$this->applySimpleRights();
+
+			return;
+		}
+
 		$connection = Application::getConnection();
 		$connection->startTransaction();
 		try
 		{
-			Internals\SimpleRightTable::deleteSimpleFromSelfAndChildren($this->objectId);
-			Table\TmpSimpleRight::moveToOriginalSimpleRights($this->id);
-			Table\TmpSimpleRight::deleteBySessionId($this->id);
-
-			$this->update([
-				'STATUS' => self::STATUS_FINISHED,
-			]);
-
+			$this->applySimpleRights();
 			$connection->commitTransaction();
 		}
 		catch (Throwable $exception)
 		{
-			$this->rollbackFinishTransaction($connection);
+			$this->rollbackFinishTransaction($connection, $exception);
 
 			throw $exception;
 		}
+	}
+
+	private function applySimpleRights(): void
+	{
+		Internals\SimpleRightTable::deleteSimpleFromSelfAndChildren($this->objectId);
+		Table\TmpSimpleRight::moveToOriginalSimpleRights($this->id);
+		Table\TmpSimpleRight::deleteBySessionId($this->id);
+
+		$this->update([
+			'STATUS' => self::STATUS_FINISHED,
+		]);
 	}
 
 	/**
@@ -206,9 +217,10 @@ final class SetupSession extends Internals\Entity\Model
 	 * The connection decrements its transaction level before the rollback query, so the level stays balanced
 	 * even when the rollback itself throws; an outer transaction is responsible for rolling back its root.
 	 * @param Connection $connection Connection with the transaction opened by finish().
+	 * @param Throwable $failure The failure of finish() that caused the rollback.
 	 * @return void
 	 */
-	private function rollbackFinishTransaction(Connection $connection): void
+	private function rollbackFinishTransaction(Connection $connection, Throwable $failure): void
 	{
 		try
 		{
@@ -220,9 +232,18 @@ final class SetupSession extends Internals\Entity\Model
 		}
 		catch (Throwable $rollbackException)
 		{
-			// The server may have already ended the transaction (e.g. deadlock), destroying the savepoint.
-			Application::getInstance()->getExceptionHandler()->writeToLog($rollbackException);
+			// The server has already ended the whole transaction (e.g. deadlock) and destroyed the savepoint:
+			// the failure that made it do so is what explains the rollback, so it is logged instead.
+			Application::getInstance()->getExceptionHandler()->writeToLog(
+				$this->isSavepointLost($rollbackException) ? $failure : $rollbackException,
+			);
 		}
+	}
+
+	private function isSavepointLost(Throwable $rollbackException): bool
+	{
+		return $rollbackException instanceof SqlQueryException
+			&& str_contains((string)$rollbackException->getDatabaseMessage(), '(1305)');
 	}
 
 	/**

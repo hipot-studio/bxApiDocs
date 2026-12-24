@@ -152,6 +152,7 @@ class Segment extends Base
 		}
 
 		$dataCounters = array();
+		$savedEndpoints = $this->loadData($id)['ENDPOINTS'] ?? [];
 		GroupConnectorTable::delete(array('GROUP_ID' => $id));
 
 		if ($endpoints)
@@ -169,7 +170,18 @@ class Segment extends Base
 					continue;
 				}
 
-				$connector->setFieldValues(is_array($endpoint['FIELDS']) ? $endpoint['FIELDS'] : null);
+				$fieldValues = is_array($endpoint['FIELDS']) ? $endpoint['FIELDS'] : null;
+				if ($connector instanceof Connector\BaseFilter)
+				{
+					$connector->setFieldValuesKeepingHidden(
+						$fieldValues,
+						self::findSavedFieldValues($savedEndpoints, $endpoint)
+					);
+				}
+				else
+				{
+					$connector->setFieldValues($fieldValues);
+				}
 				$endpoint['FIELDS'] = $connector->getFieldValues();
 				$statFields = $connector->getStatFields();
 
@@ -214,6 +226,61 @@ class Segment extends Base
 		}
 
 		return $id;
+	}
+
+	/**
+	 * Sources as sent, with the values of the fields hidden from the user taken from the sources
+	 * saved under the same filter.
+	 *
+	 * @param array $endpoints Sources as sent.
+	 * @return array
+	 */
+	public function keepHiddenFieldValues(array $endpoints): array
+	{
+		$savedEndpoints = $this->getId() ? ($this->loadData($this->getId())['ENDPOINTS'] ?? []) : [];
+		foreach ($endpoints as $key => $endpoint)
+		{
+			$connector = is_array($endpoint) ? Connector\Manager::getConnector($endpoint) : null;
+			if (!($connector instanceof Connector\BaseFilter))
+			{
+				continue;
+			}
+
+			$fieldValues = is_array($endpoint['FIELDS'] ?? null) ? $endpoint['FIELDS'] : [];
+			$keptValues = $connector->keepHiddenFieldValues(
+				$fieldValues,
+				self::findSavedFieldValues($savedEndpoints, $endpoint)
+			);
+			if ($keptValues !== $fieldValues)
+			{
+				$endpoints[$key]['FIELDS'] = $keptValues;
+			}
+		}
+
+		return $endpoints;
+	}
+
+	/**
+	 * A source is the saved one of the same kind and filter; when several match, none is taken,
+	 * so a value never passes from one source to another.
+	 */
+	private static function findSavedFieldValues(array $savedEndpoints, array $endpoint): array
+	{
+		$found = [];
+		foreach ($savedEndpoints as $saved)
+		{
+			if (
+				is_array($saved)
+				&& (string)($saved['CODE'] ?? '') === (string)($endpoint['CODE'] ?? '')
+				&& (string)($saved['MODULE_ID'] ?? '') === (string)($endpoint['MODULE_ID'] ?? '')
+				&& (string)($saved['FILTER_ID'] ?? '') === (string)($endpoint['FILTER_ID'] ?? '')
+			)
+			{
+				$found[] = is_array($saved['FIELDS'] ?? null) ? $saved['FIELDS'] : [];
+			}
+		}
+
+		return count($found) === 1 ? $found[0] : [];
 	}
 
 	private function updateDealCategory(int $groupId, $connector)

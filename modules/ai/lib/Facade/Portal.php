@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\AI\Facade;
 
 use Bitrix\AI\Integration\Baas\BaasTokenService;
+use Bitrix\AI\Limiter\Policy\WestEditionResolver;
 use Bitrix\AI\Tuning\Defaults;
 use Bitrix\AI\Tuning\Manager;
 use Bitrix\Bitrix24\License;
@@ -219,6 +220,11 @@ class Portal
 			}
 		}
 
+		if (self::isBitrix24Portal() && self::getRegion() === 'by')
+		{
+			$storage['web_search_chat'] = false; // The setting can be absent from the catalog before rollout.
+		}
+
 		Option::set(self::MODULE_AI_ID, self::OPTION_TUNING, Json::encode($storage));
 
 		if (Loader::includeModule(self::MODULE_AIASSISTANT_ID))
@@ -272,6 +278,14 @@ class Portal
 	{
 		return str_ends_with($licenseType, self::VIBE_PLUS_LICENSE_TYPE_SUFFIX)
 			|| $licenseType === self::DEMO_LICENSE_TYPE;
+	}
+
+	/**
+	 * Returns true while the portal tries Vibe+: the demo license or Essentials with the Vibe+ trial.
+	 */
+	public static function isVibePlusTrial(): bool
+	{
+		return (new WestEditionResolver())->isVibePlusTrial();
 	}
 
 	public static function isDemoAvailable(): bool

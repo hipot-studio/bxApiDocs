@@ -21,6 +21,7 @@ final class AgentComplexConstruction implements Arrayable
 	public const TYPE_FILTER = 'filter';
 	public const TYPE_OUTPUT = 'output';
 	public const TYPE_LOOP = 'loop';
+	public const TYPE_BASE_SETTINGS = 'base-settings';
 
 	/** @var list<string> closed allowlist of construction kinds */
 	public const TYPES = [
@@ -29,6 +30,7 @@ final class AgentComplexConstruction implements Arrayable
 		self::TYPE_FILTER,
 		self::TYPE_OUTPUT,
 		self::TYPE_LOOP,
+		self::TYPE_BASE_SETTINGS,
 	];
 
 	/**
@@ -63,7 +65,7 @@ final class AgentComplexConstruction implements Arrayable
 	 */
 	public function getAuxPortId(): ?string
 	{
-		if ($this->type !== self::TYPE_ACTION)
+		if (!$this->carriesSubAction())
 		{
 			return null;
 		}
@@ -87,6 +89,16 @@ final class AgentComplexConstruction implements Arrayable
 		$name = $this->expression['name'] ?? null;
 
 		return is_string($name) && $name !== '' ? $name : null;
+	}
+
+	public function carriesSubAction(): bool
+	{
+		return $this->type === self::TYPE_ACTION || $this->type === self::TYPE_BASE_SETTINGS;
+	}
+
+	public function carriesSettings(): bool
+	{
+		return $this->carriesSubAction() || $this->type === self::TYPE_FILTER;
 	}
 
 	public function toArray(): array

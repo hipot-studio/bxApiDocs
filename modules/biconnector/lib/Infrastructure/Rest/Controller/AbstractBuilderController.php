@@ -6,6 +6,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Access\BuilderFamilyGate;
 use Bitrix\BIConnector\Infrastructure\Rest\Attribute\DescribesApi;
 use Bitrix\BIConnector\Infrastructure\Rest\Attribute\Quota;
 use Bitrix\BIConnector\Infrastructure\Rest\Attribute\RequiresSuperset;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderAccessDeniedException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRefusal;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRequestValidationException;
 use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderRestAvailabilityCheck;
@@ -16,6 +17,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderRestExceptionFactory;
 use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderSupersetStartup;
 use Bitrix\BIConnector\Integration\Superset\SupersetInitializer;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\SignedBiRead;
 use Bitrix\BIConnector\Internal\Services\Builder\BuilderAvailabilityCheck;
 use Bitrix\BIConnector\Internal\Services\Builder\BuilderQuotaClass;
 use Bitrix\BIConnector\Internal\Services\Builder\BuilderQuotaGuard;
@@ -174,7 +176,13 @@ abstract class AbstractBuilderController extends RestController
 				BuilderSupersetStartup::once(fn() => $this->initializeSuperset());
 			}
 
-			return parent::getActionResponse($action);
+			$response = parent::getActionResponse($action);
+			if (!SignedBiRead::bindRestResult($response))
+			{
+				throw new BuilderAccessDeniedException();
+			}
+
+			return $response;
 		}
 		finally
 		{

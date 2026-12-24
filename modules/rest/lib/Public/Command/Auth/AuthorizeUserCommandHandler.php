@@ -6,6 +6,10 @@ namespace Bitrix\Rest\Public\Command\Auth;
 
 use Bitrix\Main;
 use Bitrix\Rest\Internal\Repository;
+use Bitrix\Rest\Internal\Service\Admission\AdmissionCheck;
+use Bitrix\Rest\Internal\Service\Admission\AdmissionOutcomeDto;
+use Bitrix\Rest\Internal\Service\Admission\LiftedDenialDto;
+use Bitrix\Rest\Public\Dto\Auth\AdmissionDto;
 
 class AuthorizeUserCommandHandler
 {
@@ -51,12 +55,40 @@ class AuthorizeUserCommandHandler
 
 			if ($this->needToLog)
 			{
-				$this->repo->saveAuthorization($userId, $applicationType, $applicationId, $currentHour);
+				$this->repo->saveAuthorization(
+					$userId,
+					$applicationType,
+					$applicationId,
+					$currentHour,
+					$this->makeInternalAdmission($command->admission),
+				);
 			}
 		}
 		else
 		{
 			throw new Main\AccessDeniedException();
 		}
+	}
+
+	private function makeInternalAdmission(?AdmissionDto $admission): ?AdmissionOutcomeDto
+	{
+		if ($admission === null)
+		{
+			return null;
+		}
+
+		$liftedDenials = [];
+		foreach ($admission->liftedDenials as $denial)
+		{
+			$liftedDenials[] = new LiftedDenialDto(
+				AdmissionCheck::from($denial->deniedBy),
+				$denial->reason,
+				$denial->module,
+			);
+		}
+
+		$verdict = $admission->verdict === null ? null : AdmissionCheck::from($admission->verdict);
+
+		return new AdmissionOutcomeDto($verdict, $liftedDenials);
 	}
 }

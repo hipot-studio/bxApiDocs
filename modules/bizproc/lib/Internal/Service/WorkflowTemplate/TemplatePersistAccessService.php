@@ -9,6 +9,7 @@ use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateHistoryService;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Main\ErrorCollection;
 
 final class TemplatePersistAccessService
 {
@@ -26,6 +27,7 @@ final class TemplatePersistAccessService
 		int $userId,
 		bool $publish,
 		array $fields = [],
+		?ErrorCollection $accessErrors = null,
 	): bool
 	{
 		$template = $this->getTemplateAccessInfo($templateId);
@@ -61,7 +63,10 @@ final class TemplatePersistAccessService
 					\CBPCanUserOperateOperation::CreateAutomation,
 					$userId,
 					$documentType,
-					['DocumentStatus' => $template['documentStatus']],
+					[
+						'DocumentStatus' => $template['documentStatus'],
+						...($accessErrors === null ? [] : ['AccessErrors' => $accessErrors]),
+					],
 				);
 			}
 		}

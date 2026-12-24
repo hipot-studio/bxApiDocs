@@ -20,6 +20,7 @@ use Bitrix\Mail\Integration\Im\Notification;
 use Bitrix\Mail\Internal\Service\SenderCacheCleaner;
 use Bitrix\Mail\Internal\Service\SourceGeneration\MigrationActionGuard;
 use Bitrix\Mail\MailboxTable;
+use Bitrix\Mail\Public\Service\AddressBook\ContactShareCopy;
 use Bitrix\Mail\Internals\VacationAutoReplyTable;
 use Bitrix\Mail\Service\VacationAutoReply\VacationAutoReplyService;
 use Bitrix\Main\Application;
@@ -194,15 +195,10 @@ final class GeneralSettingsService
 				$storedOptions = SenderTable::getEntity()->getField('OPTIONS')
 					->convertValueFromDb($sender['STORED_OPTIONS'])
 				;
-				$senderOptions = $storedOptions === null || $storedOptions === ''
-					? []
-					: unserialize((string)$storedOptions, ['allowed_classes' => false]);
-				if (!is_array($senderOptions))
-				{
-					throw new \UnexpectedValueException('The sender options are unreadable');
-				}
-				$senderOptions['useSenderName'] = $patch->get('useSenderName');
-				$senderFields['OPTIONS'] = serialize($senderOptions);
+				$senderFields['OPTIONS'] = self::withUseSenderName(
+					(string)$storedOptions,
+					(bool)$patch->get('useSenderName'),
+				);
 			}
 			$this->writeFields(SenderTable::getTableName(), $senderId, $senderFields);
 			$afterCommit[] = static function () use ($senderId, $sender, $mailboxId): void {
@@ -430,6 +426,20 @@ final class GeneralSettingsService
 		}
 	}
 
+	private static function withUseSenderName(string $storedOptions, bool $useSenderName): string
+	{
+		$options = $storedOptions === ''
+			? []
+			: unserialize($storedOptions, ['allowed_classes' => false]);
+		if (!is_array($options))
+		{
+			throw new \UnexpectedValueException('The sender options are unreadable');
+		}
+		$options['useSenderName'] = $useSenderName;
+
+		return serialize($options);
+	}
+
 	private function writeFields(string $table, int $id, array $fields): void
 	{
 		if ($fields === [])
@@ -491,6 +501,12 @@ final class GeneralSettingsService
 				$accessState['previousAccess'],
 				$accessState['currentAccess'],
 				$userId,
+			);
+			$afterCommit[] = static fn () => ContactShareCopy::scheduleForAccessChange(
+				$mailboxId,
+				$ownerId,
+				$accessState['previousAccess'],
+				$accessState['currentAccess'],
 			);
 		}
 		if (isset($fields['PERIOD_CHECK']))

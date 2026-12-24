@@ -53,6 +53,7 @@ final class MailboxConnectDTO
 		public ?array $site = null,
 		public bool $skipConnectionValidation = false,
 		public ?string $userPrincipalName = null,
+		public ?string $oauthRecoveryContext = null,
 	)
 	{
 	}
@@ -106,6 +107,8 @@ final class MailboxConnectDTO
 			port: isset($fields['port_imap']) ? (string)$fields['port_imap'] : null,
 			ssl: isset($fields['ssl_imap']) ? ($fields['ssl_imap'] === 'Y') : null,
 			storageOauthUid: $fields['oauth_uid'] ?? null,
+			oauthRecoveryContext: isset($fields['oauthRecoveryContext'])
+				? (string)$fields['oauthRecoveryContext'] : ($fields['oauth_recovery_context'] ?? null),
 			useSmtp: !empty($fields['use_smtp']),
 			serverSmtp: isset($fields['server_smtp']) ? trim($fields['server_smtp']) : null,
 			portSmtp: isset($fields['port_smtp']) ? (string)$fields['port_smtp'] : null,
@@ -148,6 +151,8 @@ final class MailboxConnectDTO
 			port: (string)($fields['port_imap'] ?? MailboxConnector::DEFAULT_IMAP_PORT),
 			ssl: self::resolveImapSslForConnect($fields),
 			storageOauthUid: (string)($fields['oauth_uid'] ?? ''),
+			oauthRecoveryContext: isset($fields['oauthRecoveryContext'])
+				? (string)$fields['oauthRecoveryContext'] : ($fields['oauth_recovery_context'] ?? null),
 			syncAfterConnection: ($fields['sync_after_connection'] ?? 'N') === 'Y',
 			useSmtp: (int)($fields['use_smtp'] ?? 0) === 1,
 			serverSmtp: (string)($fields['server_smtp'] ?? ''),
@@ -200,6 +205,8 @@ final class MailboxConnectDTO
 			port: $request->get('port') !== null ? (string)$request->get('port') : null,
 			ssl: self::toBoolFlag($request->get('ssl')),
 			storageOauthUid: $request->get('storageOauthUid') !== null ? (string)$request->get('storageOauthUid') : null,
+			oauthRecoveryContext: $request->get('oauthRecoveryContext') !== null
+				? (string)$request->get('oauthRecoveryContext') : null,
 			syncAfterConnection: self::toBoolFlag($request->get('syncAfterConnection')),
 			useSmtp: self::toBoolFlag($request->get('useSmtp')),
 			serverSmtp: $request->get('serverSmtp') !== null ? (string)$request->get('serverSmtp') : null,
@@ -237,6 +244,8 @@ final class MailboxConnectDTO
 			port: isset($mailbox['port']) ? (string)$mailbox['port'] : null,
 			ssl: self::toBoolFlag($mailbox['ssl'] ?? null),
 			storageOauthUid: isset($mailbox['storageOauthUid']) ? (string)$mailbox['storageOauthUid'] : null,
+			oauthRecoveryContext: isset($mailbox['oauthRecoveryContext'])
+				? (string)$mailbox['oauthRecoveryContext'] : null,
 			syncAfterConnection: self::toBoolFlag($mailbox['syncAfterConnection'] ?? null),
 			useSmtp: self::toBoolFlag($mailbox['useSmtp'] ?? null),
 			serverSmtp: isset($mailbox['serverSmtp']) ? (string)$mailbox['serverSmtp'] : null,

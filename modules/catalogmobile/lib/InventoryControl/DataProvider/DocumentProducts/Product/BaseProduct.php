@@ -4,6 +4,7 @@ namespace Bitrix\CatalogMobile\InventoryControl\DataProvider\DocumentProducts\Pr
 
 use Bitrix\Catalog\StoreDocumentTable;
 use Bitrix\Catalog\Access\AccessController;
+use Bitrix\Catalog\v2\Sku\BaseSku;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Security\Random;
@@ -79,7 +80,11 @@ abstract class BaseProduct
 		);
 	}
 
-	public static function loadProductModel(int $productId, ?int $documentId = null, ?string $documentType = null): DocumentProductRecord
+	/**
+	 * @param BaseSku|null $variation the variation of the product when the caller has already read it,
+	 *                                so that the price enricher does not read it a second time
+	 */
+	public static function loadProductModel(int $productId, ?int $documentId = null, ?string $documentType = null, ?BaseSku $variation = null): DocumentProductRecord
 	{
 		$storeFromAmount = 0;
 		$storeFromAvailableAmount = 0;
@@ -135,7 +140,7 @@ abstract class BaseProduct
 		$records = [$record];
 
 		$records = self::enrich($records, [
-			new CompletePrices(),
+			new CompletePrices($variation),
 			new CompleteSku(),
 			new CompleteSections(),
 			new CompleteStores(),

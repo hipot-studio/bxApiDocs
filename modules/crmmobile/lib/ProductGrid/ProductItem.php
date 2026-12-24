@@ -27,7 +27,7 @@ final class ProductItem
 
 			if ($entityResult->isSuccess())
 			{
-				$result = $entity->getProductRows()->getByPrimary($rowId) ?? $result;
+				$result = $entity->getProductRows()?->getByPrimary($rowId) ?? $result;
 			}
 		}
 

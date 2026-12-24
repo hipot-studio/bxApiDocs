@@ -7,6 +7,7 @@ namespace Bitrix\Disk\Internal\Repository\Audit;
 use Bitrix\Disk\Internal\Dto\Audit\AuditFilter;
 use Bitrix\Disk\Internal\Entity\Audit\AuditTarget;
 use Bitrix\Disk\Internal\Model\AuditEventTable;
+use Bitrix\Disk\Internal\Repository\Mapper\AuditEventMapper;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
@@ -62,6 +63,7 @@ class AuditEventRepository
 		'IP',
 		'TARGET_PATH',
 		'TARGET_PARENT_ID',
+		'SUBJECT_ID',
 		'DETAILS',
 	];
 
@@ -125,7 +127,7 @@ class AuditEventRepository
 			->setLimit($filter->pageSize)
 		;
 
-		return $query->fetchAll();
+		return array_map(AuditEventMapper::decodeRow(...), $query->fetchAll());
 	}
 
 	public function count(AuditFilter $filter): int
@@ -155,7 +157,7 @@ class AuditEventRepository
 			->fetch()
 		;
 
-		return is_array($row) ? $row : null;
+		return is_array($row) ? AuditEventMapper::decodeRow($row) : null;
 	}
 
 	private function buildFilter(AuditFilter $filter): ConditionTree
@@ -172,10 +174,10 @@ class AuditEventRepository
 		}
 
 		$this->applyInitiatorFilter($condition, $filter);
-		$this->applyArrayFilter($condition, 'EVENT_CODE', $filter->eventCode);
-		$this->applyArrayFilter($condition, 'TARGET_TYPE', $filter->targetType);
+		$this->applyCodeFilter($condition, 'EVENT_CODE', $filter->eventCode);
+		$this->applyCodeFilter($condition, 'TARGET_TYPE', $filter->targetType);
 		$this->applyArrayFilter($condition, 'STORAGE_ID', $filter->storageId);
-		$this->applyArrayFilter($condition, 'CHANNEL', $filter->channel);
+		$this->applyCodeFilter($condition, 'CHANNEL', $filter->channel);
 		$this->applyArrayFilter($condition, 'RESULT', $filter->result);
 		$this->applySearchFilter($condition, $filter->search);
 
@@ -212,6 +214,17 @@ class AuditEventRepository
 		}
 	}
 
+	private function applyCodeFilter(ConditionTree $condition, string $field, ?array $codes): void
+	{
+		if ($codes !== null)
+		{
+			$condition->whereIn(
+				$field,
+				array_map(static fn(string $code): int => AuditEventMapper::encodeCode($field, $code), $codes),
+			);
+		}
+	}
+
 	private function applySearchFilter(ConditionTree $condition, ?string $search): void
 	{
 		if ($search === null)
@@ -221,10 +234,8 @@ class AuditEventRepository
 
 		if (preg_match('/^[0-9]+$/D', $search) === 1)
 		{
-			$condition
-				->whereIn('TARGET_TYPE', [AuditTarget::TYPE_FILE, AuditTarget::TYPE_FOLDER])
-				->where('TARGET_ID', $search)
-			;
+			$this->applyCodeFilter($condition, 'TARGET_TYPE', [AuditTarget::TYPE_FILE, AuditTarget::TYPE_FOLDER]);
+			$condition->where('TARGET_ID', $search);
 
 			return;
 		}

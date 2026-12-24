@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\Audit;
 
+use Bitrix\Disk\Internal\Entity\Audit\AuditTarget;
 use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
 use Bitrix\Disk\Internal\Enum\Audit\AuditEventGroup;
 use InvalidArgumentException;
@@ -17,6 +18,7 @@ final class AuditEventCodeRegistry
 	public const TARGET_UNIFIED_LINK = 'unified_link';
 	public const TARGET_TRASHCAN = 'trashcan';
 	public const TARGET_AUDIT_LOG = 'audit_log';
+	public const TARGET_BULK_OPERATION = 'bulk_operation';
 
 	public const SUBJECT_ACCESS_SUBJECT = 'access_subject';
 	public const SUBJECT_INHERITANCE = 'inheritance';
@@ -181,6 +183,16 @@ final class AuditEventCodeRegistry
 				['deleteScope'],
 			),
 			self::item(
+				AuditEventCode::GroupCopyStarted,
+				AuditEventGroup::Object,
+				[self::TARGET_FOLDER],
+				null,
+				false,
+				false,
+				['sourceGroupId', 'targetGroupId'],
+				['sourceGroupName', 'targetGroupName'],
+			),
+			self::item(
 				AuditEventCode::TrashcanEmptied,
 				AuditEventGroup::Trashcan,
 				[self::TARGET_TRASHCAN],
@@ -188,6 +200,52 @@ final class AuditEventCodeRegistry
 				false,
 				true,
 				['storageId'],
+			),
+
+			self::item(
+				AuditEventCode::BulkCopied,
+				AuditEventGroup::Object,
+				[self::TARGET_FOLDER],
+				null,
+				true,
+				false,
+				['objectCount'],
+			),
+			self::item(
+				AuditEventCode::BulkMoved,
+				AuditEventGroup::Object,
+				[self::TARGET_FOLDER],
+				null,
+				true,
+				false,
+				['objectCount'],
+			),
+			self::item(
+				AuditEventCode::BulkMarkedDeleted,
+				AuditEventGroup::Object,
+				[self::TARGET_BULK_OPERATION],
+				null,
+				true,
+				false,
+				['objectCount'],
+			),
+			self::item(
+				AuditEventCode::BulkRestored,
+				AuditEventGroup::Object,
+				[self::TARGET_BULK_OPERATION],
+				null,
+				true,
+				false,
+				['objectCount'],
+			),
+			self::item(
+				AuditEventCode::BulkPermanentlyDeleted,
+				AuditEventGroup::Trashcan,
+				[self::TARGET_TRASHCAN],
+				null,
+				true,
+				false,
+				[],
 			),
 
 			self::item(
@@ -317,6 +375,24 @@ final class AuditEventCodeRegistry
 				false,
 				[],
 			),
+			self::item(
+				AuditEventCode::UploadQueued,
+				AuditEventGroup::Object,
+				[AuditTarget::TYPE_UPLOAD_QUEUE],
+				null,
+				false,
+				false,
+				['queueId'],
+			),
+			self::item(
+				AuditEventCode::UploadFinished,
+				AuditEventGroup::Object,
+				[AuditTarget::TYPE_UPLOAD_QUEUE],
+				null,
+				false,
+				false,
+				['queueId', 'closeReason', 'committedFileCount', 'totalSizeBytes', 'sizeIncomplete'],
+			),
 		];
 
 		$indexedMap = [];
@@ -333,8 +409,6 @@ final class AuditEventCodeRegistry
 					'newNegative',
 					'oldRights',
 					'newRights',
-					'sourceGroupId',
-					'targetGroupId',
 				];
 				$item['requiredDetailKeys'] = ['accessCode'];
 			}
@@ -353,6 +427,7 @@ final class AuditEventCodeRegistry
 		bool $mass,
 		bool $cascade,
 		array $requiredDetailKeys,
+		array $optionalDetailKeys = [],
 	): array
 	{
 		return [
@@ -364,7 +439,7 @@ final class AuditEventCodeRegistry
 			'mass' => $mass,
 			'cascade' => $cascade,
 			'requiredDetailKeys' => $requiredDetailKeys,
-			'optionalDetailKeys' => [],
+			'optionalDetailKeys' => $optionalDetailKeys,
 		];
 	}
 }

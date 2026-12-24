@@ -206,6 +206,70 @@ class CBPPropertyVariableCondition extends CBPActivityCondition
 		);
 	}
 
+	/**
+	 * The editor of the type on the form built by the properties map of the branch: the parameters and the
+	 * variables of the template and the saved rows under the field names the old dialog posts. A template
+	 * without both is not offered the type, as in the old dialog; its saved rows are handed anyway.
+	 */
+	public static function getMapEditor(array $documentType, mixed $value, array $context): ?array
+	{
+		$parameters = is_array($context['TemplateParameters'] ?? null) ? $context['TemplateParameters'] : [];
+		$variables = is_array($context['TemplateVariables'] ?? null) ? $context['TemplateVariables'] : [];
+		$isOffered = count($parameters) > 0 || count($variables) > 0;
+
+		if (!$isOffered && $value === null)
+		{
+			return null;
+		}
+
+		$data = [];
+		if (array_key_exists('Template', $context))
+		{
+			$data = [
+				'Properties' => $parameters,
+				'Variables' => $variables,
+				'DocumentType' => $documentType,
+				'Script' => (string)getLocalPath('activities/bitrix/propertyvariablecondition/script.js'),
+				'Messages' => \Bitrix\Main\Localization\Loc::loadLanguageFile(__DIR__ . '/properties_dialog.php'),
+			];
+		}
+
+		return [
+			'Editor' => 'propertyVariable',
+			'Data' => $data,
+			'Value' => $value === null ? null : self::getMapEditorValue($value),
+			'Offered' => $isOffered,
+		];
+	}
+
+	/**
+	 * The saved rows as the old dialog reads them from the template, with the single empty row its form opens
+	 * when there are none.
+	 */
+	private static function getMapEditorValue(mixed $value): array
+	{
+		$fields = [];
+		if (is_array($value))
+		{
+			$i = 0;
+			foreach ($value as $row)
+			{
+				$fields['variable_condition_count'] = isset($fields['variable_condition_count'])
+					? $fields['variable_condition_count'] . ',' . $i
+					: (string)$i
+				;
+				$fields['variable_condition_field_' . $i] = $row[0];
+				$fields['variable_condition_condition_' . $i] = $row[1];
+				$fields['variable_condition_value_' . $i] = $row[2];
+				$fields['variable_condition_joiner_' . $i] = $row[3] ?? null;
+
+				$i++;
+			}
+		}
+
+		return $fields ?: ['variable_condition_count' => '1'];
+	}
+
 	public static function GetPropertiesDialogValues(
 		$documentType,
 		$arWorkflowTemplate,

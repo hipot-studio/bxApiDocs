@@ -4,6 +4,7 @@ namespace Bitrix\Seo\Marketing;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Seo\Retargeting;
 
 /**
  * Class AdsAudience.
@@ -336,7 +337,10 @@ class AdsAudience
 			// check if no profile, then may be auth was removed in service
 			if ($providers[$type]['HAS_AUTH'] && empty($providers[$type]['PROFILE']))
 			{
-				static::removeAuth($type);
+				if (Retargeting\AuthAdapter::canRemoveAuthAfterMissingProfile($type))
+				{
+					static::removeAuth($type);
+				}
 				if (!$canUserMultiClients)
 				{
 					$providers[$type]['HAS_AUTH'] = false;
@@ -371,9 +375,8 @@ class AdsAudience
 			{
 				return $profile;
 			}
-			else
+			if (Retargeting\AuthAdapter::canRemoveAuthAfterMissingProfile($type))
 			{
-				// if no profile, then may be auth was removed in service
 				$authAdapter->removeAuth();
 			}
 		}, $authAdapter->getAuthorizedClientsList())));
